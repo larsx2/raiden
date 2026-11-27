@@ -8,6 +8,8 @@ pub mod crashes;
 pub mod files;
 pub mod folders;
 pub mod login;
+#[cfg(unix)]
+pub mod names;
 pub mod probe;
 pub mod search;
 pub mod settings;

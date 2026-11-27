@@ -2846,6 +2846,7 @@ dependencies = [
 name = "raiden-core"
 version = "0.1.0"
 dependencies = [
+ "memchr",
  "regex",
  "serde",
  "serde_json",
