@@ -71,6 +71,7 @@ run = [
   "pnpm --dir ui run test:scenes",
   "cargo test --workspace",
   "sh scripts/release.test.sh",
+  "sh scripts/pr-title.test.sh",
 ]
 
 [tasks.lint]

@@ -81,7 +81,8 @@ Leave out the scope for changes to the whole repository.
 ## Pull requests
 
 - Pull requests are squashed into one commit when merged, and the pull request's title becomes that
-  commit's message, so write the title the same way.
+  commit's message, so write the title the same way. A check fails a pull request whose title
+  isn't a conventional commit title under 72 characters, and passes again once you edit the title.
 - Fill in the template: what changed and why, how you tested it, and the AI tool you used.
 - Include a screenshot or a short recording for anything you can see.
 - CI runs lint and tests on macOS, and must pass.
