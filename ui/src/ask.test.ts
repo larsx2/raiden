@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { MODES } from "../../extensions/index";
 import {
   ageLabel,
   findable,
@@ -68,6 +69,10 @@ describe("context tags", () => {
     expect(modeOfTag({ kind: "messages" }, modes)).toBe(chat);
     expect(modeOfTag({ kind: "mail" }, modes)).toBeUndefined();
     expect(modeOfTag({ kind: "window" }, modes)).toBeUndefined();
+  });
+
+  it("gives no mode a kind that is core's own", () => {
+    expect(MODES.filter((mode) => !fromMode({ kind: mode.attachmentKind }))).toEqual([]);
   });
 });
 
