@@ -71,8 +71,8 @@ import {
   tabAfter,
   type Picked,
   type PullsStart,
-} from "./pulls";
-import { PullsList } from "./PullsList";
+} from "../../extensions/github/pulls";
+import { PullsList } from "../../extensions/github/PullsList";
 import { Reply } from "./Reply";
 import type { Search } from "./search";
 import { SETTINGS_PLACEHOLDER, createSettings, type Pressed } from "./settings";

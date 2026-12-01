@@ -78,8 +78,8 @@ run = [
 description = "Lint, format check and type check"
 depends = ["ui"]
 run = [
-  "pnpm exec oxlint --deny-warnings ui",
-  "pnpm exec oxfmt --check ui",
+  "pnpm exec oxlint --deny-warnings ui extensions",
+  "pnpm exec oxfmt --check ui extensions",
   "pnpm --dir ui run typecheck",
   "cargo fmt --all --check",
   "cargo clippy --workspace --all-targets -- -D warnings",
@@ -88,4 +88,4 @@ run = [
 
 [tasks.fmt]
 description = "Format everything"
-run = ["pnpm exec oxfmt ui", "cargo fmt --all"]
+run = ["pnpm exec oxfmt ui extensions", "cargo fmt --all"]

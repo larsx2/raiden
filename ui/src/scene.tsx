@@ -1,7 +1,7 @@
 import { render } from "solid-js/web";
 import tauri from "../../tauri.conf.json";
+import { openPulls, pullsCall } from "../../extensions/github/scene";
 import recorded from "../scenes/answer.json";
-import pullsFixture from "./pulls.fixture.json";
 import {
   FIXTURE_ANSWERS,
   FIXTURE_APPS,
@@ -25,7 +25,6 @@ import {
 } from "./App";
 import { Hud } from "./Hud";
 import type { Account, AnswerEvent, Conversation, Front } from "./ask";
-import type { Problem, ProblemKind, Pull, PullsView, Tab } from "./pulls";
 import type { AtLogin, Effort, SettingsView } from "./settings";
 import type { TerminalId, TerminalRow } from "./terminals";
 import { fetchSearch } from "./search";
@@ -174,102 +173,7 @@ window.finishFiles = (query) => {
   }
 };
 
-const pullsNow = Date.now() / 1000;
-let pullsSaved = params.get("fetched") !== "none";
-const fetchedAt =
-  pullsNow - (pullsSaved ? Number(params.get("fetched") ?? pullsFixture.fetchedSecondsAgo) : 0);
-const waitingRefreshes: Array<() => void> = [];
-window.finishRefresh = () => {
-  for (const resolve of waitingRefreshes.splice(0)) {
-    resolve();
-  }
-};
-const PROBLEMS: Record<ProblemKind, Problem> = {
-  missing: {
-    kind: "missing",
-    text: "Raiden could not find gh, GitHub's command-line tool. Install it with brew install gh, then run gh auth login.",
-  },
-  signedOut: {
-    kind: "signedOut",
-    text: "gh is not signed in to GitHub. Run gh auth login in Terminal.",
-  },
-  offline: { kind: "offline", text: "Raiden could not reach GitHub." },
-  limited: {
-    kind: "limited",
-    text: "GitHub's limit on requests is used up for now.",
-    retryAt: pullsNow + 300,
-  },
-  failed: { kind: "failed", text: "gh could not list your pull requests." },
-};
-let pullsProblem: Problem | null = PROBLEMS[params.get("problem") as ProblemKind] ?? null;
-let ghSignedIn = false;
-window.signInToGh = () => {
-  ghSignedIn = true;
-};
-let readFails = params.get("readfails") === "1";
-const lostRepo = params.get("lost");
-let pullsAllowed = params.get("allowed") !== "0";
-let pinnedRepos = [...pullsFixture.pinned, ...(lostRepo ? [lostRepo] : [])];
-const fixturePulls: Pull[] = pullsFixture.pulls.map(({ hoursAgo, ...pull }) => ({
-  ...pull,
-  checks: pull.checks as Pull["checks"],
-  look: pull.look as Pull["look"],
-  updatedAt: pullsNow - hoursAgo * 3600,
-}));
-const pullsView = (): PullsView => {
-  const problem = pullsProblem;
-  const signedOut = problem?.kind === "missing" || problem?.kind === "signedOut";
-  return {
-    allowed: pullsAllowed,
-    login: signedOut || params.get("nologin") === "1" ? null : pullsFixture.login,
-    pulls: pullsSaved ? fixturePulls : [],
-    fetchedAt: pullsSaved ? fetchedAt : null,
-    reviewRequested: pullsFixture.reviewRequested,
-    owners: pullsFixture.owners,
-    pinned: [...pinnedRepos],
-    lost: lostRepo ? [lostRepo] : [],
-    refreshing: false,
-    problem,
-  };
-};
-const PULLS_LABELS: Record<Tab, string> = {
-  all: "Open pull requests",
-  failing: "Failing pull requests",
-  ready: "Pull requests ready to merge",
-  drafts: "Draft pull requests",
-};
-const pullsContext = (tab: Tab, only: string | null, typed: string, urls: string[] | null) => {
-  const inside = fixturePulls.filter(
-    (pull) =>
-      (!urls || urls.includes(pull.url)) &&
-      (tab === "all" ||
-        (tab === "failing" && pull.failing) ||
-        (tab === "ready" && pull.ready) ||
-        (tab === "drafts" && pull.draft)) &&
-      (!only || `${pull.owner}/${pull.repo}` === only || pull.owner === only),
-  );
-  const shown = only
-    ? (fixturePulls.find((pull) => `${pull.owner}/${pull.repo}` === only)?.shown ?? only)
-    : "";
-  return {
-    label: `${PULLS_LABELS[tab]}${shown ? ` in ${shown}` : ""}${typed ? ` matching “${typed}”` : ""}`,
-    text: inside
-      .map(
-        (pull) =>
-          `${pull.owner}/${pull.repo} #${pull.number} ${pull.title} (${pull.draft ? "draft" : "open"}, checks ${pull.checks}${pull.conflicts ? ", conflicts" : ""})`,
-      )
-      .join("\n"),
-  };
-};
-const pullsOpening: PullsOpening | undefined =
-  fixture === "pulls"
-    ? {
-        tab: (params.get("tab") ?? "all") as Tab,
-        only: params.get("only"),
-        query,
-        menu: params.get("actions") === "1",
-      }
-    : undefined;
+const pullsOpening: PullsOpening | undefined = fixture === "pulls" ? openPulls(query) : undefined;
 
 let expanded = params.get("size") === "expanded";
 const fitRoot = () => {
@@ -351,51 +255,12 @@ const call: Call = async <T,>(command: string, args?: Record<string, unknown>) =
     case "typed_ahead":
       return (window.typedAhead?.shift() ?? null) as T;
     case "pull_requests":
-      if (readFails) {
-        readFails = false;
-        throw "Raiden could not read the saved pull requests.";
-      }
-      return pullsView() as T;
     case "pull_requests_refresh":
-      if (!pullsAllowed) {
-        return { ...pullsView(), problem: { kind: "failed", text: "Not allowed yet." } } as T;
-      }
-      if (params.get("refreshwaits") === "1") {
-        await new Promise<void>((resolve) => {
-          waitingRefreshes.push(resolve);
-        });
-      }
-      if (params.get("refreshfails") === "1") {
-        return pullsView() as T;
-      }
-      if (pullsProblem?.kind === "missing" || pullsProblem?.kind === "signedOut") {
-        if (!ghSignedIn) {
-          return pullsView() as T;
-        }
-        pullsProblem = null;
-      }
-      pullsSaved = true;
-      return pullsView() as T;
     case "pull_requests_allow":
-      pullsAllowed = true;
-      return pullsView() as T;
     case "pull_requests_avatar":
-      return (params.get("avatar") === "none" ? null : pullsFixture.avatar) as T;
-    case "pull_requests_pin": {
-      const repo = String(args?.["repo"]);
-      pinnedRepos = pinnedRepos.filter((pinned) => pinned !== repo);
-      if (args?.["pin"] === true) {
-        pinnedRepos.push(repo);
-      }
-      return [...pinnedRepos] as T;
-    }
+    case "pull_requests_pin":
     case "pull_requests_context":
-      return pullsContext(
-        (args?.["tab"] ?? "all") as Tab,
-        (args?.["only"] ?? null) as string | null,
-        String(args?.["query"] ?? ""),
-        Array.isArray(args?.["urls"]) ? (args["urls"] as string[]) : null,
-      ) as T;
+      return (await pullsCall(command, args)) as T;
     case "clipboard_thumb":
       return "/scenes/icons/shot.png" as T;
     case "clipboard_delete": {

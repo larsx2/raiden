@@ -6,8 +6,9 @@ const port =
 const safari = { ...devices["Desktop Safari"], viewport: { width: 900, height: 600 } };
 
 export default defineConfig({
-  testDir: "scenes",
-  testMatch: "*.spec.ts",
+  testDir: "..",
+  testMatch: ["ui/scenes/*.spec.ts", "extensions/**/*.spec.ts"],
+  respectGitIgnore: true,
   fullyParallel: true,
   workers: process.env["CI"] ? "100%" : undefined,
   reporter: "line",

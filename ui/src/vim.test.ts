@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { handleKey, stepsBack, switchesToInsert, vimLetter, type PanelView } from "./keys";
-import { tabAfter } from "./pulls";
+import { tabAfter } from "../../extensions/github/pulls";
 
 const actions = () => ({
   hide: vi.fn(),

@@ -13,5 +13,5 @@
     "jsxImportSource": "solid-js",
     "resolveJsonModule": true
   },
-  "include": ["scenes", "playwright.config.ts"]
+  "include": ["scenes", "../extensions/**/*.spec.ts", "playwright.config.ts"]
 }
