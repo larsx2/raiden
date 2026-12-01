@@ -10,8 +10,7 @@ export type Fixture =
   | "quick"
   | "settings"
   | "clipboard"
-  | "files"
-  | "pulls";
+  | "files";
 
 declare global {
   interface Window {

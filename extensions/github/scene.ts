@@ -1,4 +1,5 @@
-import type { Start } from "../frame";
+import type { Scene } from "../scenes";
+import { github } from ".";
 import pullsFixture from "./pulls.fixture.json";
 import type { Problem, ProblemKind, Pull, PullsView, Tab } from "./pulls";
 
@@ -91,14 +92,7 @@ const pullsContext = (tab: Tab, only: string | null, typed: string, urls: string
       .join("\n"),
   };
 };
-export const openPulls = (query: string): Start => ({
-  tab: params.get("tab") ?? "all",
-  only: params.get("only"),
-  query,
-  menu: params.get("actions") === "1",
-});
-
-export const pullsCall = async (command: string, args?: Record<string, unknown>) => {
+const pullsCall = async (command: string, args?: Record<string, unknown>) => {
   switch (command) {
     case "plugin:github|view":
       if (readFails) {
@@ -147,4 +141,22 @@ export const pullsCall = async (command: string, args?: Record<string, unknown>)
         Array.isArray(args?.["urls"]) ? (args["urls"] as string[]) : null,
       );
   }
+};
+
+export const scene: Scene = {
+  fixture: "pulls",
+  row: {
+    name: "Pull Requests",
+    path: github.id,
+    under: "GitHub",
+    accessory: "1 needs your review",
+  },
+  commands: "plugin:github|",
+  start: (query) => ({
+    tab: params.get("tab") ?? "all",
+    only: params.get("only"),
+    query,
+    menu: params.get("actions") === "1",
+  }),
+  call: pullsCall,
 };

@@ -1,6 +1,6 @@
 import { render } from "solid-js/web";
 import tauri from "../../tauri.conf.json";
-import { openPulls, pullsCall } from "../../extensions/github/scene";
+import { SCENES } from "../../extensions/scenes";
 import recorded from "../scenes/answer.json";
 import {
   FIXTURE_ANSWERS,
@@ -33,6 +33,7 @@ const params = new URLSearchParams(location.search);
 const fixture = (params.get("fixture") ?? "empty") as Fixture;
 const query = params.get("query") ?? "";
 const moment = params.get("moment");
+const scene = SCENES.find((one) => one.fixture === params.get("fixture"));
 
 const shown = fixture === "empty" ? [] : FIXTURE_APPS;
 const HOME = "/Users/me";
@@ -54,12 +55,7 @@ const commands: InstalledApp[] =
     ? [
         { name: "Fix grammar", path: "raiden:fix-grammar" },
         { name: "Clipboard History", path: "raiden:clipboard", under: "Raiden" },
-        {
-          name: "Pull Requests",
-          path: "raiden:pull-requests",
-          under: "GitHub",
-          accessory: "1 needs your review",
-        },
+        ...SCENES.map((one) => one.row),
         { name: "Settings", path: "raiden:settings", under: "Raiden" },
         { name: "Open Settings File", path: "raiden:settings-file", under: "raiden.toml" },
       ]
@@ -172,8 +168,7 @@ window.finishFiles = (query) => {
   }
 };
 
-const opening =
-  fixture === "pulls" ? { mode: "raiden:pull-requests", start: openPulls(query) } : undefined;
+const opening = scene && { mode: scene.row.path, start: scene.start(query) };
 
 let expanded = params.get("size") === "expanded";
 const fitRoot = () => {
@@ -209,6 +204,10 @@ const accounts = (): Account[] => [
 
 const call: Call = async <T,>(command: string, args?: Record<string, unknown>) => {
   window.sent.push(args === undefined ? { command } : { command, args });
+  const answering = SCENES.find((one) => command.startsWith(one.commands));
+  if (answering) {
+    return (await answering.call(command, args)) as T;
+  }
   switch (command) {
     case "window_size":
       return expanded as T;
@@ -254,13 +253,6 @@ const call: Call = async <T,>(command: string, args?: Record<string, unknown>) =
     }
     case "typed_ahead":
       return (window.typedAhead?.shift() ?? null) as T;
-    case "plugin:github|view":
-    case "plugin:github|refresh":
-    case "plugin:github|allow":
-    case "plugin:github|avatar":
-    case "plugin:github|pin":
-    case "plugin:github|context":
-      return (await pullsCall(command, args)) as T;
     case "clipboard_thumb":
       return "/scenes/icons/shot.png" as T;
     case "clipboard_delete": {
@@ -448,7 +440,7 @@ if (root && fixture === "quick") {
   );
   const field = root.querySelector("input");
   const typed = moment && moment !== "waiting" ? recorded.question : query;
-  if (field && typed && fixture !== "clipboard" && fixture !== "pulls") {
+  if (field && typed && fixture !== "clipboard" && !scene) {
     field.value = typed;
     field.dispatchEvent(new InputEvent("input", { bubbles: true }));
   }
