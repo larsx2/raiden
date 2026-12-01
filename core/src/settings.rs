@@ -629,13 +629,13 @@ pub fn starter(development: bool) -> String {
 mod tests {
     use super::*;
 
+    fn owner_and_name(text: &str) -> bool {
+        text.split_once('/')
+            .is_some_and(|(owner, name)| !owner.is_empty() && !name.is_empty())
+    }
+
     fn load(text: Option<&str>, development: bool, previous: Option<&Settings>) -> Loaded {
-        super::load(
-            text,
-            development,
-            previous,
-            raiden_extensions::github::pulls::is_repo,
-        )
+        super::load(text, development, previous, owner_and_name)
     }
 
     const COMMENTED: &str = "# Raiden, my way.\n\
