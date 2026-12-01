@@ -16,27 +16,59 @@
           "changedFiles": 27,
           "mergeable": "MERGEABLE",
           "repository": { "name": "beacon", "owner": { "login": "fernhill" } },
-          "commits": { "nodes": [ { "commit": { "statusCheckRollup": {
-            "state": "FAILURE",
-            "contexts": {
-              "checkRunCountsByState": [
-                { "state": "FAILURE", "count": 2 },
-                { "state": "SUCCESS", "count": 2 },
-                { "state": "IN_PROGRESS", "count": 0 }
-              ],
-              "statusContextCountsByState": [
-                { "state": "SUCCESS", "count": 0 },
-                { "state": "PENDING", "count": 1 }
-              ],
-              "nodes": [
-                { "__typename": "CheckRun", "name": "test", "status": "COMPLETED", "conclusion": "FAILURE" },
-                { "__typename": "CheckRun", "name": "lint", "status": "COMPLETED", "conclusion": "SUCCESS" },
-                { "__typename": "CheckRun", "name": "build", "status": "COMPLETED", "conclusion": "SUCCESS" },
-                { "__typename": "CheckRun", "name": "e2e", "status": "COMPLETED", "conclusion": "TIMED_OUT" },
-                { "__typename": "StatusContext", "context": "preview/deploy", "state": "PENDING" }
-              ]
-            }
-          } } } ] }
+          "commits": {
+            "nodes": [
+              {
+                "commit": {
+                  "statusCheckRollup": {
+                    "state": "FAILURE",
+                    "contexts": {
+                      "checkRunCountsByState": [
+                        { "state": "FAILURE", "count": 2 },
+                        { "state": "SUCCESS", "count": 2 },
+                        { "state": "IN_PROGRESS", "count": 0 }
+                      ],
+                      "statusContextCountsByState": [
+                        { "state": "SUCCESS", "count": 0 },
+                        { "state": "PENDING", "count": 1 }
+                      ],
+                      "nodes": [
+                        {
+                          "__typename": "CheckRun",
+                          "name": "test",
+                          "status": "COMPLETED",
+                          "conclusion": "FAILURE"
+                        },
+                        {
+                          "__typename": "CheckRun",
+                          "name": "lint",
+                          "status": "COMPLETED",
+                          "conclusion": "SUCCESS"
+                        },
+                        {
+                          "__typename": "CheckRun",
+                          "name": "build",
+                          "status": "COMPLETED",
+                          "conclusion": "SUCCESS"
+                        },
+                        {
+                          "__typename": "CheckRun",
+                          "name": "e2e",
+                          "status": "COMPLETED",
+                          "conclusion": "TIMED_OUT"
+                        },
+                        {
+                          "__typename": "StatusContext",
+                          "context": "preview/deploy",
+                          "state": "PENDING"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            ]
+          }
         },
         {
           "number": 12,
@@ -51,14 +83,24 @@
           "changedFiles": 1,
           "mergeable": "MERGEABLE",
           "repository": { "name": "notebook", "owner": { "login": "larsx2" } },
-          "commits": { "nodes": [ { "commit": { "statusCheckRollup": {
-            "state": "ERROR",
-            "contexts": {
-              "checkRunCountsByState": [],
-              "statusContextCountsByState": [ { "state": "ERROR", "count": 1 } ],
-              "nodes": [ { "__typename": "StatusContext", "context": "ci/legacy", "state": "ERROR" } ]
-            }
-          } } } ] }
+          "commits": {
+            "nodes": [
+              {
+                "commit": {
+                  "statusCheckRollup": {
+                    "state": "ERROR",
+                    "contexts": {
+                      "checkRunCountsByState": [],
+                      "statusContextCountsByState": [{ "state": "ERROR", "count": 1 }],
+                      "nodes": [
+                        { "__typename": "StatusContext", "context": "ci/legacy", "state": "ERROR" }
+                      ]
+                    }
+                  }
+                }
+              }
+            ]
+          }
         },
         {
           "number": 41,
@@ -73,14 +115,22 @@
           "changedFiles": 6,
           "mergeable": "CONFLICTING",
           "repository": { "name": "lantern", "owner": { "login": "tidewater" } },
-          "commits": { "nodes": [ { "commit": { "statusCheckRollup": {
-            "state": "SUCCESS",
-            "contexts": {
-              "checkRunCountsByState": [ { "state": "SUCCESS", "count": 3 } ],
-              "statusContextCountsByState": [ { "state": "SUCCESS", "count": 1 } ],
-              "nodes": []
-            }
-          } } } ] }
+          "commits": {
+            "nodes": [
+              {
+                "commit": {
+                  "statusCheckRollup": {
+                    "state": "SUCCESS",
+                    "contexts": {
+                      "checkRunCountsByState": [{ "state": "SUCCESS", "count": 3 }],
+                      "statusContextCountsByState": [{ "state": "SUCCESS", "count": 1 }],
+                      "nodes": []
+                    }
+                  }
+                }
+              }
+            ]
+          }
         },
         {
           "number": 7,
@@ -95,7 +145,7 @@
           "changedFiles": 1,
           "mergeable": "UNKNOWN",
           "repository": { "name": "site", "owner": { "login": "kestrel-io" } },
-          "commits": { "nodes": [ { "commit": { "statusCheckRollup": null } } ] }
+          "commits": { "nodes": [{ "commit": { "statusCheckRollup": null } }] }
         },
         {
           "number": 170,
@@ -110,17 +160,38 @@
           "changedFiles": 4,
           "mergeable": "MERGEABLE",
           "repository": { "name": "beacon", "owner": { "login": "fernhill" } },
-          "commits": { "nodes": [ { "commit": { "statusCheckRollup": {
-            "state": "PENDING",
-            "contexts": {
-              "checkRunCountsByState": [ { "state": "QUEUED", "count": 1 }, { "state": "IN_PROGRESS", "count": 1 } ],
-              "statusContextCountsByState": [],
-              "nodes": [
-                { "__typename": "CheckRun", "name": "test", "status": "IN_PROGRESS", "conclusion": null },
-                { "__typename": "CheckRun", "name": "build", "status": "QUEUED", "conclusion": null }
-              ]
-            }
-          } } } ] }
+          "commits": {
+            "nodes": [
+              {
+                "commit": {
+                  "statusCheckRollup": {
+                    "state": "PENDING",
+                    "contexts": {
+                      "checkRunCountsByState": [
+                        { "state": "QUEUED", "count": 1 },
+                        { "state": "IN_PROGRESS", "count": 1 }
+                      ],
+                      "statusContextCountsByState": [],
+                      "nodes": [
+                        {
+                          "__typename": "CheckRun",
+                          "name": "test",
+                          "status": "IN_PROGRESS",
+                          "conclusion": null
+                        },
+                        {
+                          "__typename": "CheckRun",
+                          "name": "build",
+                          "status": "QUEUED",
+                          "conclusion": null
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            ]
+          }
         },
         {
           "number": 88,
@@ -135,14 +206,25 @@
           "changedFiles": 3,
           "mergeable": "MERGEABLE",
           "repository": { "name": "ledger", "owner": { "login": "fernhill" } },
-          "commits": { "nodes": [ { "commit": { "statusCheckRollup": {
-            "state": "SUCCESS",
-            "contexts": {
-              "checkRunCountsByState": [ { "state": "SUCCESS", "count": 2 }, { "state": "SKIPPED", "count": 1 } ],
-              "statusContextCountsByState": [],
-              "nodes": []
-            }
-          } } } ] }
+          "commits": {
+            "nodes": [
+              {
+                "commit": {
+                  "statusCheckRollup": {
+                    "state": "SUCCESS",
+                    "contexts": {
+                      "checkRunCountsByState": [
+                        { "state": "SUCCESS", "count": 2 },
+                        { "state": "SKIPPED", "count": 1 }
+                      ],
+                      "statusContextCountsByState": [],
+                      "nodes": []
+                    }
+                  }
+                }
+              }
+            ]
+          }
         },
         {}
       ]
