@@ -35,10 +35,10 @@ import {
   hiddenLabel,
   matchesAnswer,
   modelLabel,
+  modeOfTag,
   titleOf,
   type AnswerEvent,
   type Conversation,
-  type Tag,
 } from "./ask";
 import { createAsking } from "./asking";
 import {
@@ -134,7 +134,6 @@ const isSetting = (app: InstalledApp | undefined) => app?.path.startsWith(SETTIN
 const iconPath = (app: InstalledApp | undefined) =>
   isSetting(app) ? SETTINGS_APP : (app?.path ?? "");
 const modeOf = (app: InstalledApp | undefined) => MODES.find((mode) => mode.id === app?.path);
-const fromMode = (tag: Tag) => tag.kind !== "window" && tag.kind !== "selection";
 
 const headingOf = (slot: Slot) => ("heading" in slot ? slot.heading : undefined);
 const rowOf = (slot: Slot) => ("row" in slot ? slot.row : -1);
@@ -677,7 +676,8 @@ export function App(props: {
   };
 
   const askWith = (attachment: Attachment) => {
-    if (!shownMode()) {
+    const entry = shownMode();
+    if (!entry) {
       return;
     }
     batch(() => {
@@ -689,7 +689,7 @@ export function App(props: {
       field.value = "";
     }
     field?.focus();
-    void asking.beginWith([{ ...attachment, icon: null }]);
+    void asking.beginWith([{ ...attachment, kind: entry.mode.attachmentKind, icon: null }]);
   };
 
   const catchUpRows = () => {
@@ -1985,7 +1985,7 @@ export function App(props: {
             <Index each={asking.tags()}>
               {(tag, index) => (
                 <span class="cx" title={tag().label}>
-                  <Show when={fromMode(tag()) && entered()}>{(entry) => entry().mode.icon()}</Show>
+                  <Show when={modeOfTag(tag(), MODES)}>{(mode) => mode().icon()}</Show>
                   <Show when={icon(tag().icon ?? "")}>
                     {(url) => <img class="cx-icon" alt="" src={url()} />}
                   </Show>

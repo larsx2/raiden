@@ -25,7 +25,7 @@ export type Menu = {
   primary?: string;
 };
 
-export type Attachment = { kind: "pulls"; label: string; text: string };
+export type Attachment = { label: string; text: string };
 
 export type Picked = { query: string; row: number };
 
@@ -69,6 +69,7 @@ export type Mode = {
   id: string;
   title: string;
   placeholder: string;
+  attachmentKind: string;
   icon: () => JSX.Element;
   create: (frame: Frame) => Screen;
 };

@@ -32,7 +32,7 @@ function pullRequests(frame: Frame): Screen {
     pulls.ask().then(
       (context) => {
         if (context) {
-          frame.ask({ kind: "pulls", label: context.label, text: context.text });
+          frame.ask({ label: context.label, text: context.text });
         }
       },
       (error: unknown) => pulls.setNotice(String(error)),
@@ -122,6 +122,7 @@ export const github: Mode = {
   id: "raiden:pull-requests",
   title: PULLS_TITLE,
   placeholder: PULLS_PLACEHOLDER,
+  attachmentKind: "pulls",
   icon: GitHubMark,
   create: pullRequests,
 };

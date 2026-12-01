@@ -116,7 +116,6 @@ describe("Pull Requests as a mode", () => {
     menu.actions.find((action) => action.title === "Ask AI About These")?.run();
     await vi.waitFor(() =>
       expect(frame.ask).toHaveBeenCalledWith({
-        kind: "pulls",
         label: "Open pull requests",
         text: "#169",
       }),
