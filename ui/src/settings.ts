@@ -1,7 +1,7 @@
 import { batch, createMemo, createSignal } from "solid-js";
-import type { Action } from "./actions";
+import type { Action } from "../../extensions/frame";
 import type { Account, AccountId } from "./ask";
-import { clamp } from "./list";
+import { clamp } from "../../extensions/clamp";
 import { terminalActions, type TerminalId, type TerminalRow } from "./terminals";
 
 export type RowId =

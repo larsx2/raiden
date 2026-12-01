@@ -15,7 +15,9 @@ import {
   type JSX,
 } from "solid-js";
 import { createStore } from "solid-js/store";
-import { appActions, filterActions, type Action } from "./actions";
+import { clamp } from "../../extensions/clamp";
+import type { Action } from "../../extensions/frame";
+import { appActions, filterActions } from "./actions";
 import {
   ageLabel,
   findable,
@@ -55,13 +57,12 @@ import {
   slotOf,
   startingRows,
   startsSection,
-  clamp,
   type Section,
   type Slot,
 } from "./list";
 import { plainOf } from "./markdown";
 import { calculate } from "./calculator";
-import { AiIcon, Brand, Check, GitHubMark, Glyph, Keys, MenuIcon, NoMatch } from "./parts";
+import { AiIcon, Brand, Check, Glyph, Keys, MenuIcon, NoMatch } from "./parts";
 import {
   ORGS_KEYS,
   PULLS_PLACEHOLDER,
@@ -72,6 +73,7 @@ import {
   type Picked,
   type PullsStart,
 } from "../../extensions/github/pulls";
+import { GitHubMark } from "../../extensions/github/GitHubMark";
 import { PullsList } from "../../extensions/github/PullsList";
 import { Reply } from "./Reply";
 import type { Search } from "./search";

@@ -1,6 +1,6 @@
 import { batch, createMemo, createSignal } from "solid-js";
-import type { Action } from "../../ui/src/actions";
-import { clamp } from "../../ui/src/list";
+import { clamp } from "../clamp";
+import type { Action } from "../frame";
 
 const STILL_READING_MS = 2000;
 

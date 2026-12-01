@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
-import { SCENE_TIME } from "../../ui/scenes/scenes";
+import { SCENE_TIME } from "../harness";
+import "./window";
 
 const sent = (page: Page, command: string) =>
   page.evaluate((name) => window.sent.filter((call) => call.command === name), command);

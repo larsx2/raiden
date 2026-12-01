@@ -1,5 +1,5 @@
 import { createSignal } from "solid-js";
-import type { Action } from "./actions";
+import type { Action } from "../../extensions/frame";
 
 type Call = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
 
