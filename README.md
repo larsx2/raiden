@@ -215,8 +215,8 @@ installed Raiden.
 
 Raiden is a [Tauri 2](https://tauri.app) app: the native side is Rust in `src/`, the screens are
 [Solid](https://www.solidjs.com) in `ui/`, and `core/` holds most of what isn't drawing (search,
-settings, answers), with no macOS code, so it tests anywhere. Search runs as
-WebAssembly built from `core/`.
+settings, answers), with no macOS code, so it tests anywhere. Search runs as WebAssembly built from
+`core/`. Optional features such as Pull Requests live in `extensions/`, one folder each.
 
 `raiden probe speed` reports how fast the installed Raiden opens, responds to keys and scrolls, and
 how much memory it uses at rest, against its limits.
