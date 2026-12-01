@@ -1,4 +1,4 @@
-import type { PullsOpening } from "../../ui/src/App";
+import type { Start } from "../frame";
 import pullsFixture from "./pulls.fixture.json";
 import type { Problem, ProblemKind, Pull, PullsView, Tab } from "./pulls";
 
@@ -91,8 +91,8 @@ const pullsContext = (tab: Tab, only: string | null, typed: string, urls: string
       .join("\n"),
   };
 };
-export const openPulls = (query: string): PullsOpening => ({
-  tab: (params.get("tab") ?? "all") as Tab,
+export const openPulls = (query: string): Start => ({
+  tab: params.get("tab") ?? "all",
   only: params.get("only"),
   query,
   menu: params.get("actions") === "1",

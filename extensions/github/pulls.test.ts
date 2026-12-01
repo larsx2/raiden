@@ -18,6 +18,7 @@ import {
   repoChoices,
   shownOf,
   tabAfter,
+  tabNamed,
   updatedAgo,
   type Pull,
   type PullsView,
@@ -74,6 +75,12 @@ describe("Pull Requests tabs", () => {
     expect(tabAfter("drafts", 1)).toBe("drafts");
     expect(tabAfter("all", -1)).toBe("all");
     expect(tabAfter("ready", -1)).toBe("failing");
+  });
+
+  it("start on the tab named, or on All when the name is unknown", () => {
+    expect(tabNamed("drafts")).toBe("drafts");
+    expect(tabNamed(undefined)).toBe("all");
+    expect(tabNamed("closed")).toBe("all");
   });
 });
 

@@ -21,7 +21,6 @@ import {
   type Listen,
   type Listing,
   type Opens,
-  type PullsOpening,
 } from "./App";
 import { Hud } from "./Hud";
 import type { Account, AnswerEvent, Conversation, Front } from "./ask";
@@ -173,7 +172,8 @@ window.finishFiles = (query) => {
   }
 };
 
-const pullsOpening: PullsOpening | undefined = fixture === "pulls" ? openPulls(query) : undefined;
+const opening =
+  fixture === "pulls" ? { mode: "raiden:pull-requests", start: openPulls(query) } : undefined;
 
 let expanded = params.get("size") === "expanded";
 const fitRoot = () => {
@@ -440,7 +440,7 @@ if (root && fixture === "quick") {
         listen={listen}
         hear={hear}
         opens={opens}
-        pulls={pullsOpening}
+        opening={opening}
         earlyMs={earlyMs}
       />
     ),

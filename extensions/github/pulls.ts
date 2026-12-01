@@ -1,6 +1,6 @@
 import { batch, createMemo, createSignal } from "solid-js";
 import { clamp } from "../clamp";
-import type { Action } from "../frame";
+import type { Action, Call, Picked, Start } from "../frame";
 
 const STILL_READING_MS = 2000;
 
@@ -47,12 +47,8 @@ export type PullsView = {
 };
 export type Tab = "all" | "failing" | "ready" | "drafts";
 export type PullsContext = { label: string; text: string };
-export type PullsStart = { tab?: Tab; only?: string | null; query?: string };
-export type Picked = { query: string; row: number };
 export type CheckLine = { look: "fail" | "run" | "pass"; text: string };
 export type RepoChoice = { repo: string; shown: string; open: number };
-
-type Call = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
 
 export const PULLS_TITLE = "Pull Requests";
 export const PULLS_PLACEHOLDER = "Filter pull requests";
@@ -76,6 +72,10 @@ export const TABS: Array<{ id: Tab; title: string }> = [
   { id: "ready", title: "Ready" },
   { id: "drafts", title: "Drafts" },
 ];
+
+export function tabNamed(id: string | undefined): Tab {
+  return TABS.find((tab) => tab.id === id)?.id ?? "all";
+}
 
 export function tabAfter(tab: Tab, step: 1 | -1): Tab {
   const at = TABS.findIndex((candidate) => candidate.id === tab);
@@ -384,11 +384,11 @@ export function createPulls(options: { call: Call }) {
     }
   };
 
-  const show = async (start?: PullsStart, picked?: Picked) => {
+  const show = async (start?: Start, picked?: Picked) => {
     ++opened;
     batch(() => {
       setOpen(true);
-      setTab(start?.tab ?? "all");
+      setTab(tabNamed(start?.tab));
       setOnly(start?.only ?? null);
       setQuery(start?.query ?? "");
       setSelected(0);
