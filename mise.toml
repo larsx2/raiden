@@ -72,6 +72,7 @@ run = [
   "cargo test --workspace",
   "sh scripts/release.test.sh",
   "sh scripts/pr-title.test.sh",
+  "sh scripts/lint-directives.test.sh",
 ]
 
 [tasks.lint]
@@ -79,6 +80,7 @@ description = "Lint, format check and type check"
 depends = ["ui"]
 run = [
   "pnpm exec oxlint --deny-warnings ui extensions",
+  "sh scripts/lint-directives.sh",
   "pnpm exec oxfmt --check ui extensions",
   "pnpm --dir ui run typecheck",
   "cargo fmt --all --check",

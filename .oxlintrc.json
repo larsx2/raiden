@@ -1,0 +1,24 @@
+{
+  "overrides": [
+    {
+      "files": ["extensions/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "regex": "^@tauri-apps(/|$)",
+                "message": "An extension reaches its backend only through the call its frame hands it."
+              },
+              {
+                "regex": "^(\\.\\./)+ui(/|$)",
+                "message": "Imports go one way: ui/ imports extensions/, never the reverse."
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}
