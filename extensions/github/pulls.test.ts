@@ -17,6 +17,7 @@ import {
   quickFilterKeys,
   repoChoices,
   shownOf,
+  tabAfter,
   updatedAgo,
   type Pull,
   type PullsView,
@@ -64,6 +65,15 @@ describe("the tabs", () => {
   it("show the pull requests in a state, newest first as they came", () => {
     expect(numbers(shownOf(PULLS, "failing", null, ""))).toEqual([169, 168, 937, 163]);
     expect(numbers(shownOf(PULLS, "drafts", "fernhill/beacon", ""))).toEqual([169, 168, 122]);
+  });
+});
+
+describe("Pull Requests tabs", () => {
+  it("stop at the first and last tab instead of wrapping", () => {
+    expect(tabAfter("all", 1)).toBe("failing");
+    expect(tabAfter("drafts", 1)).toBe("drafts");
+    expect(tabAfter("all", -1)).toBe("all");
+    expect(tabAfter("ready", -1)).toBe("failing");
   });
 });
 

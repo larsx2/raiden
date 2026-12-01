@@ -56,7 +56,7 @@ describe("keys in Settings", () => {
 });
 
 describe("keys in Pull Requests", () => {
-  const pulls = { ...list, pulls: true };
+  const pulls = { ...list, mode: true };
 
   it("Escape clears the typed text first, then steps back instead of hiding", () => {
     const a = actions();

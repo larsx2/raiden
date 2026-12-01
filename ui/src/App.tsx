@@ -1561,7 +1561,7 @@ export function App(props: {
       streaming: chatting() && asking.phase() === "streaming",
       settings: prefs.open(),
       clipboard: clip.open(),
-      pulls: pullsShown(),
+      mode: pullsShown(),
       vim: vimOn(),
       normal: normal(),
       waiting: waitingG(),
