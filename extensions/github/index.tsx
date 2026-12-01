@@ -10,6 +10,7 @@ import {
   createPulls,
   tabAfter,
 } from "./pulls";
+import "./style.css";
 
 const PULLS_PER_PAGE = 6;
 const PULL_HEIGHT = 49;
