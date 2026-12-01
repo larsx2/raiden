@@ -66,6 +66,7 @@ answers for every change:
 | `app` | The native side in `src/` |
 | `ui` | The screens in `ui/` |
 | `core` | Search, settings, answers and the rest in `core/` |
+| `extensions` | Extensions in `extensions/` |
 
 The type is `feat`, `fix`, `refactor`, `test`, `docs`, `style`, `ci` or `chore`, and the title
 says what changed in under 72 characters. The why goes in the pull request's description:
