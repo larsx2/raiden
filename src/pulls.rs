@@ -9,8 +9,8 @@ use std::sync::{Mutex, PoisonError, TryLockError};
 use std::thread::{JoinHandle, sleep};
 use std::time::{Duration, Instant};
 
-use raiden_core::pulls::avatar::{self, Avatar};
-use raiden_core::pulls::{
+use raiden_extensions::github::pulls::avatar::{self, Avatar};
+use raiden_extensions::github::pulls::{
     self, AUTH_STATUS, Cache, Outcome, Problem, ProblemKind, Pull, PullsView, Snapshot, Tab, Viewer,
 };
 use serde_json::Value;

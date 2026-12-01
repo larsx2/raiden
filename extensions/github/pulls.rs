@@ -368,7 +368,7 @@ pub fn arguments(query: &str, fields: &[(String, String)]) -> Result<Vec<String>
 }
 
 /// ```
-/// use raiden_core::pulls::read_only;
+/// use raiden_extensions::github::pulls::read_only;
 /// assert!(read_only("query { viewer { login } }").is_ok());
 /// assert!(read_only("mutation { closePullRequest(input: {}) { clientMutationId } }").is_err());
 /// assert!(read_only(r#"query { search(query: "x") { issueCount } }"#).is_err());
@@ -415,7 +415,7 @@ pub struct Reply {
 }
 
 /// ```
-/// use raiden_core::pulls::reply;
+/// use raiden_extensions::github::pulls::reply;
 /// let parsed = reply("HTTP/2.0 502 Bad Gateway\nX-Ratelimit-Remaining: 10\n\n{}");
 /// assert_eq!(parsed.status, Some(502));
 /// assert_eq!(parsed.headers["x-ratelimit-remaining"], "10");
@@ -789,7 +789,7 @@ fn passed_context(context: &Value) -> bool {
 }
 
 /// ```
-/// use raiden_core::pulls::unix;
+/// use raiden_extensions::github::pulls::unix;
 /// assert_eq!(unix("1970-01-02T00:00:00Z"), Some(86_400));
 /// assert_eq!(unix("2024-02-29T12:30:05Z"), Some(1_709_209_805));
 /// assert_eq!(unix("yesterday"), None);
@@ -863,7 +863,7 @@ pub fn finish(pulls: Vec<Pull>, viewer: &str, organizations: &[String]) -> Vec<P
 }
 
 /// ```
-/// use raiden_core::pulls::age;
+/// use raiden_extensions::github::pulls::age;
 /// assert_eq!(age(30), "1m");
 /// assert_eq!(age(5 * 60), "5m");
 /// assert_eq!(age(3 * 3600 + 10), "3h");
@@ -878,7 +878,7 @@ pub fn age(seconds: u64) -> String {
 }
 
 /// ```
-/// use raiden_core::pulls::accessory;
+/// use raiden_extensions::github::pulls::accessory;
 /// assert_eq!(accessory(0), "");
 /// assert_eq!(accessory(1), "1 needs your review");
 /// assert_eq!(accessory(3), "3 need your review");
@@ -968,7 +968,7 @@ fn snapshot_line(pull: &Pull, now: u64) -> String {
 }
 
 /// ```
-/// use raiden_core::pulls::is_repo;
+/// use raiden_extensions::github::pulls::is_repo;
 /// assert!(is_repo("fernhill/beacon"));
 /// assert!(is_repo("kestrel-io/site.github.io"));
 /// assert!(!is_repo("fernhill"));

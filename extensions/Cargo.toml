@@ -1,0 +1,20 @@
+[package]
+name = "raiden-extensions"
+version = "0.1.0"
+description = "Raiden's optional features, one folder each."
+edition.workspace = true
+repository.workspace = true
+license.workspace = true
+publish.workspace = true
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+base64 = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

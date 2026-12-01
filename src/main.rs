@@ -313,9 +313,9 @@ async fn apps(
         }),
     );
     apps.push(raiden_core::apps::App {
-        name: raiden_core::pulls::VIEW_TITLE.to_owned(),
-        path: raiden_core::pulls::VIEW_ID.to_owned(),
-        under: raiden_core::pulls::UNDER.to_owned(),
+        name: raiden_extensions::github::pulls::VIEW_TITLE.to_owned(),
+        path: raiden_extensions::github::pulls::VIEW_ID.to_owned(),
+        under: raiden_extensions::github::pulls::UNDER.to_owned(),
         accessory: pulls.accessory(),
     });
     Ok(picks::listing(apps, &usage.0))

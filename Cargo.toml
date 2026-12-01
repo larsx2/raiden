@@ -12,6 +12,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 raiden-core = { path = "core" }
+raiden-extensions = { path = "extensions" }
 tauri = { version = "2", features = ["macos-private-api"] }
 tauri-nspanel = "2.1"
 tauri-plugin-global-shortcut = "2"
@@ -38,7 +39,7 @@ sha2 = "0.10"
 
 [workspace]
 resolver = "3"
-members = ["core"]
+members = ["core", "extensions"]
 
 [workspace.package]
 edition = "2024"

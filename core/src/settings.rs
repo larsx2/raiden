@@ -239,7 +239,12 @@ pub struct Loaded {
     pub problems: Vec<String>,
 }
 
-pub fn load(text: Option<&str>, development: bool, previous: Option<&Settings>) -> Loaded {
+pub fn load(
+    text: Option<&str>,
+    development: bool,
+    previous: Option<&Settings>,
+    is_repo: fn(&str) -> bool,
+) -> Loaded {
     let defaults = Settings::defaults(development);
     let kept = previous.unwrap_or(&defaults).clone();
     let Some(text) = text else {
@@ -316,7 +321,7 @@ pub fn load(text: Option<&str>, development: bool, previous: Option<&Settings>) 
     };
     let pinned_repos = match document.get(PINNED_REPOS) {
         None => defaults.pinned_repos,
-        Some(item) => pinned(item, kept.pinned_repos, &mut problems),
+        Some(item) => pinned(item, kept.pinned_repos, is_repo, &mut problems),
     };
     let pull_requests = match document.get(PULL_REQUESTS) {
         None => defaults.pull_requests,
@@ -378,7 +383,12 @@ pub fn load(text: Option<&str>, development: bool, previous: Option<&Settings>) 
     }
 }
 
-fn pinned(item: &Item, kept: Vec<String>, problems: &mut Vec<String>) -> Vec<String> {
+fn pinned(
+    item: &Item,
+    kept: Vec<String>,
+    is_repo: fn(&str) -> bool,
+    problems: &mut Vec<String>,
+) -> Vec<String> {
     let Some(entries) = item.as_array() else {
         problems.push(format!(
             "{PINNED_REPOS} must be a list such as [\"owner/repo\"]. Raiden keeps {}.",
@@ -390,7 +400,7 @@ fn pinned(item: &Item, kept: Vec<String>, problems: &mut Vec<String>) -> Vec<Str
     let mut refused: Vec<String> = Vec::new();
     for entry in entries {
         match entry.as_str().map(str::trim) {
-            Some(repo) if crate::pulls::is_repo(repo) => {
+            Some(repo) if is_repo(repo) => {
                 if !repos.iter().any(|kept| kept.eq_ignore_ascii_case(repo)) {
                     repos.push(repo.to_owned());
                 }
@@ -618,6 +628,15 @@ pub fn starter(development: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn load(text: Option<&str>, development: bool, previous: Option<&Settings>) -> Loaded {
+        super::load(
+            text,
+            development,
+            previous,
+            raiden_extensions::github::pulls::is_repo,
+        )
+    }
 
     const COMMENTED: &str = "# Raiden, my way.\n\
         \n\
