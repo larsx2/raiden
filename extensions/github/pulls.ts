@@ -531,19 +531,6 @@ export function createPulls(options: { call: Call }) {
   const quickFilters = () =>
     (view()?.pinned ?? []).map((repo, index) => ({ repo, keys: quickFilterKeys(index) }));
 
-  const act = () => {
-    switch (gate()) {
-      case "allow":
-        allow();
-        return;
-      case "signIn":
-        copySignIn();
-        return;
-      default:
-        openSelected();
-    }
-  };
-
   const primary = (): Action | undefined => {
     switch (gate()) {
       case "allow":
@@ -750,7 +737,6 @@ export function createPulls(options: { call: Call }) {
     narrow,
     move,
     page,
-    act,
     primary,
     actions,
     organizationActions,

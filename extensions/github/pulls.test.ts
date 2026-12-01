@@ -353,7 +353,7 @@ describe("the view", () => {
       "plugin:github|view",
       "plugin:github|avatar",
     ]);
-    pulls.act();
+    pulls.primary()?.run();
     await vi.advanceTimersByTimeAsync(0);
     expect(pulls.gate()).toBe(null);
     expect(sent.map(([command]) => command)).toEqual([
@@ -403,7 +403,7 @@ describe("the view", () => {
     await pulls.show();
     await vi.advanceTimersByTimeAsync(0);
     expect(pulls.gate()).toBe("signIn");
-    pulls.act();
+    pulls.primary()?.run();
     await vi.advanceTimersByTimeAsync(0);
     expect(sent.at(-1)).toEqual(["copy_text", { text: "gh auth login" }]);
     dispose();
@@ -480,7 +480,7 @@ describe("the view", () => {
       "plugin:github|refresh": () => viewOf(),
     });
     await pulls.show();
-    pulls.act();
+    pulls.primary()?.run();
     pulls.hide();
     await pulls.show();
     await vi.advanceTimersByTimeAsync(0);
