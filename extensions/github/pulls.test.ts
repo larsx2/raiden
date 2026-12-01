@@ -182,8 +182,8 @@ describe("the view", () => {
       fetchedAt: NOW + 1,
     });
     const { pulls, sent, dispose } = start({
-      pull_requests: () => viewOf({ refreshing: true, fetchedAt: NOW - 4 * 60 }),
-      pull_requests_refresh: () =>
+      "plugin:github|view": () => viewOf({ refreshing: true, fetchedAt: NOW - 4 * 60 }),
+      "plugin:github|refresh": () =>
         new Promise((resolve) => setTimeout(() => resolve(refreshed), 1000)),
     });
     await pulls.show();
@@ -191,8 +191,8 @@ describe("the view", () => {
     pulls.move(2);
     expect(pulls.selectedPull()?.number).toBe(193);
     expect(sent.map(([command, args]) => [command, args])).toEqual([
-      ["pull_requests", undefined],
-      ["pull_requests_refresh", { force: false }],
+      ["plugin:github|view", undefined],
+      ["plugin:github|refresh", { force: false }],
     ]);
     await vi.advanceTimersByTimeAsync(1000);
     expect(pulls.shown()).toHaveLength(12);
@@ -203,8 +203,8 @@ describe("the view", () => {
 
   it("reads the first list while there is none saved, then shows it", async () => {
     const { pulls, dispose } = start({
-      pull_requests: () => viewOf({ pulls: [], fetchedAt: null }),
-      pull_requests_refresh: () =>
+      "plugin:github|view": () => viewOf({ pulls: [], fetchedAt: null }),
+      "plugin:github|refresh": () =>
         new Promise((resolve) => setTimeout(() => resolve(viewOf({ fetchedAt: NOW })), 1000)),
     });
     await pulls.show();
@@ -220,9 +220,9 @@ describe("the view", () => {
     const later = <T>(value: T) =>
       new Promise<T>((resolve) => setTimeout(() => resolve(value), 1000));
     const { pulls, dispose } = start({
-      pull_requests: () => viewOf(),
-      pull_requests_refresh: () => viewOf(),
-      pull_requests_context: () => later({ label: "Open pull requests", text: "" }),
+      "plugin:github|view": () => viewOf(),
+      "plugin:github|refresh": () => viewOf(),
+      "plugin:github|context": () => later({ label: "Open pull requests", text: "" }),
     });
     await pulls.show();
     const changes = [
@@ -249,11 +249,11 @@ describe("the view", () => {
   it("shows an error from opening only while that opening is the current one", async () => {
     let openings = 0;
     const { pulls, dispose } = start({
-      pull_requests: () =>
+      "plugin:github|view": () =>
         ++openings === 1
           ? new Promise((_, reject) => setTimeout(() => reject(new Error("gh is slow")), 1000))
           : viewOf(),
-      pull_requests_refresh: () => viewOf(),
+      "plugin:github|refresh": () => viewOf(),
     });
     const first = pulls.show();
     pulls.hide();
@@ -269,8 +269,8 @@ describe("the view", () => {
     const older = viewOf({ pulls: PULLS.slice(0, 2), fetchedAt: NOW - 600 });
     const newer = viewOf({ fetchedAt: NOW });
     return {
-      pull_requests: () => viewOf(),
-      pull_requests_refresh: () =>
+      "plugin:github|view": () => viewOf(),
+      "plugin:github|refresh": () =>
         ++refreshes === 1
           ? new Promise((resolve) => setTimeout(() => resolve(older), 2000))
           : new Promise((resolve) => setTimeout(() => resolve(newer), 100)),
@@ -308,15 +308,15 @@ describe("the view", () => {
     });
     let refreshes = 0;
     const { pulls, sent, dispose } = start({
-      pull_requests: () => viewOf(),
-      pull_requests_refresh: () =>
+      "plugin:github|view": () => viewOf(),
+      "plugin:github|refresh": () =>
         ++refreshes === 1 ? limited : viewOf({ fetchedAt: Date.now() / 1000 }),
     });
     await pulls.show();
     await vi.advanceTimersByTimeAsync(0);
     expect(pulls.context()).toBe("GitHub limit, retrying at 15:05.");
     await vi.advanceTimersByTimeAsync(300_000);
-    expect(sent.filter(([command]) => command === "pull_requests_refresh").at(-1)?.[1]).toEqual({
+    expect(sent.filter(([command]) => command === "plugin:github|refresh").at(-1)?.[1]).toEqual({
       force: true,
     });
     expect(pulls.context()).toBe("");
@@ -325,22 +325,25 @@ describe("the view", () => {
 
   it("asks first, and refreshes only once allowed", async () => {
     const { pulls, sent, dispose } = start({
-      pull_requests: () => viewOf({ allowed: false, pulls: [], fetchedAt: null }),
-      pull_requests_allow: () => viewOf(),
-      pull_requests_refresh: () => viewOf(),
+      "plugin:github|view": () => viewOf({ allowed: false, pulls: [], fetchedAt: null }),
+      "plugin:github|allow": () => viewOf(),
+      "plugin:github|refresh": () => viewOf(),
     });
     await pulls.show();
     expect(pulls.gate()).toBe("allow");
     expect(pulls.primary()?.title).toBe("Continue");
-    expect(sent.map(([command]) => command)).toEqual(["pull_requests", "pull_requests_avatar"]);
+    expect(sent.map(([command]) => command)).toEqual([
+      "plugin:github|view",
+      "plugin:github|avatar",
+    ]);
     pulls.act();
     await vi.advanceTimersByTimeAsync(0);
     expect(pulls.gate()).toBe(null);
     expect(sent.map(([command]) => command)).toEqual([
-      "pull_requests",
-      "pull_requests_avatar",
-      "pull_requests_allow",
-      "pull_requests_refresh",
+      "plugin:github|view",
+      "plugin:github|avatar",
+      "plugin:github|allow",
+      "plugin:github|refresh",
     ]);
     dispose();
   });
@@ -348,8 +351,8 @@ describe("the view", () => {
   it("shows the avatar for the signed-in login once it arrives, and asks once per opening", async () => {
     let answer: (image: string | null) => void = () => undefined;
     const { pulls, sent, dispose } = start({
-      pull_requests: () => viewOf({ allowed: false, pulls: [], fetchedAt: null }),
-      pull_requests_avatar: () =>
+      "plugin:github|view": () => viewOf({ allowed: false, pulls: [], fetchedAt: null }),
+      "plugin:github|avatar": () =>
         new Promise((resolve) => {
           answer = resolve;
         }),
@@ -364,7 +367,7 @@ describe("the view", () => {
     answer("https://avatars.githubusercontent.com/u/1");
     await vi.advanceTimersByTimeAsync(0);
     expect(pulls.avatar()).toBe("data:image/png;base64,AA==");
-    expect(sent.filter(([command]) => command === "pull_requests_avatar")).toHaveLength(2);
+    expect(sent.filter(([command]) => command === "plugin:github|avatar")).toHaveLength(2);
     dispose();
   });
 
@@ -377,8 +380,8 @@ describe("the view", () => {
 
   it("copies gh auth login when gh is signed out", async () => {
     const { pulls, sent, dispose } = start({
-      pull_requests: () => signedOut,
-      pull_requests_refresh: () => signedOut,
+      "plugin:github|view": () => signedOut,
+      "plugin:github|refresh": () => signedOut,
     });
     await pulls.show();
     await vi.advanceTimersByTimeAsync(0);
@@ -392,17 +395,20 @@ describe("the view", () => {
   it("refreshes behind a saved sign-in problem, and ⌘R tries again from it", async () => {
     let signedIn = false;
     const { pulls, sent, dispose } = start({
-      pull_requests: () => signedOut,
-      pull_requests_refresh: () => (signedIn ? viewOf() : signedOut),
+      "plugin:github|view": () => signedOut,
+      "plugin:github|refresh": () => (signedIn ? viewOf() : signedOut),
     });
     await pulls.show();
     await vi.advanceTimersByTimeAsync(0);
-    expect(sent.map(([command]) => command)).toEqual(["pull_requests", "pull_requests_refresh"]);
+    expect(sent.map(([command]) => command)).toEqual([
+      "plugin:github|view",
+      "plugin:github|refresh",
+    ]);
     expect(pulls.gate()).toBe("signIn");
     signedIn = true;
     expect(pulls.shortcut("⌘ R")).toBe(true);
     await vi.advanceTimersByTimeAsync(0);
-    expect(sent.at(-1)).toEqual(["pull_requests_refresh", { force: true }]);
+    expect(sent.at(-1)).toEqual(["plugin:github|refresh", { force: true }]);
     expect(pulls.gate()).toBe(null);
     expect(pulls.shown()).toHaveLength(13);
     dispose();
@@ -410,25 +416,25 @@ describe("the view", () => {
 
   it("neither refreshes nor takes ⌘R on the first-use screen", async () => {
     const { pulls, sent, dispose } = start({
-      pull_requests: () => ({ ...signedOut, allowed: false }),
+      "plugin:github|view": () => ({ ...signedOut, allowed: false }),
     });
     await pulls.show();
     await vi.advanceTimersByTimeAsync(0);
     expect(pulls.shortcut("⌘ R")).toBe(false);
-    expect(sent.map(([command]) => command)).toEqual(["pull_requests"]);
+    expect(sent.map(([command]) => command)).toEqual(["plugin:github|view"]);
     dispose();
   });
 
   it("says why the first read failed, and ⌘R reads again", async () => {
     let reads = 0;
     const { pulls, sent, dispose } = start({
-      pull_requests: () => {
+      "plugin:github|view": () => {
         if (++reads === 1) {
           throw new Error("The saved list could not be read.");
         }
         return viewOf();
       },
-      pull_requests_refresh: () => viewOf(),
+      "plugin:github|refresh": () => viewOf(),
     });
     await pulls.show({ tab: "failing" }, { query: "pull", row: 0 });
     expect(pulls.loaded()).toBe(false);
@@ -439,9 +445,9 @@ describe("the view", () => {
     expect(pulls.unread()).toBe(null);
     expect(pulls.tab()).toBe("failing");
     expect(pulls.shown()).toHaveLength(4);
-    expect(sent.filter(([command]) => command === "pull_requests")).toEqual([
-      ["pull_requests", { query: "pull", row: 0 }],
-      ["pull_requests", undefined],
+    expect(sent.filter(([command]) => command === "plugin:github|view")).toEqual([
+      ["plugin:github|view", { query: "pull", row: 0 }],
+      ["plugin:github|view", undefined],
     ]);
     dispose();
   });
@@ -451,10 +457,10 @@ describe("the view", () => {
       new Promise<T>((resolve) => setTimeout(() => resolve(value), 500));
     let readings = 0;
     const { pulls, dispose } = start({
-      pull_requests: () => (++readings === 1 ? viewOf({ allowed: false }) : viewOf()),
-      pull_requests_allow: () => later(viewOf({ pinned: ["gone/allowed"] })),
-      pull_requests_pin: () => later(["gone/pinned"]),
-      pull_requests_refresh: () => viewOf(),
+      "plugin:github|view": () => (++readings === 1 ? viewOf({ allowed: false }) : viewOf()),
+      "plugin:github|allow": () => later(viewOf({ pinned: ["gone/allowed"] })),
+      "plugin:github|pin": () => later(["gone/pinned"]),
+      "plugin:github|refresh": () => viewOf(),
     });
     await pulls.show();
     pulls.act();
@@ -471,9 +477,9 @@ describe("the view", () => {
 
   it("narrows, pins and switches tabs with its keys, never changing the tab when typing", async () => {
     const { pulls, sent, dispose } = start({
-      pull_requests: () => viewOf(),
-      pull_requests_refresh: () => viewOf(),
-      pull_requests_pin: (args) => [...fixture.pinned, String(args?.["repo"])],
+      "plugin:github|view": () => viewOf(),
+      "plugin:github|refresh": () => viewOf(),
+      "plugin:github|pin": (args) => [...fixture.pinned, String(args?.["repo"])],
     });
     await pulls.show({ tab: "failing" });
     pulls.filter("beacon");
@@ -489,7 +495,7 @@ describe("the view", () => {
     pulls.showTab("all");
     expect(pulls.shortcut("⌘ P")).toBe(true);
     await vi.advanceTimersByTimeAsync(0);
-    expect(sent.at(-1)).toEqual(["pull_requests_pin", { repo: "fernhill/beacon", pin: true }]);
+    expect(sent.at(-1)).toEqual(["plugin:github|pin", { repo: "fernhill/beacon", pin: true }]);
     expect(pulls.view()?.pinned).toEqual([...fixture.pinned, "fernhill/beacon"]);
     expect(pulls.shortcut("⌘ C")).toBe(false);
     dispose();
@@ -498,8 +504,8 @@ describe("the view", () => {
   it("lists every pinned repo under Show only, giving keys to the first five", async () => {
     const pinned = ["a", "b", "c", "d", "e", "f"].map((name) => `fernhill/${name}`);
     const { pulls, dispose } = start({
-      pull_requests: () => viewOf({ pinned }),
-      pull_requests_refresh: () => viewOf({ pinned }),
+      "plugin:github|view": () => viewOf({ pinned }),
+      "plugin:github|refresh": () => viewOf({ pinned }),
     });
     await pulls.show();
     const quick = pulls
@@ -525,9 +531,9 @@ describe("the view", () => {
 
   it("acts from ⌘K on the pull request it was opened for, even after the selection moved", async () => {
     const { pulls, sent, dispose } = start({
-      pull_requests: () => viewOf(),
-      pull_requests_refresh: () => viewOf(),
-      pull_requests_pin: () => [],
+      "plugin:github|view": () => viewOf(),
+      "plugin:github|refresh": () => viewOf(),
+      "plugin:github|pin": () => [],
     });
     await pulls.show();
     const actions = pulls.actions({
@@ -544,7 +550,7 @@ describe("the view", () => {
     expect(sent.slice(-3)).toEqual([
       ["open_link", { url }],
       ["copy_text", { text: url }],
-      ["pull_requests_pin", { repo: "fernhill/beacon", pin: true }],
+      ["plugin:github|pin", { repo: "fernhill/beacon", pin: true }],
     ]);
     dispose();
   });
@@ -552,8 +558,8 @@ describe("the view", () => {
   it("says why the first list could not be read, and how to try again", async () => {
     const offline = { kind: "offline" as const, text: "Raiden could not reach GitHub." };
     const { pulls, dispose } = start({
-      pull_requests: () => viewOf({ pulls: [], fetchedAt: null }),
-      pull_requests_refresh: () => viewOf({ pulls: [], fetchedAt: null, problem: offline }),
+      "plugin:github|view": () => viewOf({ pulls: [], fetchedAt: null }),
+      "plugin:github|refresh": () => viewOf({ pulls: [], fetchedAt: null, problem: offline }),
     });
     await pulls.show();
     await vi.advanceTimersByTimeAsync(0);
@@ -569,8 +575,8 @@ describe("the view", () => {
   it("words the footer for being offline or limited with a saved list, from the times given", async () => {
     const offline = { kind: "offline" as const, text: "Raiden could not reach GitHub." };
     const { pulls, dispose } = start({
-      pull_requests: () => viewOf({ fetchedAt: NOW - 18 * 60 }),
-      pull_requests_refresh: () => viewOf({ fetchedAt: NOW - 18 * 60, problem: offline }),
+      "plugin:github|view": () => viewOf({ fetchedAt: NOW - 18 * 60 }),
+      "plugin:github|refresh": () => viewOf({ fetchedAt: NOW - 18 * 60, problem: offline }),
     });
     await pulls.show();
     await vi.advanceTimersByTimeAsync(0);
@@ -587,11 +593,11 @@ describe("the view", () => {
 
   it("matches pinned and lost repos whatever their letter case", async () => {
     const { pulls, sent, dispose } = start({
-      pull_requests: () =>
+      "plugin:github|view": () =>
         viewOf({ pinned: ["FernHill/Beacon", "FernHill/Old"], lost: ["fernhill/old"] }),
-      pull_requests_refresh: () =>
+      "plugin:github|refresh": () =>
         viewOf({ pinned: ["FernHill/Beacon", "FernHill/Old"], lost: ["fernhill/old"] }),
-      pull_requests_pin: () => [],
+      "plugin:github|pin": () => [],
     });
     await pulls.show();
     expect(pulls.shortcut("⌘ 5")).toBe(true);
@@ -612,22 +618,22 @@ describe("the view", () => {
     expect(pin?.title).toBe("Unpin beacon");
     expect(pulls.shortcut("⌘ P")).toBe(true);
     await vi.advanceTimersByTimeAsync(0);
-    expect(sent.at(-1)).toEqual(["pull_requests_pin", { repo: "fernhill/beacon", pin: false }]);
+    expect(sent.at(-1)).toEqual(["plugin:github|pin", { repo: "fernhill/beacon", pin: false }]);
     dispose();
   });
 
   it("says a pinned repo is gone and unpins it with ⌘⌫", async () => {
     const { pulls, sent, dispose } = start({
-      pull_requests: () => viewOf({ pinned: ["fernhill/old"], lost: ["fernhill/old"] }),
-      pull_requests_refresh: () => viewOf({ pinned: ["fernhill/old"], lost: ["fernhill/old"] }),
-      pull_requests_pin: () => [],
+      "plugin:github|view": () => viewOf({ pinned: ["fernhill/old"], lost: ["fernhill/old"] }),
+      "plugin:github|refresh": () => viewOf({ pinned: ["fernhill/old"], lost: ["fernhill/old"] }),
+      "plugin:github|pin": () => [],
     });
     await pulls.show();
     expect(pulls.shortcut("⌘ 5")).toBe(true);
     expect(pulls.lost()).toBe("fernhill/old");
     expect(pulls.shortcut("⌘ ⌫")).toBe(true);
     await vi.advanceTimersByTimeAsync(0);
-    expect(sent.at(-1)).toEqual(["pull_requests_pin", { repo: "fernhill/old", pin: false }]);
+    expect(sent.at(-1)).toEqual(["plugin:github|pin", { repo: "fernhill/old", pin: false }]);
     expect(pulls.only()).toBe(null);
     expect(pulls.shortcut("⌘ ⌫")).toBe(false);
     dispose();

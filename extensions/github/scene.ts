@@ -100,13 +100,13 @@ export const openPulls = (query: string): PullsOpening => ({
 
 export const pullsCall = async (command: string, args?: Record<string, unknown>) => {
   switch (command) {
-    case "pull_requests":
+    case "plugin:github|view":
       if (readFails) {
         readFails = false;
         throw "Raiden could not read the saved pull requests.";
       }
       return pullsView();
-    case "pull_requests_refresh":
+    case "plugin:github|refresh":
       if (!pullsAllowed) {
         return { ...pullsView(), problem: { kind: "failed", text: "Not allowed yet." } };
       }
@@ -126,12 +126,12 @@ export const pullsCall = async (command: string, args?: Record<string, unknown>)
       }
       pullsSaved = true;
       return pullsView();
-    case "pull_requests_allow":
+    case "plugin:github|allow":
       pullsAllowed = true;
       return pullsView();
-    case "pull_requests_avatar":
+    case "plugin:github|avatar":
       return params.get("avatar") === "none" ? null : pullsFixture.avatar;
-    case "pull_requests_pin": {
+    case "plugin:github|pin": {
       const repo = String(args?.["repo"]);
       pinnedRepos = pinnedRepos.filter((pinned) => pinned !== repo);
       if (args?.["pin"] === true) {
@@ -139,7 +139,7 @@ export const pullsCall = async (command: string, args?: Record<string, unknown>)
       }
       return [...pinnedRepos];
     }
-    case "pull_requests_context":
+    case "plugin:github|context":
       return pullsContext(
         (args?.["tab"] ?? "all") as Tab,
         (args?.["only"] ?? null) as string | null,

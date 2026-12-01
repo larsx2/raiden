@@ -1,5 +1,5 @@
 {
   "identifier": "default",
   "windows": ["main", "hud"],
-  "permissions": ["core:default"]
+  "permissions": ["core:default", "github:default"]
 }

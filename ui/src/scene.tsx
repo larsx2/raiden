@@ -254,12 +254,12 @@ const call: Call = async <T,>(command: string, args?: Record<string, unknown>) =
     }
     case "typed_ahead":
       return (window.typedAhead?.shift() ?? null) as T;
-    case "pull_requests":
-    case "pull_requests_refresh":
-    case "pull_requests_allow":
-    case "pull_requests_avatar":
-    case "pull_requests_pin":
-    case "pull_requests_context":
+    case "plugin:github|view":
+    case "plugin:github|refresh":
+    case "plugin:github|allow":
+    case "plugin:github|avatar":
+    case "plugin:github|pin":
+    case "plugin:github|context":
       return (await pullsCall(command, args)) as T;
     case "clipboard_thumb":
       return "/scenes/icons/shot.png" as T;
