@@ -535,7 +535,7 @@ mod tests {
         let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
             .build()
             .expect("opened");
-        for command in env!("GITHUB_COMMANDS").split(',') {
+        for command in raiden_extensions::github::COMMANDS {
             let answer = get_ipc_response(
                 &window,
                 InvokeRequest {

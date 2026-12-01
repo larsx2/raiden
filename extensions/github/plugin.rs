@@ -50,9 +50,7 @@ pub struct Row {
 
 pub fn init<R: Runtime>(needs: Needs<R>) -> TauriPlugin<R> {
     Builder::new("github")
-        .invoke_handler(tauri::generate_handler![
-            view, refresh, allow, avatar, pin, context
-        ])
+        .invoke_handler(commands!(tauri::generate_handler))
         .setup(move |app, _api| {
             app.manage(Pulls::new(&needs.state));
             app.manage(needs);
