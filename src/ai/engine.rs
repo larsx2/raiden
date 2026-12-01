@@ -713,7 +713,7 @@ mod tests {
     #[test]
     fn a_conversation_that_once_held_pull_requests_never_searches_the_web_again() {
         let pulls = Tag {
-            kind: raiden_core::ai::PULLS_TAG.to_owned(),
+            kind: "pulls".to_owned(),
             label: "Open pull requests".to_owned(),
             text: "fernhill/beacon #1".to_owned(),
         };
