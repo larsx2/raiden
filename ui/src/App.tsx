@@ -233,6 +233,7 @@ export function App(props: {
     rowsPerPage: (rows, rowHeight) => rowsPerPage(rows, rowHeight),
   };
   const screens: Entered[] = MODES.map((mode) => ({ mode, screen: mode.create(frame) }));
+  const screenFor = (id: string | undefined) => screens.find((one) => one.mode.id === id);
   const [entered, setEntered] = createSignal<Entered | null>(null);
   let returnTo = "";
   let modeReturnTo = "";
@@ -767,7 +768,7 @@ export function App(props: {
         },
       ];
     }
-    const entry = screens.find((one) => one.mode.id === app.path);
+    const entry = screenFor(app.path);
     if (entry) {
       return [
         {
@@ -1658,7 +1659,7 @@ export function App(props: {
     readVim();
     void size.load();
     const opening = props.opening;
-    const entry = screens.find((one) => one.mode.id === opening?.mode);
+    const entry = screenFor(opening?.mode);
     if (entry) {
       void enterMode(entry, opening?.start);
     }

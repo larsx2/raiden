@@ -1,5 +1,6 @@
 import { createRoot } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { fixturePullsAt } from "./fixture";
 import fixture from "./pulls.fixture.json";
 import {
   checkLines,
@@ -27,12 +28,7 @@ import {
 const NOW = new Date(2026, 10, 25, 15, 0).getTime() / 1000;
 const HOUR = 3600;
 
-const PULLS: Pull[] = fixture.pulls.map(({ hoursAgo, ...pull }) => ({
-  ...pull,
-  checks: pull.checks as Pull["checks"],
-  look: pull.look as Pull["look"],
-  updatedAt: NOW - hoursAgo * HOUR,
-}));
+const PULLS = fixturePullsAt(NOW);
 
 const viewOf = (more: Partial<PullsView> = {}): PullsView => ({
   allowed: true,

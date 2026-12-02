@@ -2,6 +2,7 @@ import { createRoot } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type { Frame } from "../frame";
 import { github } from ".";
+import { fixturePullsAt } from "./fixture";
 import fixture from "./pulls.fixture.json";
 import type { PullsView } from "./pulls";
 
@@ -10,12 +11,7 @@ const NOW = Date.now() / 1000;
 const viewOf = (more: Partial<PullsView> = {}): PullsView => ({
   allowed: true,
   login: fixture.login,
-  pulls: fixture.pulls.map(({ hoursAgo, ...pull }) => ({
-    ...pull,
-    checks: pull.checks as PullsView["pulls"][number]["checks"],
-    look: pull.look as PullsView["pulls"][number]["look"],
-    updatedAt: NOW - hoursAgo * 3600,
-  })),
+  pulls: fixturePullsAt(NOW),
   fetchedAt: NOW,
   reviewRequested: fixture.reviewRequested,
   owners: fixture.owners,

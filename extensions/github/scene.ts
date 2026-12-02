@@ -1,7 +1,8 @@
 import type { Scene } from "../scenes";
 import { github } from ".";
+import { fixturePullsAt } from "./fixture";
 import pullsFixture from "./pulls.fixture.json";
-import type { Problem, ProblemKind, Pull, PullsView, Tab } from "./pulls";
+import type { Problem, ProblemKind, PullsView, Tab } from "./pulls";
 
 const params = new URLSearchParams(location.search);
 
@@ -41,12 +42,7 @@ let readFails = params.get("readfails") === "1";
 const lostRepo = params.get("lost");
 let pullsAllowed = params.get("allowed") !== "0";
 let pinnedRepos = [...pullsFixture.pinned, ...(lostRepo ? [lostRepo] : [])];
-const fixturePulls: Pull[] = pullsFixture.pulls.map(({ hoursAgo, ...pull }) => ({
-  ...pull,
-  checks: pull.checks as Pull["checks"],
-  look: pull.look as Pull["look"],
-  updatedAt: pullsNow - hoursAgo * 3600,
-}));
+const fixturePulls = fixturePullsAt(pullsNow);
 const pullsView = (): PullsView => {
   const problem = pullsProblem;
   const signedOut = problem?.kind === "missing" || problem?.kind === "signedOut";
