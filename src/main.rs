@@ -530,7 +530,7 @@ mod tests {
                     note: |_, _, _, _| {},
                 },
             ))
-            .build(tauri::generate_context!())
+            .build(tauri::generate_context!(test = true))
             .expect("built");
         let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
             .build()
