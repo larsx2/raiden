@@ -518,7 +518,7 @@ mod tests {
     use tauri::webview::InvokeRequest;
 
     #[test]
-    fn every_permitted_github_command_is_registered_and_reachable_from_the_main_window() {
+    fn every_github_command_is_reachable_from_the_main_window_and_not_the_hud() {
         let app = mock_builder()
             .plugin(raiden_extensions::github::init(
                 raiden_extensions::github::Needs {
@@ -532,12 +532,15 @@ mod tests {
             ))
             .build(tauri::generate_context!(test = true))
             .expect("built");
-        let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+        let main = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
             .build()
             .expect("opened");
-        for command in raiden_extensions::github::COMMANDS {
-            let answer = get_ipc_response(
-                &window,
+        let hud = tauri::WebviewWindowBuilder::new(&app, "hud", Default::default())
+            .build()
+            .expect("opened");
+        let ask = |window: &tauri::WebviewWindow<tauri::test::MockRuntime>, command: &str| {
+            get_ipc_response(
+                window,
                 InvokeRequest {
                     cmd: format!("plugin:github|{command}"),
                     callback: CallbackFn(0),
@@ -547,10 +550,20 @@ mod tests {
                     headers: Default::default(),
                     invoke_key: INVOKE_KEY.to_owned(),
                 },
+            )
+        };
+        let refused = |error: Option<&serde_json::Value>| {
+            matches!(error, Some(serde_json::Value::String(error))
+                if error.contains("not allowed") || error.contains("not found"))
+        };
+        for command in raiden_extensions::github::COMMANDS {
+            let answer = ask(&main, command);
+            assert!(!refused(answer.as_ref().err()), "{command}: {answer:?}");
+            let answer = ask(&hud, command);
+            assert!(
+                refused(answer.as_ref().err()),
+                "the hud reached {command}: {answer:?}"
             );
-            let refused = matches!(&answer, Err(serde_json::Value::String(error))
-                if error.contains("not allowed") || error.contains("not found"));
-            assert!(!refused, "{command}: {answer:?}");
         }
     }
 }

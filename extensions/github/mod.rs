@@ -49,6 +49,16 @@ mod tests {
     }
 
     #[test]
+    fn the_search_row_opens_the_mode() {
+        let id = format!("id: \"{}\",", super::pulls::VIEW_ID);
+        assert!(
+            include_str!("index.tsx").contains(&id),
+            "the mode's id in index.tsx is not {}",
+            super::pulls::VIEW_ID
+        );
+    }
+
+    #[test]
     fn the_screen_calls_every_command_the_plugin_has() {
         let called = called_by_the_screen();
         for command in COMMANDS {

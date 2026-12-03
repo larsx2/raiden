@@ -512,6 +512,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_screens_know_the_same_core_kinds() {
+        let kinds = CORE_TAGS.map(|kind| format!("\"{kind}\"")).join(", ");
+        assert!(
+            include_str!("../../../ui/src/ask.ts")
+                .contains(&format!("const CORE_KINDS = [{kinds}];")),
+            "CORE_KINDS in ui/src/ask.ts must match CORE_TAGS"
+        );
+    }
+
+    #[test]
     fn hidden_secrets_never_reach_the_prepared_text() {
         let fakes = secrets::tests::fakes();
         let selection = fakes
