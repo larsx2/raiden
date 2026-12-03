@@ -14,7 +14,6 @@ mod login;
 mod memory;
 mod paste;
 mod picks;
-mod pulls;
 mod settings;
 mod sizes;
 mod spotlight;
@@ -271,7 +270,7 @@ struct Rows(Option<usize>);
 async fn apps(
     rows: State<'_, Rows>,
     usage: State<'_, picks::Usage>,
-    pulls: State<'_, pulls::Pulls>,
+    app: AppHandle,
 ) -> Result<picks::Listing, ()> {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -312,11 +311,17 @@ async fn apps(
             accessory: String::new(),
         }),
     );
+    let raiden_extensions::github::Row {
+        name,
+        path,
+        under,
+        accessory,
+    } = raiden_extensions::github::row(&app);
     apps.push(raiden_core::apps::App {
-        name: raiden_core::pulls::VIEW_TITLE.to_owned(),
-        path: raiden_core::pulls::VIEW_ID.to_owned(),
-        under: raiden_core::pulls::UNDER.to_owned(),
-        accessory: pulls.accessory(),
+        name,
+        path,
+        under,
+        accessory,
     });
     Ok(picks::listing(apps, &usage.0))
 }
@@ -407,10 +412,20 @@ fn launch(rows: Option<usize>, development: bool) {
         .manage(answers::Answers::new(&folders(development).1))
         .manage(clipboard::History::new(&folders(development).1))
         .manage(files::Files::start())
-        .manage(pulls::Pulls::new(&folders(development).1))
         .manage(sizes::Sizes::new(&folders(development).1))
         .on_web_content_process_terminate(crashes::reload)
         .plugin(tauri_nspanel::init())
+        .plugin(raiden_extensions::github::init(
+            raiden_extensions::github::Needs {
+                state: folders(development).1,
+                settings: settings::pull_requests,
+                allow: settings::allow_pull_requests,
+                pin: settings::pin_repo,
+                note: |app, id, query, row| {
+                    picks::note(&app.state::<picks::Usage>().0, id, query, row);
+                },
+            },
+        ))
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
@@ -470,12 +485,6 @@ fn launch(rows: Option<usize>, development: bool) {
             terminals::open_in_terminal,
             grammar::fix_grammar,
             hud::hud_message,
-            pulls::pull_requests,
-            pulls::pull_requests_refresh,
-            pulls::pull_requests_allow,
-            pulls::pull_requests_avatar,
-            pulls::pull_requests_pin,
-            pulls::pull_requests_context,
             sizes::window_size,
             sizes::expand_window
         ])
@@ -500,4 +509,61 @@ fn launch(rows: Option<usize>, development: bool) {
         })
         .run(tauri::generate_context!())
         .expect("Raiden could not start");
+}
+
+#[cfg(test)]
+mod tests {
+    use tauri::ipc::{CallbackFn, InvokeBody};
+    use tauri::test::{INVOKE_KEY, get_ipc_response, mock_builder};
+    use tauri::webview::InvokeRequest;
+
+    #[test]
+    fn every_github_command_is_reachable_from_the_main_window_and_not_the_hud() {
+        let app = mock_builder()
+            .plugin(raiden_extensions::github::init(
+                raiden_extensions::github::Needs {
+                    state: std::env::temp_dir()
+                        .join(format!("raiden-github-commands-{}", std::process::id())),
+                    settings: |_| (true, Vec::new()),
+                    allow: |_| Err("not in a test".to_owned()),
+                    pin: |_, _, _| Err("not in a test".to_owned()),
+                    note: |_, _, _, _| {},
+                },
+            ))
+            .build(tauri::generate_context!(test = true))
+            .expect("built");
+        let main = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .expect("opened");
+        let hud = tauri::WebviewWindowBuilder::new(&app, "hud", Default::default())
+            .build()
+            .expect("opened");
+        let ask = |window: &tauri::WebviewWindow<tauri::test::MockRuntime>, command: &str| {
+            get_ipc_response(
+                window,
+                InvokeRequest {
+                    cmd: format!("plugin:github|{command}"),
+                    callback: CallbackFn(0),
+                    error: CallbackFn(1),
+                    url: "tauri://localhost".parse().expect("a link"),
+                    body: InvokeBody::default(),
+                    headers: Default::default(),
+                    invoke_key: INVOKE_KEY.to_owned(),
+                },
+            )
+        };
+        let refused = |error: Option<&serde_json::Value>| {
+            matches!(error, Some(serde_json::Value::String(error))
+                if error.contains("not allowed") || error.contains("not found"))
+        };
+        for command in raiden_extensions::github::COMMANDS {
+            let answer = ask(&main, command);
+            assert!(!refused(answer.as_ref().err()), "{command}: {answer:?}");
+            let answer = ask(&hud, command);
+            assert!(
+                refused(answer.as_ref().err()),
+                "the hud reached {command}: {answer:?}"
+            );
+        }
+    }
 }

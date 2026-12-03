@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
 import { handleKey, stepsBack, switchesToInsert, vimLetter, type PanelView } from "./keys";
-import { tabAfter } from "./pulls";
 
 const actions = () => ({
   hide: vi.fn(),
@@ -59,7 +58,7 @@ describe("Esc with Vim keys on", () => {
     expect(escape(insert({ clipboard: true }))).toEqual([["normal"]]);
     expect(escape(insert({ clipboard: true, search: "x" }))).toEqual([["normal"]]);
     expect(escape(insert({ settings: true }))).toEqual([["normal"]]);
-    expect(escape(insert({ pulls: true }))).toEqual([["normal"]]);
+    expect(escape(insert({ mode: true }))).toEqual([["normal"]]);
     expect(escape(insert({ answer: true }))).toEqual([["normal"]]);
   });
 
@@ -69,14 +68,14 @@ describe("Esc with Vim keys on", () => {
     expect(escape(normal({ clipboard: true, search: "x" }))).toEqual([["clear"]]);
     expect(escape(normal({ clipboard: true }))).toEqual([["back"]]);
     expect(escape(normal({ settings: true }))).toEqual([["back"]]);
-    expect(escape(normal({ pulls: true }))).toEqual([["back"]]);
+    expect(escape(normal({ mode: true }))).toEqual([["back"]]);
     expect(escape(normal({ answer: true }))).toEqual([["back"]]);
   });
 
   it("takes today's step when there is nothing to move through", () => {
     expect(escape(insert({ search: "zzzz", movable: false }))).toEqual([["clear"]]);
     expect(escape(insert({ clipboard: true, search: "zz", movable: false }))).toEqual([["clear"]]);
-    expect(escape(insert({ pulls: true, movable: false }))).toEqual([["back"]]);
+    expect(escape(insert({ mode: true, movable: false }))).toEqual([["back"]]);
     expect(escape(insert({ answer: true, movable: false }))).toEqual([["back"]]);
   });
 
@@ -140,7 +139,7 @@ describe("Normal", () => {
   });
 
   it("switches Pull Requests tabs with gt and gT, and Shift does not forget the g", () => {
-    const pulls = normal({ pulls: true, waiting: true });
+    const pulls = normal({ mode: true, waiting: true });
     expect(press("Shift", pulls, { shiftKey: true })).toEqual({ handled: false, calls: [] });
     expect(press("T", pulls, { shiftKey: true }).calls).toEqual([
       ["wait", false],
@@ -276,15 +275,6 @@ describe("reading keys whatever the keyboard", () => {
 
   it("takes / as produced, Shift or not", () => {
     expect(vimLetter({ key: "/", code: "Digit7", shiftKey: true })).toBe("/");
-  });
-});
-
-describe("Pull Requests tabs", () => {
-  it("stop at the first and last tab instead of wrapping", () => {
-    expect(tabAfter("all", 1)).toBe("failing");
-    expect(tabAfter("drafts", 1)).toBe("drafts");
-    expect(tabAfter("all", -1)).toBe("all");
-    expect(tabAfter("ready", -1)).toBe("failing");
   });
 });
 

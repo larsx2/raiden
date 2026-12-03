@@ -16,16 +16,16 @@
     "@tanstack/solid-virtual": "^3.13.55",
     "@tauri-apps/api": "^2.12.5",
     "highlight.js": "11.12.0",
-    "solid-js": "^1.9.20"
+    "solid-js": "catalog:"
   },
   "devDependencies": {
-    "@playwright/test": "^1.65.1",
+    "@playwright/test": "catalog:",
     "@tauri-apps/cli": "^2.12.6",
     "@types/node": "^26",
     "happy-dom": "^20",
     "typescript": "^7",
     "vite": "^8.3.8",
     "vite-plugin-solid": "^2.11.17",
-    "vitest": "^5"
+    "vitest": "catalog:"
   }
 }

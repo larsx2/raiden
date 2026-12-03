@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { SCENE_TIME } from "./scenes";
+import { SCENE_TIME } from "../../extensions/harness";
 
 const FIRST_CLIP = "git worktree add .cache/launcher -b launcher origin/main";
 const LAST_CLIP = "NSWindowCollectionBehavior.fullScreenAuxiliary";

@@ -9,7 +9,6 @@ pub mod files;
 pub mod folders;
 pub mod login;
 pub mod probe;
-pub mod pulls;
 pub mod search;
 pub mod settings;
 pub mod speed;

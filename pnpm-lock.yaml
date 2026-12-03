@@ -171,6 +171,18 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+catalogs:
+  default:
+    '@playwright/test':
+      specifier: ^1.65.1
+      version: 1.65.1
+    solid-js:
+      specifier: ^1.9.20
+      version: 1.9.20
+    vitest:
+      specifier: ^5
+      version: 5.1.1
+
 importers:
 
   .:
@@ -181,6 +193,19 @@ importers:
       oxlint:
         specifier: ^1.94.0
         version: 1.94.0
+
+  extensions:
+    dependencies:
+      solid-js:
+        specifier: 'catalog:'
+        version: 1.9.20
+    devDependencies:
+      '@playwright/test':
+        specifier: 'catalog:'
+        version: 1.65.1
+      vitest:
+        specifier: 'catalog:'
+        version: 5.1.1(@types/node@26.6.6)(happy-dom@20.14.6)(vite@8.3.8(@types/node@26.6.6))
 
   ui:
     dependencies:
@@ -194,11 +219,11 @@ importers:
         specifier: 11.12.0
         version: 11.12.0
       solid-js:
-        specifier: ^1.9.20
+        specifier: 'catalog:'
         version: 1.9.20
     devDependencies:
       '@playwright/test':
-        specifier: ^1.65.1
+        specifier: 'catalog:'
         version: 1.65.1
       '@tauri-apps/cli':
         specifier: ^2.12.6
@@ -219,7 +244,7 @@ importers:
         specifier: ^2.11.17
         version: 2.11.17(solid-js@1.9.20)(vite@8.3.8(@types/node@26.6.6))
       vitest:
-        specifier: ^5
+        specifier: 'catalog:'
         version: 5.1.1(@types/node@26.6.6)(happy-dom@20.14.6)(vite@8.3.8(@types/node@26.6.6))
 
 packages:

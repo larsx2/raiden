@@ -1,0 +1,5 @@
+{
+  "identifier": "extensions",
+  "windows": ["main"],
+  "permissions": ["github:default"]
+}

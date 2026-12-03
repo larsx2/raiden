@@ -7,7 +7,7 @@ export type Front = {
   selection: string | null;
 };
 export type Tag = {
-  kind: "window" | "selection" | "pulls";
+  kind: string;
   label: string;
   text: string;
   icon: string | null;
@@ -29,6 +29,16 @@ export const DEFAULT_ACCOUNT: AccountId = "claude";
 
 export const isAccountId = (value: unknown): value is AccountId =>
   value === "claude" || value === "chatgpt";
+
+const CORE_KINDS = ["window", "selection"];
+
+export const fromMode = (tag: Pick<Tag, "kind">) => !CORE_KINDS.includes(tag.kind);
+
+export const modeOfTag = <M extends { attachmentKind: string }>(
+  tag: Pick<Tag, "kind">,
+  modes: M[],
+): M | undefined =>
+  fromMode(tag) ? modes.find((mode) => mode.attachmentKind === tag.kind) : undefined;
 
 const SEPARATORS = [" - ", " — ", " – "];
 

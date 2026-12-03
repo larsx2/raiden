@@ -1,5 +1,5 @@
 import { For, Match, Show, Switch, createEffect, type JSX } from "solid-js";
-import { GitHubMark } from "./parts";
+import { GitHubMark } from "./GitHubMark";
 import {
   RETRY_TEXT,
   TABS,

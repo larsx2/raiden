@@ -10,20 +10,14 @@ export type Fixture =
   | "quick"
   | "settings"
   | "clipboard"
-  | "files"
-  | "pulls";
-
-export type SentCall = { command: string; args?: Record<string, unknown> };
+  | "files";
 
 declare global {
   interface Window {
-    sent: SentCall[];
     emitAnswer: (event: AnswerEvent) => void;
     finishSignIn?: () => void;
     finishFront?: () => void;
     finishFiles?: (query?: string) => void;
-    finishRefresh?: () => void;
-    signInToGh?: () => void;
     pressHotkey?: (keys: string) => void;
     editSettings: (edit: { hotkey?: string; ai?: string; effort?: string; vim?: boolean }) => void;
     openClipboard?: (shown: boolean) => void;
@@ -32,8 +26,6 @@ declare global {
 }
 
 export const EXPANDED_VIEWPORT = { width: 1000, height: 760 };
-
-export const SCENE_TIME = "2026-11-25T15:00:00";
 
 export type FixtureClip = {
   kind: "text" | "link" | "file" | "image";

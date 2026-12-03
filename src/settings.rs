@@ -261,7 +261,7 @@ pub fn pin_repo(app: &AppHandle, repo: &str, pin: bool) -> Result<Vec<String>, S
         .pinned_repos
         .lock()
         .map_err(|_| "Raiden lost track of its settings")?;
-    let after = raiden_core::pulls::pinned_after(&pinned, repo, pin)?;
+    let after = raiden_extensions::github::pulls::pinned_after(&pinned, repo, pin)?;
     live.files
         .write(settings::PINNED_REPOS, settings::list(&after))?;
     pinned.clone_from(&after);
@@ -527,7 +527,12 @@ impl Files {
                 None
             }
         };
-        let loaded = settings::load(text.as_deref(), self.development, previous);
+        let loaded = settings::load(
+            text.as_deref(),
+            self.development,
+            previous,
+            raiden_extensions::github::pulls::is_repo,
+        );
         for problem in &loaded.problems {
             self.report(&format!("{}: {problem}", self.settings.display()));
         }

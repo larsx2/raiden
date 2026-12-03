@@ -23,6 +23,7 @@ seventy_one="fix: $(printf '%66s' '' | tr ' ' a)"
 expect pass 'fix(ui): the calculator does everyday sums exactly'
 expect pass 'feat(app): Raiden starts at login'
 expect pass 'refactor(core): split the search index'
+expect pass 'feat(extensions): Pull Requests lists drafts last'
 expect pass 'docs: explain the development copy'
 expect pass 'chore: release 0.2.0'
 expect pass 'feat(core)!: settings move to a new file'

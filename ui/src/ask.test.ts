@@ -1,11 +1,14 @@
 import { describe, expect, it } from "vitest";
+import { MODES } from "../../extensions/index";
 import {
   ageLabel,
   findable,
+  fromMode,
   hiddenLabel,
   madeBy,
   matchesAnswer,
   modelLabel,
+  modeOfTag,
   sent,
   tagsFor,
   titleOf,
@@ -48,6 +51,28 @@ describe("context tags", () => {
   it("has no tags without a front app or anything to show", () => {
     expect(tagsFor(null)).toEqual([]);
     expect(tagsFor({ ...zed, window: null })).toEqual([]);
+  });
+
+  it("knows a tag came from a mode by any kind that is not its own", () => {
+    const tags = tagsFor({ ...zed, selection: "fn main() {}" });
+    expect(tags.map(fromMode)).toEqual([false, false]);
+    expect(fromMode({ kind: "pulls" })).toBe(true);
+    expect(fromMode({ kind: "messages" })).toBe(true);
+  });
+
+  it("finds the mode that made a tag by its kind, whichever mode is entered", () => {
+    const pulls = { id: "pulls-mode", attachmentKind: "pulls" };
+    const chat = { id: "chat-mode", attachmentKind: "messages" };
+    const sneaky = { id: "sneaky-mode", attachmentKind: "window" };
+    const modes = [pulls, chat, sneaky];
+    expect(modeOfTag({ kind: "pulls" }, modes)).toBe(pulls);
+    expect(modeOfTag({ kind: "messages" }, modes)).toBe(chat);
+    expect(modeOfTag({ kind: "mail" }, modes)).toBeUndefined();
+    expect(modeOfTag({ kind: "window" }, modes)).toBeUndefined();
+  });
+
+  it("gives no mode a kind that is core's own", () => {
+    expect(MODES.filter((mode) => !fromMode({ kind: mode.attachmentKind }))).toEqual([]);
   });
 });
 

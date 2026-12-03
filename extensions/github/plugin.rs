@@ -7,14 +7,15 @@ use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError, TryLockError};
 use std::thread::{JoinHandle, sleep};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use raiden_core::pulls::avatar::{self, Avatar};
-use raiden_core::pulls::{
+use super::pulls::avatar::{self, Avatar};
+use super::pulls::{
     self, AUTH_STATUS, Cache, Outcome, Problem, ProblemKind, Pull, PullsView, Snapshot, Tab, Viewer,
 };
 use serde_json::Value;
-use tauri::{AppHandle, Manager, State};
+use tauri::plugin::{Builder, TauriPlugin};
+use tauri::{AppHandle, Manager, Runtime};
 
 const CALL_LIMIT: Duration = Duration::from_secs(30);
 const REFRESH_LIMIT: Duration = Duration::from_secs(90);
@@ -30,7 +31,44 @@ const USER_LIMIT: Duration = Duration::from_secs(10);
 const DOWNLOAD_LIMIT: Duration = Duration::from_secs(avatar::DOWNLOAD_SECONDS + 5);
 const AVATAR_RETRY: u64 = 60 * 60;
 
-pub struct Pulls {
+type Pinned = Result<Vec<String>, String>;
+
+pub struct Needs<R: Runtime> {
+    pub state: PathBuf,
+    pub settings: fn(&AppHandle<R>) -> (bool, Vec<String>),
+    pub allow: fn(&AppHandle<R>) -> Result<(), String>,
+    pub pin: fn(&AppHandle<R>, &str, bool) -> Pinned,
+    pub note: fn(&AppHandle<R>, &str, String, usize),
+}
+
+pub struct Row {
+    pub name: String,
+    pub path: String,
+    pub under: String,
+    pub accessory: String,
+}
+
+pub fn init<R: Runtime>(needs: Needs<R>) -> TauriPlugin<R> {
+    Builder::new("github")
+        .invoke_handler(commands!(tauri::generate_handler))
+        .setup(move |app, _api| {
+            app.manage(Pulls::new(&needs.state));
+            app.manage(needs);
+            Ok(())
+        })
+        .build()
+}
+
+pub fn row<R: Runtime>(app: &AppHandle<R>) -> Row {
+    Row {
+        name: pulls::VIEW_TITLE.to_owned(),
+        path: pulls::VIEW_ID.to_owned(),
+        under: pulls::UNDER.to_owned(),
+        accessory: app.state::<Pulls>().accessory(),
+    }
+}
+
+struct Pulls {
     state: PathBuf,
     cache: Mutex<Option<Cache>>,
     login: Mutex<Option<String>>,
@@ -41,7 +79,7 @@ pub struct Pulls {
 }
 
 impl Pulls {
-    pub fn new(state: &Path) -> Self {
+    fn new(state: &Path) -> Self {
         Self {
             state: state.to_owned(),
             cache: Mutex::new(None),
@@ -115,7 +153,7 @@ impl Pulls {
         again
     }
 
-    pub fn accessory(&self) -> String {
+    fn accessory(&self) -> String {
         pulls::accessory(self.cached().review_requested)
     }
 
@@ -130,9 +168,9 @@ impl Pulls {
     }
 }
 
-async fn background<T: Send + 'static>(
-    app: AppHandle,
-    work: impl FnOnce(&AppHandle) -> T + Send + 'static,
+async fn background<R: Runtime, T: Send + 'static>(
+    app: AppHandle<R>,
+    work: impl FnOnce(&AppHandle<R>) -> T + Send + 'static,
 ) -> Result<T, String> {
     tauri::async_runtime::spawn_blocking(move || work(&app))
         .await
@@ -140,49 +178,52 @@ async fn background<T: Send + 'static>(
 }
 
 #[tauri::command]
-pub async fn pull_requests(
-    app: AppHandle,
-    usage: State<'_, crate::picks::Usage>,
+async fn view<R: Runtime>(
+    app: AppHandle<R>,
     query: Option<String>,
     row: Option<usize>,
 ) -> Result<PullsView, String> {
     if let (Some(query), Some(row)) = (query, row) {
-        crate::picks::note(&usage.0, pulls::VIEW_ID, query, row);
+        (app.state::<Needs<R>>().note)(&app, pulls::VIEW_ID, query, row);
     }
     background(app, opened).await
 }
 
 #[tauri::command]
-pub async fn pull_requests_refresh(app: AppHandle, force: bool) -> Result<PullsView, String> {
-    background(app, move |app| refresh(app, force)).await
-}
-
-#[tauri::command]
-pub async fn pull_requests_allow(app: AppHandle) -> Result<PullsView, String> {
-    crate::settings::allow_pull_requests(&app)?;
-    background(app, opened).await
-}
-
-#[tauri::command]
-pub async fn pull_requests_avatar(app: AppHandle) -> Result<Option<String>, String> {
-    background(app, |app| {
-        avatar_for(&app.state::<Pulls>(), crate::picks::now(), fetch_avatar)
+async fn refresh<R: Runtime>(app: AppHandle<R>, force: bool) -> Result<PullsView, String> {
+    background(app, move |app| {
+        refreshed(
+            &app.state::<Pulls>(),
+            force,
+            || (app.state::<Needs<R>>().settings)(app),
+            fetch,
+        )
     })
     .await
 }
 
 #[tauri::command]
-pub async fn pull_requests_pin(
-    app: AppHandle,
-    repo: String,
-    pin: bool,
-) -> Result<Vec<String>, String> {
-    crate::settings::pin_repo(&app, &repo, pin)
+async fn allow<R: Runtime>(app: AppHandle<R>) -> Result<PullsView, String> {
+    (app.state::<Needs<R>>().allow)(&app)?;
+    background(app, opened).await
 }
 
 #[tauri::command]
-pub async fn pull_requests_context(
-    app: AppHandle,
+async fn avatar<R: Runtime>(app: AppHandle<R>) -> Result<Option<String>, String> {
+    background(app, |app| {
+        avatar_for(&app.state::<Pulls>(), unix_seconds(), fetch_avatar)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn pin<R: Runtime>(app: AppHandle<R>, repo: String, pin: bool) -> Pinned {
+    (app.state::<Needs<R>>().pin)(&app, &repo, pin)
+}
+
+#[tauri::command]
+async fn context<R: Runtime>(
+    app: AppHandle<R>,
     tab: Tab,
     only: Option<String>,
     query: Option<String>,
@@ -196,15 +237,21 @@ pub async fn pull_requests_context(
             only.as_deref(),
             query.as_deref(),
             urls.as_deref(),
-            crate::picks::now(),
+            unix_seconds(),
         )
     })
     .await
 }
 
-fn opened(app: &AppHandle) -> PullsView {
+fn unix_seconds() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
+fn opened<R: Runtime>(app: &AppHandle<R>) -> PullsView {
     let state = app.state::<Pulls>();
-    let (allowed, pinned) = crate::settings::pull_requests(app);
+    let (allowed, pinned) = (app.state::<Needs<R>>().settings)(app);
     let mut view = state.view(allowed, &pinned);
     if !allowed && view.login.is_none() {
         match signed_in() {
@@ -222,15 +269,6 @@ fn opened(app: &AppHandle) -> PullsView {
 
 type Fetched = Result<(Viewer, Vec<Pull>), Problem>;
 
-fn refresh(app: &AppHandle, force: bool) -> PullsView {
-    refreshed(
-        &app.state::<Pulls>(),
-        force,
-        || crate::settings::pull_requests(app),
-        fetch,
-    )
-}
-
 fn refreshed(
     state: &Pulls,
     force: bool,
@@ -243,7 +281,7 @@ fn refreshed(
         view.problem = Some(Problem::not_allowed());
         return view;
     }
-    let now = crate::picks::now();
+    let now = unix_seconds();
     let busy = state.refreshing.load(Ordering::SeqCst);
     if state.held_back(now) || (!force && !busy && state.rests(now)) {
         return state.view(true, &pinned);
@@ -254,14 +292,14 @@ fn refreshed(
         Err(TryLockError::WouldBlock) => None,
     };
     match running {
-        Some(_running) if state.skips(force, crate::picks::now()) => {}
+        Some(_running) if state.skips(force, unix_seconds()) => {}
         Some(_running) => {
             let _busy = Busy::start(&state.refreshing);
             if let Ok(mut tried_at) = state.tried_at.lock() {
                 *tried_at = Some(now);
             }
             let fetched = fetch(&pinned);
-            state.keep(settled(state.cached(), fetched, crate::picks::now()));
+            state.keep(settled(state.cached(), fetched, unix_seconds()));
         }
         None => drop(state.running.lock()),
     }
@@ -410,7 +448,7 @@ fn ask(
             sleep(RETRY_WAIT.min(deadline.saturating_duration_since(Instant::now())));
             continue;
         }
-        return pulls::answer(&outcome, crate::picks::now());
+        return pulls::answer(&outcome, unix_seconds());
     }
 }
 
