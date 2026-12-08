@@ -193,7 +193,7 @@ test.describe("filtering", () => {
     await page.keyboard.press("Escape");
     await page.keyboard.press("Escape");
     await expect(page.locator("#chip")).toBeHidden();
-    await expect(page.locator(".row").first()).toBeVisible();
+    await expect(page.locator(".row .title").first()).not.toBeEmpty();
     const asked = await sent(page, "files");
     expect(asked.filter((call) => call.args?.["query"] !== "")).toEqual([]);
   });

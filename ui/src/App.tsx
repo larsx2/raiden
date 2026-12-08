@@ -304,6 +304,7 @@ export function App(props: {
   let askedFiles = "";
   let filesAsked = Date.now();
   let rowsOutdated = false;
+  let refreshOutdated = false;
   let noneAfterFiles = false;
 
   const keyAt = (row: number) => {
@@ -450,6 +451,7 @@ export function App(props: {
   };
 
   const refresh = () => {
+    refreshOutdated = false;
     handPicked = false;
     forgetNote();
     lookForFiles(typedText());
@@ -695,7 +697,9 @@ export function App(props: {
 
   const catchUpRows = () => {
     forgetNote();
-    if (rowsOutdated) {
+    if (refreshOutdated && !covered()) {
+      refresh();
+    } else if (rowsOutdated) {
       build(false);
     }
     nextFrame(() => select(selected()));
@@ -1376,7 +1380,7 @@ export function App(props: {
     loaded.load(listing.catalog);
     search = loaded;
     if (answering() || covered()) {
-      rowsOutdated = true;
+      refreshOutdated = true;
     } else {
       refresh();
     }
