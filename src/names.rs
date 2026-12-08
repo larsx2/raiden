@@ -62,6 +62,9 @@ unsafe extern "C" {
         mode: CFStringRef,
     );
     fn FSEventStreamStart(stream: StreamRef) -> u8;
+    fn FSEventStreamStop(stream: StreamRef);
+    fn FSEventStreamInvalidate(stream: StreamRef);
+    fn FSEventStreamRelease(stream: StreamRef);
     fn FSEventsGetCurrentEventId() -> u64;
     fn FSEventsCopyUUIDForDevice(device: libc::dev_t) -> CFTypeRef;
 }
@@ -81,7 +84,11 @@ pub enum Change {
 }
 
 #[derive(Default)]
-pub struct Index(RwLock<Option<Names>>, Mutex<Vec<Sender<Change>>>);
+pub struct Index(
+    RwLock<Option<Names>>,
+    Mutex<Vec<Sender<Change>>>,
+    std::sync::atomic::AtomicBool,
+);
 
 pub struct Lookup {
     pub hits: Vec<Hit>,
@@ -136,6 +143,16 @@ impl Index {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .is_some()
+    }
+
+    pub fn caught_up(&self) -> bool {
+        self.ready() && self.2.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn catch_up(&self) {
+        if !self.2.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            self.tell(&Change::Ready);
+        }
     }
 
     pub fn files(&self) -> Vec<String> {
@@ -385,6 +402,9 @@ impl Watch {
             });
         }
         self.heard_at[root.at()] = heard_at;
+        if self.replaying == [false; 2] {
+            self.index.catch_up();
+        }
         if self.changed && self.saved_at.elapsed() >= SAVED_AT_MOST_EVERY {
             self.save();
         }
@@ -398,19 +418,16 @@ impl Watch {
     }
 }
 
-extern "C" fn heard(
-    stream: StreamRef,
-    info: *mut c_void,
+fn events_of(
     count: usize,
     paths: *mut c_void,
     flags: *const u32,
     ids: *const u64,
-) {
-    let watch = unsafe { &mut *info.cast::<Watch>() };
+) -> Vec<(String, u32, u64)> {
     let paths = unsafe { std::slice::from_raw_parts(paths.cast::<*const c_char>(), count) };
     let flags = unsafe { std::slice::from_raw_parts(flags, count) };
     let ids = unsafe { std::slice::from_raw_parts(ids, count) };
-    let events: Vec<(String, u32, u64)> = paths
+    paths
         .iter()
         .zip(flags)
         .zip(ids)
@@ -420,13 +437,131 @@ extern "C" fn heard(
                 .into_owned();
             (path, *flags, *id)
         })
-        .collect();
+        .collect()
+}
+
+extern "C" fn heard(
+    stream: StreamRef,
+    info: *mut c_void,
+    count: usize,
+    paths: *mut c_void,
+    flags: *const u32,
+    ids: *const u64,
+) {
+    let watch = unsafe { &mut *info.cast::<Watch>() };
+    let events = events_of(count, paths, flags, ids);
     let root = if stream == watch.drive_stream {
         Root::Drive
     } else {
         Root::Home
     };
     watch.took_in(root, &events);
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Since {
+    pub history: String,
+    pub event: u64,
+}
+
+impl Since {
+    pub fn now(home: &str) -> Self {
+        Self {
+            history: history_of(&real_home(home)),
+            event: unsafe { FSEventsGetCurrentEventId() },
+        }
+    }
+}
+
+struct Replay {
+    home: String,
+    drive_stream: StreamRef,
+    folders: HashMap<PathBuf, bool>,
+    done: [bool; 2],
+}
+
+extern "C" fn replayed(
+    stream: StreamRef,
+    info: *mut c_void,
+    count: usize,
+    paths: *mut c_void,
+    flags: *const u32,
+    ids: *const u64,
+) {
+    let replay = unsafe { &mut *info.cast::<Replay>() };
+    let events = events_of(count, paths, flags, ids);
+    let root = if stream == replay.drive_stream {
+        Root::Drive
+    } else {
+        Root::Home
+    };
+    if events.iter().any(|(_, flags, _)| flags & HISTORY_DONE != 0) {
+        replay.done[root.at()] = true;
+    }
+    let root_path = match root {
+        Root::Home => replay.home.clone(),
+        Root::Drive => files::icloud_drive(&replay.home),
+    };
+    for (path, deep) in merged(&events, &replay.home, &root_path, SystemTime::UNIX_EPOCH) {
+        *replay.folders.entry(path).or_default() |= deep.is_some();
+    }
+}
+
+fn close(stream: StreamRef) {
+    if !stream.is_null() {
+        unsafe {
+            FSEventStreamStop(stream);
+            FSEventStreamInvalidate(stream);
+            FSEventStreamRelease(stream);
+        }
+    }
+}
+
+pub fn changed_since(home: &str, since: &Since, within: Duration) -> Option<Vec<(PathBuf, bool)>> {
+    let home = real_home(home);
+    if since.event == 0 || since.history.is_empty() || since.history != history_of(&home) {
+        return None;
+    }
+    let replay = Box::into_raw(Box::new(Replay {
+        home: home.clone(),
+        drive_stream: std::ptr::null_mut(),
+        folders: HashMap::new(),
+        done: [false; 2],
+    }));
+    let info: *mut c_void = replay.cast();
+    let home_stream = stream(info, &home, since.event, &left_out(&home), 0, replayed);
+    let drive_stream = stream(
+        info,
+        &files::icloud_drive(&home),
+        since.event,
+        &[],
+        WATCH_ROOT,
+        replayed,
+    );
+    unsafe { (*replay).drive_stream = drive_stream };
+    let home_runs = run(home_stream);
+    let drive_runs = run(drive_stream);
+    let drive_ok = drive_runs || !Path::new(&files::icloud_drive(&home)).exists();
+    if !drive_runs {
+        unsafe { (*replay).done[Root::Drive.at()] = true };
+    }
+    let started = Instant::now();
+    while home_runs
+        && drive_ok
+        && unsafe { (*replay).done } != [true; 2]
+        && started.elapsed() < within
+    {
+        CFRunLoop::run_in_mode(
+            unsafe { kCFRunLoopDefaultMode },
+            Duration::from_millis(250),
+            true,
+        );
+    }
+    close(home_stream);
+    close(drive_stream);
+    let replay = unsafe { Box::from_raw(replay) };
+    (home_runs && drive_ok && replay.done == [true; 2])
+        .then(|| replay.folders.into_iter().collect())
 }
 
 fn under(path: &str, folder: &str) -> bool {
@@ -462,7 +597,14 @@ fn strings(paths: &[String]) -> CFArray<CFString> {
     CFArray::from_CFTypes(&strings)
 }
 
-fn stream(info: *mut c_void, root: &str, since: u64, left_out: &[String], flags: u32) -> StreamRef {
+fn stream(
+    info: *mut c_void,
+    root: &str,
+    since: u64,
+    left_out: &[String],
+    flags: u32,
+    callback: Callback,
+) -> StreamRef {
     let context = StreamContext {
         version: 0,
         info,
@@ -474,7 +616,7 @@ fn stream(info: *mut c_void, root: &str, since: u64, left_out: &[String], flags:
     let stream = unsafe {
         FSEventStreamCreate(
             std::ptr::null(),
-            heard,
+            callback,
             &raw const context,
             roots.as_concrete_TypeRef(),
             if since == 0 { SINCE_NOW } else { since },
@@ -507,9 +649,9 @@ fn follow(watch: Watch) {
     let (home_since, drive_since) = (watch.stamp.home, watch.stamp.drive);
     let watch = Box::into_raw(Box::new(watch));
     let info: *mut c_void = watch.cast();
-    let home_stream = stream(info, &home, home_since, &left_out(&home), 0);
+    let home_stream = stream(info, &home, home_since, &left_out(&home), 0, heard);
     let drive = files::icloud_drive(&home);
-    let drive_stream = stream(info, &drive, drive_since, &[], WATCH_ROOT);
+    let drive_stream = stream(info, &drive, drive_since, &[], WATCH_ROOT, heard);
     unsafe { (*watch).drive_stream = drive_stream };
     if !run(home_stream) {
         eprintln!("Raiden could not watch the home folder, so file search uses Spotlight.");
@@ -518,7 +660,10 @@ fn follow(watch: Watch) {
     }
     if !run(drive_stream) {
         eprintln!("Raiden could not watch iCloud Drive, so Spotlight searches it.");
-        unsafe { (*watch).index.block(Path::new(&drive)) };
+        unsafe {
+            (*watch).index.block(Path::new(&drive));
+            (*watch).replaying[Root::Drive.at()] = false;
+        }
     }
     CFRunLoop::run_current();
 }
@@ -1129,9 +1274,11 @@ mod tests {
         let changes = watch.index.listen();
         watch.index.set(Some(Names::build(&home)));
         assert!(watch.index.ready());
+        assert!(!watch.index.caught_up());
         assert_eq!(watch.index.files().len(), 1);
         let documents = format!("{home}/Documents");
         watch.took_in(Root::Home, &[(documents.clone(), 0, 7)]);
+        assert!(watch.index.caught_up());
         watch.took_in(Root::Home, &[(documents.clone(), MUST_SCAN_SUBDIRS, 8)]);
         let heard: Vec<Change> = changes.try_iter().collect();
         assert_eq!(
@@ -1139,8 +1286,40 @@ mod tests {
             [
                 Change::Ready,
                 Change::Folder(PathBuf::from(&documents)),
+                Change::Ready,
                 Change::Lost(PathBuf::from(&documents)),
             ]
         );
+    }
+
+    #[test]
+    fn the_history_since_a_stamp_names_the_folders_that_changed() {
+        let scratch = Scratch::new("since");
+        scratch.file("Notes/old.md");
+        let home = scratch.home();
+        std::thread::sleep(Duration::from_secs(3));
+        let since = Since::now(&home);
+        scratch.file("Documents/new.md");
+        let documents = PathBuf::from(format!("{home}/Documents"));
+        let started = Instant::now();
+        let mut folders = Vec::new();
+        while !folders.iter().any(|(folder, _)| *folder == documents)
+            && started.elapsed() < Duration::from_secs(20)
+        {
+            std::thread::sleep(Duration::from_millis(500));
+            folders = changed_since(&home, &since, Duration::from_secs(10)).unwrap();
+        }
+        let elsewhere = Since {
+            history: "another disk".to_owned(),
+            event: since.event,
+        };
+        let gone = changed_since(&home, &elsewhere, Duration::from_secs(10));
+        let _ = std::fs::remove_dir_all(&scratch.0);
+        assert!(
+            folders.iter().any(|(folder, _)| *folder == documents),
+            "{folders:?}"
+        );
+        assert!(!folders.iter().any(|(folder, _)| folder.ends_with("Notes")));
+        assert_eq!(gone, None);
     }
 }

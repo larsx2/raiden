@@ -750,6 +750,34 @@ impl<B: AsRef<[u8]>> Contents<B> {
         }
     }
 
+    pub fn folders_in(&self, folder: &Path) -> HashSet<String> {
+        let Some(text) = folder.to_str() else {
+            return HashSet::new();
+        };
+        let prefix = format!("{}/", text.trim_end_matches('/'));
+        let child = |path: &str| {
+            path.strip_prefix(&prefix)
+                .and_then(|rest| rest.split_once('/'))
+                .map(|(name, _)| name.to_owned())
+        };
+        let mut found: HashSet<String> = self
+            .fresh
+            .keys()
+            .chain(self.skipped.keys())
+            .filter_map(|path| child(path))
+            .collect();
+        if let Some(base) = &self.base {
+            found.extend(
+                base.under(text)
+                    .into_iter()
+                    .filter(|document| !self.gone.contains(document))
+                    .filter_map(|document| base.path(document))
+                    .filter_map(child),
+            );
+        }
+        found
+    }
+
     pub fn changed_since_built(&self) -> usize {
         self.gone.len() + self.fresh.len()
     }

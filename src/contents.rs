@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use core_foundation::base::{CFRelease, CFTypeRef, TCFType};
 use core_foundation::string::{CFString, CFStringRef};
@@ -13,13 +13,15 @@ use raiden_core::files::{folder_label, icon_key};
 use tauri::{AppHandle, Emitter, State};
 
 use crate::files::Files;
-use crate::names::{Change, Index as NameIndex, real_home};
+use crate::names::{Change, Index as NameIndex, Since, changed_since, real_home};
 
 const REBUILD_AFTER: usize = 5000;
 const SHOWN: usize = 40;
 const DATALESS: u32 = 0x4000_0000;
 const RETRY_AFTER: Duration = Duration::from_secs(10 * 60);
 const SUBTREES_AT_MOST_EVERY: Duration = Duration::from_secs(5 * 60);
+const REPLAY_AT_MOST: Duration = Duration::from_secs(60);
+const REBUILD_EVERY: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const EVENT: &str = "contents";
 
 #[link(name = "IOKit", kind = "framework")]
@@ -96,10 +98,29 @@ fn readable_files(paths: Vec<String>) -> Vec<(String, u64)> {
         .collect()
 }
 
-fn build(names: &NameIndex, saved_to: &Path) -> std::io::Result<Contents<Mapped>> {
+fn since_file(saved_to: &Path) -> PathBuf {
+    saved_to.with_extension("since")
+}
+
+fn read_since(saved_to: &Path) -> Option<(Since, SystemTime)> {
+    let text = std::fs::read_to_string(since_file(saved_to)).ok()?;
+    let mut lines = text.lines();
+    let since = Since {
+        history: lines.next()?.to_owned(),
+        event: lines.next()?.parse().ok()?,
+    };
+    let at = SystemTime::UNIX_EPOCH + Duration::from_secs(lines.next()?.parse().ok()?);
+    Some((since, at))
+}
+
+fn build(names: &NameIndex, home: &str, saved_to: &Path) -> std::io::Result<Contents<Mapped>> {
     if let Some(folder) = saved_to.parent() {
         std::fs::create_dir_all(folder)?;
     }
+    let since = Since::now(home);
+    let at = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |at| at.as_secs());
     let writing = saved_to.with_extension("writing");
     build_into(Shape::default(), &readable_files(names.files()), &writing)?;
     std::fs::set_permissions(
@@ -107,6 +128,12 @@ fn build(names: &NameIndex, saved_to: &Path) -> std::io::Result<Contents<Mapped>
         std::os::unix::fs::PermissionsExt::from_mode(0o600),
     )?;
     std::fs::rename(&writing, saved_to)?;
+    if let Err(error) = std::fs::write(
+        since_file(saved_to),
+        format!("{}\n{}\n{at}\n", since.history, since.event),
+    ) {
+        eprintln!("Raiden could not note when it read your files' text: {error}");
+    }
     open(saved_to)
 }
 
@@ -126,7 +153,7 @@ impl ContentIndex {
     fn keep_current(&self, names: &NameIndex, wakes: &Receiver<Wake>, saved_to: &Path) {
         run_in_background();
         let mut stale = true;
-        let mut reconciled = false;
+        let mut replay = None;
         let mut failed_at: Option<Instant> = None;
         let mut waiting: Vec<(PathBuf, bool)> = Vec::new();
         let mut lost: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
@@ -134,7 +161,9 @@ impl ContentIndex {
         if let Ok(contents) = open(saved_to) {
             self.replace(contents);
             self.set_phase(Phase::Ready);
-            stale = false;
+            replay = read_since(saved_to)
+                .filter(|(_, at)| at.elapsed().is_ok_and(|age| age < REBUILD_EVERY));
+            stale = replay.is_none();
         }
         loop {
             let Ok(first) = wakes.recv() else {
@@ -167,7 +196,7 @@ impl ContentIndex {
                     waiting.push((folder, below));
                 }
             }
-            if !names.ready() || !plugged {
+            if !names.caught_up() || !plugged {
                 if !plugged && stale && self.phase() != Phase::Ready {
                     self.set_phase(Phase::Waiting);
                 }
@@ -176,9 +205,15 @@ impl ContentIndex {
             for (folder, below) in merged_folders(std::mem::take(&mut waiting)) {
                 self.catch_up(names, &folder, below);
             }
-            if !reconciled && !stale {
-                self.reconcile(Path::new(&self.home), true, &names.files());
-                reconciled = true;
+            if let Some((since, at)) = replay.take() {
+                match changed_since(&self.home, &since, REPLAY_AT_MOST) {
+                    Some(changed) => {
+                        for (folder, below) in merged_folders(self.widened(changed, at)) {
+                            self.catch_up(names, &folder, below);
+                        }
+                    }
+                    None => stale = true,
+                }
             }
             let resting = failed_at.is_some_and(|at| at.elapsed() < RETRY_AFTER);
             if !(stale || self.crowded()) || resting {
@@ -188,12 +223,11 @@ impl ContentIndex {
             if had != Phase::Ready {
                 self.set_phase(Phase::Building);
             }
-            match build(names, saved_to) {
+            match build(names, &self.home, saved_to) {
                 Ok(contents) => {
                     self.replace(contents);
                     self.set_phase(Phase::Ready);
                     stale = false;
-                    reconciled = true;
                     failed_at = None;
                     self.tell_screen();
                 }
@@ -212,6 +246,41 @@ impl ContentIndex {
             .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
             .is_some_and(|contents| contents.changed_since_built() > REBUILD_AFTER)
+    }
+
+    fn widened(&self, changed: Vec<(PathBuf, bool)>, since: SystemTime) -> Vec<(PathBuf, bool)> {
+        use std::os::unix::fs::MetadataExt as _;
+        let contents = self.contents.read().unwrap_or_else(PoisonError::into_inner);
+        let Some(contents) = contents.as_ref() else {
+            return changed;
+        };
+        let since = since
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |at| at.as_secs());
+        let mut widened = Vec::new();
+        for (folder, below) in changed {
+            if !below {
+                let mut known = contents.folders_in(&folder);
+                for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+                    let Ok(name) = entry.file_name().into_string() else {
+                        continue;
+                    };
+                    let Ok(found) = entry.metadata() else {
+                        continue;
+                    };
+                    let was_known = known.remove(&name);
+                    if found.is_dir()
+                        && !was_known
+                        && u64::try_from(found.ctime()).is_ok_and(|at| at >= since)
+                    {
+                        widened.push((folder.join(name), true));
+                    }
+                }
+                widened.extend(known.into_iter().map(|gone| (folder.join(gone), true)));
+            }
+            widened.push((folder, below));
+        }
+        widened
     }
 
     fn catch_up(&self, names: &NameIndex, folder: &Path, below: bool) {
@@ -324,7 +393,7 @@ pub fn start(names: &Arc<NameIndex>, home: &str, state: &Path) -> Arc<ContentInd
         screen: Mutex::new(None),
     });
     let changes = names.listen();
-    if names.ready() {
+    if names.caught_up() {
         let _ = wake.send(Wake::Names(Change::Ready));
     }
     let forwarded = std::thread::Builder::new()
@@ -437,6 +506,7 @@ mod tests {
             return;
         }
         assert_eq!(found.len(), 1, "the first build never answered");
+        assert!(read_since(&base.join("state/contents.idx")).is_some());
         std::fs::write(home.join("Documents/later.md"), "a fresh forecast").unwrap();
         let started = std::time::Instant::now();
         let mut later = Vec::new();
@@ -447,6 +517,47 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         assert_eq!(later.len(), 1, "a new file's text was not seen");
         assert_eq!(index.phase(), Phase::Ready);
+    }
+
+    #[test]
+    fn a_folder_renamed_while_closed_is_read_again_whole() {
+        let base = std::env::temp_dir().join(format!("raiden-widened-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let projects = base.join("Projects");
+        std::fs::create_dir_all(projects.join("a")).unwrap();
+        std::fs::create_dir_all(projects.join("photos")).unwrap();
+        let projects = projects.canonicalize().unwrap();
+        let plan = projects.join("a/plan.md");
+        std::fs::write(&plan, "the plan").unwrap();
+        let saved_to = base.join("contents.idx");
+        build_into(
+            Shape::default(),
+            &readable_files(vec![plan.to_str().unwrap().to_owned()]),
+            &saved_to,
+        )
+        .unwrap();
+        let index = ContentIndex {
+            phase: Mutex::new(Phase::Ready),
+            contents: RwLock::new(Some(open(&saved_to).unwrap())),
+            wake: Mutex::new(channel().0),
+            asked: AtomicU64::new(0),
+            home: base.to_str().unwrap().to_owned(),
+            screen: Mutex::new(None),
+        };
+        std::thread::sleep(Duration::from_millis(1100));
+        let stamped = SystemTime::now();
+        std::fs::rename(projects.join("a"), projects.join("b")).unwrap();
+        let mut widened = index.widened(vec![(projects.clone(), false)], stamped);
+        widened.sort();
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(
+            widened,
+            [
+                (projects.clone(), false),
+                (projects.join("a"), true),
+                (projects.join("b"), true),
+            ]
+        );
     }
 
     #[test]
