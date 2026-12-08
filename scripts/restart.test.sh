@@ -65,6 +65,7 @@ while read -r pid at; do
     [ -n "${RESPAWNS_AS:-}" ] && [ "$pid" = 1111 ] && echo "$RESPAWNS_AS" >>"$WORLD/pids"
   fi
 done <"$WORLD/quitting"
+exit 0
 EOF
   for command in pgrep ps kill open sleep; do
     if [ "$(PATH="$world/bin:$PATH" WORLD="$world" env "$command" --raiden-stub 2>/dev/null)" != stub ]; then
