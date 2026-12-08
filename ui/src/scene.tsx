@@ -216,6 +216,11 @@ const call: Call = async <T,>(command: string, args?: Record<string, unknown>) =
       fitRoot();
       return expanded as T;
     case "apps": {
+      if (params.get("appswait") === "1") {
+        await new Promise<void>((resolve) => {
+          window.finishApps = resolve;
+        });
+      }
       const listing: Listing = {
         apps,
         catalog: `${apps.map((app) => app.name).join("\n")}\n\n${picks}`,

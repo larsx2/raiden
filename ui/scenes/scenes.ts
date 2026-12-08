@@ -17,6 +17,7 @@ declare global {
     emitAnswer: (event: AnswerEvent) => void;
     finishSignIn?: () => void;
     finishFront?: () => void;
+    finishApps?: () => void;
     finishFiles?: (query?: string) => void;
     pressHotkey?: (keys: string) => void;
     editSettings: (edit: { hotkey?: string; ai?: string; effort?: string; vim?: boolean }) => void;

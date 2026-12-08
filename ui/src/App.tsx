@@ -1375,7 +1375,11 @@ export function App(props: {
     setApps(listing.apps);
     loaded.load(listing.catalog);
     search = loaded;
-    refresh();
+    if (answering() || covered()) {
+      rowsOutdated = true;
+    } else {
+      refresh();
+    }
     if (openWhenReady) {
       openWhenReady = false;
       open();

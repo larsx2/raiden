@@ -184,6 +184,20 @@ test.describe("filtering", () => {
     expect(asked.filter((call) => !timings.includes(call.command))).toEqual([]);
   });
 
+  test("a filter typed before the apps finish loading never searches files", async ({ page }) => {
+    await openPulls(page, "&appswait=1");
+    await expect(page.locator(".pr")).toHaveCount(13);
+    await page.keyboard.type("retry budget");
+    await expect(rows(page)).toHaveText(["#169"]);
+    await page.evaluate(() => window.finishApps?.());
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#chip")).toBeHidden();
+    await expect(page.locator(".row").first()).toBeVisible();
+    const asked = await sent(page, "files");
+    expect(asked.filter((call) => call.args?.["query"] !== "")).toEqual([]);
+  });
+
   test("a filter with no match says how to clear it, and Esc clears it", async ({ page }) => {
     await openPulls(page);
     await page.keyboard.type("zzz");
