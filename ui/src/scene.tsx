@@ -367,7 +367,7 @@ const call: Call = async <T,>(command: string, args?: Record<string, unknown>) =
     case "clipboard_paste": {
       const failure = params.get("pastefails");
       if (failure) {
-        await new Promise((resolve) => setTimeout(resolve, 50));
+        await new Promise((resolve) => setTimeout(resolve, 500));
         throw failure;
       }
       return null as T;
