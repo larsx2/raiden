@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
-import { EXPANDED_VIEWPORT, SCENE_TIME } from "./scenes";
+import { SCENE_TIME } from "../../extensions/harness";
+import { EXPANDED_VIEWPORT } from "./scenes";
 
 test.use({ viewport: EXPANDED_VIEWPORT });
 

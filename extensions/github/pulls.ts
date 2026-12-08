@@ -1,6 +1,6 @@
 import { batch, createMemo, createSignal } from "solid-js";
-import type { Action } from "./actions";
-import { clamp } from "./list";
+import { clamp } from "../clamp";
+import type { Action, Call, Picked, Start } from "../frame";
 
 const STILL_READING_MS = 2000;
 
@@ -47,12 +47,8 @@ export type PullsView = {
 };
 export type Tab = "all" | "failing" | "ready" | "drafts";
 export type PullsContext = { label: string; text: string };
-export type PullsStart = { tab?: Tab; only?: string | null; query?: string };
-export type Picked = { query: string; row: number };
 export type CheckLine = { look: "fail" | "run" | "pass"; text: string };
 export type RepoChoice = { repo: string; shown: string; open: number };
-
-type Call = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
 
 export const PULLS_TITLE = "Pull Requests";
 export const PULLS_PLACEHOLDER = "Filter pull requests";
@@ -76,6 +72,10 @@ export const TABS: Array<{ id: Tab; title: string }> = [
   { id: "ready", title: "Ready" },
   { id: "drafts", title: "Drafts" },
 ];
+
+export function tabNamed(id: string | undefined): Tab {
+  return TABS.find((tab) => tab.id === id)?.id ?? "all";
+}
 
 export function tabAfter(tab: Tab, step: 1 | -1): Tab {
   const at = TABS.findIndex((candidate) => candidate.id === tab);
@@ -307,7 +307,7 @@ export function createPulls(options: { call: Call }) {
       return;
     }
     avatarAsked = opened;
-    call<string | null>("pull_requests_avatar").then(
+    call<string | null>("plugin:github|avatar").then(
       (image) => {
         if (image?.startsWith("data:image/")) {
           setFace({ login, image });
@@ -343,7 +343,7 @@ export function createPulls(options: { call: Call }) {
       setView({ ...current, refreshing: true });
     }
     try {
-      const next = await call<PullsView>("pull_requests_refresh", { force });
+      const next = await call<PullsView>("plugin:github|refresh", { force });
       if (mine === refreshes && session === opened && open()) {
         take(next);
       }
@@ -369,7 +369,7 @@ export function createPulls(options: { call: Call }) {
   const read = async (picked?: Picked) => {
     const mine = opened;
     setUnread(null);
-    const found = await call<PullsView>("pull_requests", picked).catch((error: unknown) => {
+    const found = await call<PullsView>("plugin:github|view", picked).catch((error: unknown) => {
       if (mine === opened) {
         setUnread(problemOf(error));
       }
@@ -384,11 +384,11 @@ export function createPulls(options: { call: Call }) {
     }
   };
 
-  const show = async (start?: PullsStart, picked?: Picked) => {
+  const show = async (start?: Start, picked?: Picked) => {
     ++opened;
     batch(() => {
       setOpen(true);
-      setTab(start?.tab ?? "all");
+      setTab(tabNamed(start?.tab));
       setOnly(start?.only ?? null);
       setQuery(start?.query ?? "");
       setSelected(0);
@@ -471,7 +471,7 @@ export function createPulls(options: { call: Call }) {
   const allow = () => {
     const session = opened;
     const current = () => session === opened && open();
-    call<PullsView>("pull_requests_allow").then(
+    call<PullsView>("plugin:github|allow").then(
       (next) => {
         if (current()) {
           take(next);
@@ -495,7 +495,7 @@ export function createPulls(options: { call: Call }) {
 
   const pin = (repo: string, on: boolean) => {
     const session = opened;
-    call<string[]>("pull_requests_pin", { repo, pin: on }).then(
+    call<string[]>("plugin:github|pin", { repo, pin: on }).then(
       (pinned) => {
         const current = view();
         if (session === opened && current && Array.isArray(pinned)) {
@@ -530,19 +530,6 @@ export function createPulls(options: { call: Call }) {
 
   const quickFilters = () =>
     (view()?.pinned ?? []).map((repo, index) => ({ repo, keys: quickFilterKeys(index) }));
-
-  const act = () => {
-    switch (gate()) {
-      case "allow":
-        allow();
-        return;
-      case "signIn":
-        copySignIn();
-        return;
-      default:
-        openSelected();
-    }
-  };
 
   const primary = (): Action | undefined => {
     switch (gate()) {
@@ -711,7 +698,7 @@ export function createPulls(options: { call: Call }) {
       only() === asked.only &&
       query() === asked.query;
     try {
-      const context = await call<PullsContext>("pull_requests_context", askArgs());
+      const context = await call<PullsContext>("plugin:github|context", askArgs());
       return current() ? context : null;
     } catch (error) {
       if (current()) {
@@ -750,7 +737,6 @@ export function createPulls(options: { call: Call }) {
     narrow,
     move,
     page,
-    act,
     primary,
     actions,
     organizationActions,

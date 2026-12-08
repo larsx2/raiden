@@ -1,0 +1,14 @@
+{
+  "name": "@larsx2/raiden-extensions",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The optional features of the Raiden launcher.",
+  "type": "module",
+  "dependencies": {
+    "solid-js": "catalog:"
+  },
+  "devDependencies": {
+    "@playwright/test": "catalog:",
+    "vitest": "catalog:"
+  }
+}

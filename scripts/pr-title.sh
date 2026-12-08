@@ -3,7 +3,7 @@ set -eu
 
 title="${1?usage: pr-title.sh <title>}"
 types='feat|fix|refactor|test|docs|style|ci|chore'
-scopes='app|ui|core'
+scopes='app|ui|core|extensions'
 
 if [ "$(printf '%s' "$title" | wc -l)" -ne 0 ] ||
   ! printf '%s\n' "$title" | grep -Eq "^($types)(\(($scopes)\))?!?: [^ ]"; then

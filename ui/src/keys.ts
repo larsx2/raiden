@@ -15,7 +15,7 @@ export type PanelView = {
   streaming?: boolean;
   settings?: boolean;
   clipboard?: boolean;
-  pulls?: boolean;
+  mode?: boolean;
   vim?: boolean;
   normal?: boolean;
   waiting?: boolean;
@@ -59,7 +59,7 @@ export function shortcutOf(event: Keystroke): string {
 }
 
 const inside = (view: PanelView) =>
-  view.answer === true || view.settings === true || view.clipboard === true || view.pulls === true;
+  view.answer === true || view.settings === true || view.clipboard === true || view.mode === true;
 
 export const COMPOSING = 229;
 const MODIFIERS = new Set(["Shift", "Control", "Alt", "Meta", "CapsLock", "Fn", "OS"]);
@@ -163,7 +163,7 @@ function afterG(letter: string, view: PanelView, actions: PanelActions): boolean
     actions.edge(false);
     return true;
   }
-  if (view.pulls === true && (letter === "t" || letter === "T")) {
+  if (view.mode === true && (letter === "t" || letter === "T")) {
     actions.tab(letter === "t" ? 1 : -1);
     return true;
   }
@@ -275,7 +275,7 @@ export function handleKey(event: Keystroke, view: PanelView, actions: PanelActio
         actions.removeTag();
         return true;
       }
-      if (view.settings === true || view.clipboard === true || view.pulls === true) {
+      if (view.settings === true || view.clipboard === true || view.mode === true) {
         actions.back();
         return true;
       }
@@ -284,7 +284,7 @@ export function handleKey(event: Keystroke, view: PanelView, actions: PanelActio
       if (view.menu) {
         return true;
       }
-      if (view.pulls === true) {
+      if (view.mode === true) {
         actions.tab(event.shiftKey === true ? -1 : 1);
       } else if (!inside(view)) {
         actions.ask();

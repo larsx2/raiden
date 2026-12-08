@@ -1,4 +1,4 @@
-import type { Action } from "./actions";
+import type { Action } from "../../extensions/frame";
 import alacritty from "./terminal-icons/alacritty.png";
 import kitty from "./terminal-icons/kitty.png";
 import warp from "./terminal-icons/warp.png";

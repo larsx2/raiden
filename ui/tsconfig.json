@@ -13,5 +13,6 @@
     "jsxImportSource": "solid-js",
     "resolveJsonModule": true
   },
-  "include": ["src", "vite.config.ts"]
+  "include": ["src", "../extensions", "vite.config.ts"],
+  "exclude": ["../extensions/**/*.spec.ts"]
 }

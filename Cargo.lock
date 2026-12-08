@@ -2830,6 +2830,7 @@ dependencies = [
  "objc2-service-management",
  "plist",
  "raiden-core",
+ "raiden-extensions",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -2845,11 +2846,21 @@ dependencies = [
 name = "raiden-core"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
  "regex",
  "serde",
  "serde_json",
  "toml_edit 0.25.20+spec-1.1.0",
+]
+
+[[package]]
+name = "raiden-extensions"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "libc",
+ "serde",
+ "serde_json",
+ "tauri",
 ]
 
 [[package]]

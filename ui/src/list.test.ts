@@ -1,14 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  pieces,
-  sectionsOf,
-  slotAt,
-  slotCount,
-  slotOf,
-  startingRows,
-  startsSection,
-  clamp,
-} from "./list";
+import { pieces, sectionsOf, slotAt, slotCount, slotOf, startingRows, startsSection } from "./list";
 
 describe("the list's sections", () => {
   it("shows Suggestions over the most-used apps and Applications over the rest", () => {
@@ -63,14 +54,6 @@ describe("the starting rows", () => {
   it("puts the suggestions first and keeps the rest in listing order", () => {
     expect([...startingRows(6, [4, 1])]).toEqual([4, 1, 0, 2, 3, 5]);
     expect([...startingRows(3, [])]).toEqual([0, 1, 2]);
-  });
-});
-
-describe("stopping at the ends", () => {
-  it("stays on the first or last row instead of going round", () => {
-    expect(clamp(5, 5)).toBe(4);
-    expect(clamp(-1, 5)).toBe(0);
-    expect(clamp(2, 5)).toBe(2);
   });
 });
 

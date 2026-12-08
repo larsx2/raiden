@@ -39,10 +39,6 @@ export function startsSection(sections: Section[], row: number): boolean {
   return sections.some((section) => section.start === row);
 }
 
-export function clamp(row: number, count: number): number {
-  return Math.max(0, Math.min(row, count - 1));
-}
-
 export function pieces(name: string, positions: ArrayLike<number>): Piece[] {
   const matched = new Set(Array.from(positions));
   const found: Piece[] = [];

@@ -15,13 +15,27 @@ import {
   type JSX,
 } from "solid-js";
 import { createStore } from "solid-js/store";
-import { appActions, filterActions, type Action } from "./actions";
+import { clamp } from "../../extensions/clamp";
+import type {
+  Action,
+  Attachment,
+  Call,
+  Frame,
+  Menu,
+  Mode,
+  Picked,
+  Screen,
+  Start,
+} from "../../extensions/frame";
+import { MODES } from "../../extensions";
+import { appActions, filterActions } from "./actions";
 import {
   ageLabel,
   findable,
   hiddenLabel,
   matchesAnswer,
   modelLabel,
+  modeOfTag,
   titleOf,
   type AnswerEvent,
   type Conversation,
@@ -55,24 +69,12 @@ import {
   slotOf,
   startingRows,
   startsSection,
-  clamp,
   type Section,
   type Slot,
 } from "./list";
 import { plainOf } from "./markdown";
 import { calculate } from "./calculator";
-import { AiIcon, Brand, Check, GitHubMark, Glyph, Keys, MenuIcon, NoMatch } from "./parts";
-import {
-  ORGS_KEYS,
-  PULLS_PLACEHOLDER,
-  PULLS_TITLE,
-  REPOS_KEYS,
-  createPulls,
-  tabAfter,
-  type Picked,
-  type PullsStart,
-} from "./pulls";
-import { PullsList } from "./PullsList";
+import { AiIcon, Brand, Check, Glyph, Keys, MenuIcon, NoMatch } from "./parts";
 import { Reply } from "./Reply";
 import type { Search } from "./search";
 import { SETTINGS_PLACEHOLDER, createSettings, type Pressed } from "./settings";
@@ -94,7 +96,6 @@ const NO_POSITIONS = new Uint32Array(0);
 const PRESS_MS = 120;
 const FOLLOW_SLACK = 24;
 const CLIPS_PER_PAGE = 5;
-const PULLS_PER_PAGE = 6;
 const ANSWER_PAGE = 0.8;
 const HALF_PAGE = 0.5;
 const ANSWER_LINES = 3;
@@ -103,24 +104,16 @@ const NORMAL_SAID = "Normal mode. j and k move, i types.";
 const INSERT_SAID = "Insert mode.";
 const EARLY_MS = 500;
 const CLIP_HEIGHT = 48;
-const PULL_HEIGHT = 49;
 const COMPACT_HEIGHT = tauri.app.windows[0]?.height ?? 0;
 
-export type Call = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
+export type { Call };
 export type Listen = (handler: (event: AnswerEvent) => void) => Promise<() => void>;
 export type Hear = (handler: (keys: string) => void) => Promise<() => void>;
 export type Opens = (handler: (shown: boolean) => void) => Promise<() => void>;
 export type InstalledApp = { name: string; path: string; under?: string; accessory?: string };
-export type PullsOpening = PullsStart & { menu?: boolean };
 export type Listing = { apps: InstalledApp[]; catalog: string };
-type Menu = {
-  title: string;
-  actions: Action[];
-  noun?: string;
-  tall?: boolean;
-  primary?: string;
-  chooser?: boolean;
-};
+type MenuShown = Menu & { chooser?: boolean };
+type Entered = { mode: Mode; screen: Screen };
 type Press = { where: "row" | "action"; index: number };
 type Extra =
   | { kind: "file"; file: FileRow }
@@ -133,7 +126,6 @@ const GRAMMAR = "raiden:fix-grammar";
 const SETTINGS_VIEW = "raiden:settings";
 const SETTINGS_FILE = "raiden:settings-file";
 const CLIPBOARD_VIEW = "raiden:clipboard";
-const PULLS_VIEW = "raiden:pull-requests";
 const isCommand = (app: InstalledApp | undefined) => app?.path.startsWith(COMMAND) === true;
 const isAiCommand = (app: InstalledApp | undefined) => app?.path === GRAMMAR;
 const SETTING = "x-apple.systempreferences:";
@@ -141,6 +133,7 @@ const SETTINGS_APP = "/System/Applications/System Settings.app";
 const isSetting = (app: InstalledApp | undefined) => app?.path.startsWith(SETTING) === true;
 const iconPath = (app: InstalledApp | undefined) =>
   isSetting(app) ? SETTINGS_APP : (app?.path ?? "");
+const modeOf = (app: InstalledApp | undefined) => MODES.find((mode) => mode.id === app?.path);
 
 const headingOf = (slot: Slot) => ("heading" in slot ? slot.heading : undefined);
 const rowOf = (slot: Slot) => ("row" in slot ? slot.row : -1);
@@ -162,7 +155,7 @@ export function App(props: {
   listen: Listen;
   hear: Hear;
   opens?: Opens;
-  pulls?: PullsOpening;
+  opening?: { mode: string; start: Start };
   earlyMs?: number;
 }): JSX.Element {
   let field: HTMLInputElement | undefined;
@@ -183,7 +176,7 @@ export function App(props: {
   const [draft, setDraft] = createSignal("");
   const [selected, setSelected] = createSignal(0);
   const [icons, setIcons] = createStore<Record<string, string>>({});
-  const [menu, setMenu] = createSignal<Menu | null>(null);
+  const [menu, setMenu] = createSignal<MenuShown | null>(null);
   const [menuQuery, setMenuQuery] = createSignal("");
   const [menuSelected, setMenuSelected] = createSignal(0);
   const [pressed, setPressed] = createSignal<Press | null>(null);
@@ -220,20 +213,32 @@ export function App(props: {
       await asking.refreshChoice();
     },
     vimChanged: (on) => setVimOn(on),
-    showMenu: (shown) => {
-      batch(() => {
-        setMenuQuery("");
-        setMenuSelected(0);
-        setMenu(shown);
-      });
-    },
+    showMenu: (shown) => showMenu(shown),
   });
   const clip = createClipboard({ call: props.call });
-  const pulls = createPulls({ call: props.call });
+  const frame: Frame = {
+    call: props.call,
+    setQuery: (text) => {
+      if (field) {
+        field.value = text;
+      }
+    },
+    menuOpen: () => menu() !== null,
+    showMenu: (shown) => showMenu(shown),
+    pick: () => {
+      closeMenu();
+      actInMode();
+    },
+    ask: (attachment) => askWith(attachment),
+    rowsPerPage: (rows, rowHeight) => rowsPerPage(rows, rowHeight),
+  };
+  const screens: Entered[] = MODES.map((mode) => ({ mode, screen: mode.create(frame) }));
+  const screenFor = (id: string | undefined) => screens.find((one) => one.mode.id === id);
+  const [entered, setEntered] = createSignal<Entered | null>(null);
   let returnTo = "";
-  let pullsReturnTo = "";
-  const pullsShown = () => pulls.open() && !answering();
-  const covered = () => prefs.open() || clip.open() || pullsShown();
+  let modeReturnTo = "";
+  const shownMode = () => (answering() ? null : entered());
+  const covered = () => prefs.open() || clip.open() || shownMode() !== null;
   const chatting = () => answering() && !covered();
   const size = createWindowSize({ call: props.call });
 
@@ -576,10 +581,12 @@ export function App(props: {
     void asking.show(conversation);
   };
 
-  const leavePulls = () => {
-    const back = pullsReturnTo;
-    pullsReturnTo = "";
-    pulls.hide();
+  const leaveMode = () => {
+    const back = modeReturnTo;
+    modeReturnTo = "";
+    const entry = entered();
+    setEntered(null);
+    entry?.screen.hide();
     return back;
   };
 
@@ -591,8 +598,8 @@ export function App(props: {
     }
     if (clip.open()) {
       clip.hide();
-    } else if (pullsShown()) {
-      returnTo = leavePulls();
+    } else if (shownMode()) {
+      returnTo = leaveMode();
     } else {
       returnTo = field?.value ?? "";
     }
@@ -611,8 +618,8 @@ export function App(props: {
     }
     if (prefs.open()) {
       prefs.hide();
-    } else if (pullsShown()) {
-      returnTo = leavePulls();
+    } else if (shownMode()) {
+      returnTo = leaveMode();
     } else {
       returnTo = field?.value ?? "";
     }
@@ -623,9 +630,9 @@ export function App(props: {
     field?.focus();
   };
 
-  const openPulls = async (start?: PullsOpening, picked?: Picked) => {
+  const enterMode = async (entry: Entered, start?: Start, picked?: Picked) => {
     setMenu(null);
-    if (pullsShown()) {
+    if (shownMode()) {
       field?.focus();
       return;
     }
@@ -634,20 +641,22 @@ export function App(props: {
     } else if (prefs.open()) {
       prefs.hide();
     } else {
-      pullsReturnTo = field?.value ?? "";
+      modeReturnTo = field?.value ?? "";
     }
     if (field) {
       field.value = start?.query ?? "";
     }
     field?.focus();
-    await pulls.show(start, picked);
-    if (start?.menu && pullsShown()) {
+    const shown = entry.screen.show(start, picked);
+    setEntered(entry);
+    await shown;
+    if (start?.menu && shownMode()) {
       openMenu();
     }
   };
 
-  const closePulls = () => {
-    const back = leavePulls();
+  const closeMode = () => {
+    const back = leaveMode();
     setMenu(null);
     if (answering()) {
       return;
@@ -659,58 +668,29 @@ export function App(props: {
     catchUpRows();
   };
 
-  const openOrganizations = () => {
+  const showMenu = (shown: MenuShown) => {
     batch(() => {
       setMenuQuery("");
       setMenuSelected(0);
-      setMenu({
-        title: "Show only an organization",
-        noun: "organizations",
-        actions: pulls.organizationActions(),
-        tall: true,
-        primary: "Show only",
-      });
+      setMenu(shown);
     });
   };
 
-  const openRepositories = () => {
-    batch(() => {
-      setMenuQuery("");
-      setMenuSelected(0);
-      setMenu({
-        title: "Show only a repository",
-        noun: "repositories",
-        actions: pulls.repositoryActions(),
-        tall: true,
-        primary: "Show only",
-      });
-    });
-  };
-
-  const askAboutPulls = () => {
-    if (!pulls.loaded() || pulls.gate() !== null || !pulls.canAsk()) {
+  const askWith = (attachment: Attachment) => {
+    const entry = shownMode();
+    if (!entry) {
       return;
     }
-    pulls.ask().then(
-      (context) => {
-        if (!pullsShown() || !context) {
-          return;
-        }
-        batch(() => {
-          setMenu(null);
-          setAnswering(true);
-          setDraft("");
-        });
-        if (field) {
-          field.value = "";
-        }
-        field?.focus();
-        void asking.beginWith([
-          { kind: "pulls", label: context.label, text: context.text, icon: null },
-        ]);
-      },
-      (error: unknown) => pulls.setNotice(problemOf(error)),
-    );
+    batch(() => {
+      setMenu(null);
+      setAnswering(true);
+      setDraft("");
+    });
+    if (field) {
+      field.value = "";
+    }
+    field?.focus();
+    void asking.beginWith([{ ...attachment, kind: entry.mode.attachmentKind, icon: null }]);
   };
 
   const catchUpRows = () => {
@@ -788,13 +768,14 @@ export function App(props: {
         },
       ];
     }
-    if (app.path === PULLS_VIEW) {
+    const entry = screenFor(app.path);
+    if (entry) {
       return [
         {
           title: `Open ${app.name}`,
           keys: "↵",
           hides: false,
-          run: () => void openPulls(undefined, { query: typed, row }),
+          run: () => void enterMode(entry, undefined, { query: typed, row }),
         },
       ];
     }
@@ -1022,20 +1003,12 @@ export function App(props: {
   };
 
   const openMenu = () => {
-    if (pullsShown()) {
-      const actions = pulls.actions({
-        organizations: openOrganizations,
-        repositories: openRepositories,
-        ask: askAboutPulls,
-      });
-      const pull = pulls.selectedPull();
+    const entry = shownMode();
+    if (entry) {
+      const shown = entry.screen.menu();
       setMenuQuery("");
       setMenuSelected(0);
-      setMenu({
-        title: pull ? `#${pull.number} ${pull.title}` : PULLS_TITLE,
-        actions: [...actions, size.action()],
-        tall: true,
-      });
+      setMenu({ ...shown, actions: [...shown.actions, size.action()] });
       return;
     }
     if (clip.open()) {
@@ -1087,19 +1060,11 @@ export function App(props: {
         editor = remember(editor, lineOf(field));
       }
       field.value = "";
+      const entry = shownMode();
       if (clip.open()) {
         clip.filter("");
-      } else if (
-        pullsShown() &&
-        !pulls.lost() &&
-        pulls.query().trim() !== "" &&
-        pulls.shown().length === 0 &&
-        pulls.outside() > 0
-      ) {
-        field.value = pulls.query();
-        pulls.narrow(null);
-      } else if (pullsShown()) {
-        pulls.filter("");
+      } else if (entry) {
+        entry.screen.clear();
       } else if (prefs.open()) {
         prefs.filter("");
       } else if (answering()) {
@@ -1150,25 +1115,19 @@ export function App(props: {
     return action !== undefined;
   };
 
-  const actOnPulls = () => {
-    if (pulls.primary()?.hides) {
+  const actInMode = () => {
+    const action = shownMode()?.screen.primary();
+    if (action?.hides) {
       startOverOnHide = true;
     }
-    pulls.act();
-  };
-
-  const pickPull = (at: number) => {
-    setMenu(null);
-    field?.focus();
-    pulls.select(at);
-    actOnPulls();
+    action?.run();
   };
 
   const open = () => {
     if (menu()) {
       runAction();
-    } else if (pullsShown()) {
-      actOnPulls();
+    } else if (shownMode()) {
+      actInMode();
     } else if (clip.open()) {
       if (clip.selectedClip()) {
         startOverOnHide = true;
@@ -1197,18 +1156,19 @@ export function App(props: {
       answerView.scrollTop += share * answerView.clientHeight;
     }
   };
-  const gained = (rowHeight: number) =>
-    rowsGained(document.getElementById("app")?.offsetHeight ?? 0, COMPACT_HEIGHT, rowHeight);
+  const rowsPerPage = (rows: number, rowHeight: number) =>
+    rows + rowsGained(document.getElementById("app")?.offsetHeight ?? 0, COMPACT_HEIGHT, rowHeight);
 
   const actions = {
     hide: () => void props.call("hide"),
     page: (direction: 1 | -1, half?: boolean) => {
+      const entry = shownMode();
       if (clip.open()) {
-        clip.page(direction * (CLIPS_PER_PAGE + gained(CLIP_HEIGHT)));
+        clip.page(direction * rowsPerPage(CLIPS_PER_PAGE, CLIP_HEIGHT));
         return;
       }
-      if (pullsShown()) {
-        pulls.page(direction * (PULLS_PER_PAGE + gained(PULL_HEIGHT)));
+      if (entry) {
+        entry.screen.page(direction);
         return;
       }
       if (prefs.open()) {
@@ -1223,12 +1183,13 @@ export function App(props: {
       select(selected() + direction * rows);
     },
     move: (step: 1 | -1) => {
+      const entry = shownMode();
       if (menu()) {
         moveInMenu(step);
       } else if (clip.open()) {
         clip.move(step);
-      } else if (pullsShown()) {
-        pulls.move(step);
+      } else if (entry) {
+        entry.screen.move(step);
       } else if (prefs.open()) {
         prefs.move(step);
       } else if (!answering()) {
@@ -1255,23 +1216,15 @@ export function App(props: {
       }
       const current = menu();
       const editing = current ? menuQuery() : query();
-      if ((clip.open() || pullsShown()) && keys === DELETE_KEYS && editing !== "") {
+      const entry = shownMode();
+      if ((clip.open() || entry) && keys === DELETE_KEYS && editing !== "") {
         return false;
       }
       if (current) {
         return runShortcutInMenu(current.actions, keys);
       }
-      if (pullsShown()) {
-        const ready = pulls.loaded() && pulls.gate() === null;
-        if (ready && keys === ORGS_KEYS) {
-          openOrganizations();
-          return true;
-        }
-        if (ready && keys === REPOS_KEYS) {
-          openRepositories();
-          return true;
-        }
-        return pulls.shortcut(keys);
+      if (entry) {
+        return entry.screen.shortcut(keys);
       }
       if (clip.open()) {
         const selecting = field && field.selectionStart !== field.selectionEnd;
@@ -1296,18 +1249,18 @@ export function App(props: {
         closeSettings();
         return;
       }
-      if (pullsShown()) {
-        if (pulls.only()) {
-          pulls.narrow(null);
-        } else {
-          closePulls();
+      const entry = shownMode();
+      if (entry) {
+        if (!entry.screen.back()) {
+          closeMode();
         }
         return;
       }
       leaveAnswer();
-      if (pulls.open()) {
+      const kept = entered();
+      if (kept) {
         if (field) {
-          field.value = pulls.query();
+          field.value = kept.screen.query();
         }
         field?.focus();
         return;
@@ -1349,10 +1302,11 @@ export function App(props: {
       }
     },
     edge: (last: boolean) => {
+      const entry = shownMode();
       if (clip.open()) {
         clip.page(last ? clip.shown().length : -clip.shown().length);
-      } else if (pullsShown()) {
-        pulls.page(last ? pulls.shown().length : -pulls.shown().length);
+      } else if (entry) {
+        entry.screen.edge(last);
       } else if (prefs.open()) {
         prefs.select(last ? Math.max(0, prefs.rows().length - 1) : 0);
       } else if (answering()) {
@@ -1396,15 +1350,7 @@ export function App(props: {
       showLine(field, done.line, done.insert);
       return true;
     },
-    tab: (step: 1 | -1) => {
-      if (!pulls.loaded() || pulls.gate() !== null) {
-        return;
-      }
-      const next = tabAfter(pulls.tab(), step);
-      if (next !== pulls.tab()) {
-        pulls.showTab(next);
-      }
-    },
+    tab: (step: 1 | -1) => shownMode()?.screen.tab(step),
   };
 
   const loadAnswers = () =>
@@ -1496,8 +1442,9 @@ export function App(props: {
     if (prefs.open()) {
       return prefs.rows().length > 0;
     }
-    if (pullsShown()) {
-      return pulls.loaded() && pulls.gate() === null && pulls.shown().length > 0;
+    const entry = shownMode();
+    if (entry) {
+      return entry.screen.movable();
     }
     if (answering()) {
       const phase = asking.phase();
@@ -1516,11 +1463,7 @@ export function App(props: {
       ? "clipboard"
       : prefs.open()
         ? "settings"
-        : pullsShown()
-          ? "pulls"
-          : answering()
-            ? "answer"
-            : "search";
+        : (shownMode()?.mode.id ?? (answering() ? "answer" : "search"));
 
   createEffect(
     on(
@@ -1559,7 +1502,7 @@ export function App(props: {
       streaming: chatting() && asking.phase() === "streaming",
       settings: prefs.open(),
       clipboard: clip.open(),
-      pulls: pullsShown(),
+      mode: shownMode() !== null,
       vim: vimOn(),
       normal: normal(),
       waiting: waitingG(),
@@ -1596,10 +1539,11 @@ export function App(props: {
   };
   const fieldChanged = () => {
     frames.activity(performance.now());
+    const entry = shownMode();
     if (clip.open()) {
       clip.filter(query());
-    } else if (pullsShown()) {
-      pulls.filter(query());
+    } else if (entry) {
+      entry.screen.filter(query());
     } else if (prefs.open()) {
       prefs.filter(query());
     } else if (answering()) {
@@ -1662,8 +1606,8 @@ export function App(props: {
     if (prefs.open()) {
       closeSettings();
     }
-    if (pulls.open()) {
-      closePulls();
+    if (entered()) {
+      closeMode();
     }
     if (!pasting && (startOverOnHide || answering())) {
       startOver();
@@ -1714,8 +1658,10 @@ export function App(props: {
     void asking.refreshChoice();
     readVim();
     void size.load();
-    if (props.pulls) {
-      void openPulls(props.pulls);
+    const opening = props.opening;
+    const entry = screenFor(opening?.mode);
+    if (entry) {
+      void enterMode(entry, opening?.start);
     }
     void Promise.all([props.call<Listing>("apps"), props.search(), loadAnswers()]).then(
       ([listing, loaded]) => start(listing, loaded),
@@ -1794,8 +1740,9 @@ export function App(props: {
       const title = current.primary;
       return { title, keys: "↵", hides: false, run: runAction };
     }
-    if (pullsShown()) {
-      return pulls.primary();
+    const entry = shownMode();
+    if (entry) {
+      return entry.screen.primary();
     }
     if (clip.open()) {
       return clip.primary();
@@ -1820,13 +1767,12 @@ export function App(props: {
       placeholder={
         clip.open()
           ? CLIPBOARD_PLACEHOLDER
-          : pullsShown()
-            ? PULLS_PLACEHOLDER
-            : prefs.open()
+          : (shownMode()?.mode.placeholder ??
+            (prefs.open()
               ? SETTINGS_PLACEHOLDER
               : answering()
                 ? FOLLOW_UP_PLACEHOLDER
-                : SEARCH_PLACEHOLDER
+                : SEARCH_PLACEHOLDER))
       }
       autocomplete="off"
       spellcheck={false}
@@ -1836,13 +1782,8 @@ export function App(props: {
       aria-label={
         clip.open()
           ? CLIPBOARD_PLACEHOLDER
-          : pullsShown()
-            ? PULLS_PLACEHOLDER
-            : prefs.open()
-              ? SETTINGS_PLACEHOLDER
-              : answering()
-                ? "Ask a follow-up"
-                : "Search"
+          : (shownMode()?.mode.placeholder ??
+            (prefs.open() ? SETTINGS_PLACEHOLDER : answering() ? "Ask a follow-up" : "Search"))
       }
       onBeforeInput={() => {
         if (chatting() && field && editor.opened === undefined) {
@@ -1878,7 +1819,7 @@ export function App(props: {
           chat: chatting(),
           loading:
             (chatting() && asking.phase() === "streaming") ||
-            (pullsShown() && !prefs.open() && !clip.open() && pulls.reading()),
+            (!prefs.open() && !clip.open() && shownMode()?.screen.busy() === true),
         }}
       >
         <Show when={menu() || answering() || covered()}>
@@ -1908,27 +1849,31 @@ export function App(props: {
               Settings
             </span>
           </Match>
-          <Match when={pullsShown()}>
-            <span id="chip">
-              <GitHubMark />
-              {PULLS_TITLE}
-            </span>
-            <Show when={pulls.onlyLabel()}>
-              {(label) => (
-                <span class="fchip">
-                  {label()}
-                  <button
-                    class="x"
-                    type="button"
-                    aria-label="Clear the filter"
-                    onMouseDown={(event) => event.preventDefault()}
-                    onClick={() => pulls.narrow(null)}
-                  >
-                    ×
-                  </button>
+          <Match when={shownMode()}>
+            {(entry) => (
+              <>
+                <span id="chip">
+                  {entry().mode.icon()}
+                  {entry().mode.title}
                 </span>
-              )}
-            </Show>
+                <Show when={entry().screen.chip()}>
+                  {(chip) => (
+                    <span class="fchip">
+                      {chip().label}
+                      <button
+                        class="x"
+                        type="button"
+                        aria-label="Clear the filter"
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => chip().clear()}
+                      >
+                        ×
+                      </button>
+                    </span>
+                  )}
+                </Show>
+              </>
+            )}
           </Match>
           <Match when={answering()}>
             <span id="chip">
@@ -1954,9 +1899,7 @@ export function App(props: {
       <Show when={clip.open()}>
         <ClipboardList clipboard={clip} />
       </Show>
-      <Show when={pullsShown()}>
-        <PullsList pulls={pulls} menuOpen={menu() !== null} onPick={pickPull} />
-      </Show>
+      <Show when={shownMode()}>{(entry) => entry().screen.view()}</Show>
       <Show when={answering()}>
         <div
           ref={watchAnswerView}
@@ -2043,9 +1986,7 @@ export function App(props: {
             <Index each={asking.tags()}>
               {(tag, index) => (
                 <span class="cx" title={tag().label}>
-                  <Show when={tag().kind === "pulls"}>
-                    <GitHubMark />
-                  </Show>
+                  <Show when={modeOfTag(tag(), MODES)}>{(mode) => mode().icon()}</Show>
                   <Show when={icon(tag().icon ?? "")}>
                     {(url) => <img class="cx-icon" alt="" src={url()} />}
                   </Show>
@@ -2171,9 +2112,7 @@ export function App(props: {
                               <Match when={app()?.path === CLIPBOARD_VIEW}>
                                 <Glyph name="clipboard" />
                               </Match>
-                              <Match when={app()?.path === PULLS_VIEW}>
-                                <GitHubMark />
-                              </Match>
+                              <Match when={modeOf(app())}>{(mode) => mode().icon()}</Match>
                               <Match when={app()?.path === SETTINGS_FILE}>
                                 <Glyph name="file" />
                               </Match>
@@ -2293,7 +2232,7 @@ export function App(props: {
           </Show>
           <Switch>
             <Match when={clip.open()}>{clip.context()}</Match>
-            <Match when={pullsShown()}>{pulls.context()}</Match>
+            <Match when={shownMode()}>{shownMode()?.screen.status()}</Match>
             <Match when={prefs.open()}>{prefs.context()}</Match>
             <Match when={!answering() && searchNote()}>{searchNote()}</Match>
             <Match when={answering()}>
@@ -2345,7 +2284,7 @@ export function App(props: {
           </Show>
           <Show when={!prefs.recording()}>
             <Show
-              when={pullsShown() && pulls.gate() === "allow"}
+              when={shownMode()?.screen.consent()}
               fallback={
                 <span
                   class="btn"

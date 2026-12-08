@@ -1,6 +1,7 @@
 import { batch, createSignal } from "solid-js";
 import {
   DEFAULT_ACCOUNT,
+  fromMode,
   isAccountId,
   madeBy,
   sent,
@@ -434,7 +435,7 @@ export function createAsking(options: {
     if (asked !== round) {
       return;
     }
-    const kept = tags().filter((tag) => tag.kind === "pulls");
+    const kept = tags().filter(fromMode);
     await (kept.length > 0 ? beginWith(kept) : begin());
     const mine = round;
     await refreshAccounts();

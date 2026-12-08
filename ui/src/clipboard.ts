@@ -1,8 +1,8 @@
 import { batch, createMemo, createSignal } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
-import type { Action } from "./actions";
+import type { Action } from "../../extensions/frame";
 import { ageLabel, type Front } from "./ask";
-import { clamp } from "./list";
+import { clamp } from "../../extensions/clamp";
 
 export type ClipKind = "text" | "link" | "file" | "image";
 export type Clip = {

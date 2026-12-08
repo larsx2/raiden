@@ -44,6 +44,69 @@ mise run setup
 - **Tests come with the change.** A fix comes with a test that fails without it.
 - **Nothing secret.** Never put API keys, tokens or personal data in code, tests or fixtures.
 
+## Extensions
+
+Core is what Raiden is with nothing else installed or signed in: search, the calculator, Clipboard
+history, Settings, Ask AI, Fix grammar and Open in Terminal. An extension reads or acts on an
+outside account or service through a tool the user installs, and does nothing until the user turns
+it on. It is a mode, as in Vim: the user picks its row in search and presses Enter, and the screen
+and the keys are the extension's until they leave. It builds its own screen, with no UI kit, and
+meets core only at the contract in `extensions/frame.ts`.
+
+**The boundary is for order, not safety.** An extension's code is compiled into Raiden and can do
+anything core can, so review is the control. Extensions arrive by pull request like any change.
+Pull Requests, in `extensions/github/`, is the example to follow.
+
+**One folder holds all of it**, `extensions/<name>/`, which also names its Tauri plugin:
+
+- `index.tsx`: the `Mode` core hosts. Its `create` takes core's `Frame` and returns the `Screen`
+  core drives.
+- The screen's logic, views and `style.css`, such as `pulls.ts` and `PullsList.tsx`.
+- `mod.rs`: the Rust module and its commands. `plugin.rs` is the Tauri plugin; the rest, such as
+  `pulls.rs`, builds without Tauri.
+- `scene.ts`: the search row, fixture and fake commands the scene harness runs it with, and
+  `window.ts` for what its scene adds to `window`.
+- Its tests and fixtures, such as `pulls.test.ts`, `pulls.spec.ts` and `pulls.fixture.json`.
+
+**Outside the folder**, add each of these beside GitHub's:
+
+- [ ] `extensions/index.ts`: the mode, in `MODES`.
+- [ ] `extensions/scenes.ts`: its scene, in `SCENES`.
+- [ ] `extensions/lib.rs`: `pub mod <name>;`.
+- [ ] `build.rs`: one more `.plugin("<name>", ...)` with its `COMMANDS`.
+- [ ] `capabilities/extensions.json`: `"<name>:default"` in `permissions`, which only the main
+  window gets.
+- [ ] `src/main.rs`: `.plugin(raiden_extensions::<name>::init(...))`, handed what it needs from the
+  app; its search row in `apps`, whose `path` is the mode's `id`; and a copy of the test that every
+  GitHub command is registered and reachable from the main window only.
+- [ ] `extensions/Cargo.toml` or `extensions/package.json`: any new dependency, with Rust ones only
+  the plugin uses behind the `tauri` feature.
+
+An extension can't have settings of its own yet: Pull Requests' `pull_requests` and `pinned_repos`
+are core settings, in `core/src/settings.rs` and `src/settings.rs`.
+
+**Rules.** Lint, tests and review hold extensions to these:
+
+- **Nothing from Tauri or `ui/`.** The screen reaches its plugin only through the frame's `call`,
+  as `plugin:<name>|<command>`. Lint refuses both imports.
+- **No lint-disable comments** under `extensions/`. Change the rule in `.oxlintrc.json`, where
+  review sees it.
+- **Commands are private and listed once**, in `mod.rs`'s `commands!`, which makes both the handler
+  and `COMMANDS`. Bring GitHub's tests that the screen calls exactly those commands.
+- **Its own attachment kind.** What the mode hands Ask AI carries its `attachmentKind`. Any kind
+  but core's `window` and `selection` turns web search off for that conversation, so text from an
+  outside account can't lead the AI to send it to the web.
+- **Styles live in its `style.css`**, which `index.tsx` imports. `ui/src/style.css` is core's.
+- **Tests come with it:** Rust tests that run without Tauri
+  (`mise x -- cargo test -p raiden-extensions --features tauri`), unit tests in `*.test.ts` against a fake `Frame`,
+  and scene specs in `*.spec.ts` that open `/scene.html?fixture=<fixture>` at `SCENE_TIME` from
+  `extensions/harness.ts`.
+- **Review what it runs.** Look at every program an extension starts and the arguments it passes,
+  as with `gh` and `curl` in `extensions/github/plugin.rs`.
+
+**Check it** with `mise run lint` and `mise run test`, which cover `extensions/`, and try it with
+`mise run dev`.
+
 ## AI
 
 AI tools are welcome here, and Raiden is built with plenty of help from them. A person still
@@ -66,12 +129,13 @@ answers for every change:
 | `app` | The native side in `src/` |
 | `ui` | The screens in `ui/` |
 | `core` | Search, settings, answers and the rest in `core/` |
+| `extensions` | Extensions, one folder each in `extensions/` (see [Extensions](#extensions)) |
 
 The type is `feat`, `fix`, `refactor`, `test`, `docs`, `style`, `ci` or `chore`, and the title
 says what changed in under 72 characters. The why goes in the pull request's description:
 
 ```
-feat(ui): Tab and Shift Tab switch Pull Requests tabs
+feat(extensions): Tab and Shift Tab switch Pull Requests tabs
 fix(core): skip clipboard items marked concealed
 docs: explain the development copy
 ```

@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
-import { SCENE_TIME } from "./scenes";
+import { SCENE_TIME } from "../harness";
+import "./window";
 
 const sent = (page: Page, command: string) =>
   page.evaluate((name) => window.sent.filter((call) => call.command === name), command);
@@ -52,10 +53,10 @@ test.describe("getting there", () => {
     await expect(page.locator("#q")).toHaveValue("");
     await expect(page.locator("#hint")).toBeHidden();
     await expect
-      .poll(() => sent(page, "pull_requests_refresh"))
-      .toEqual([{ command: "pull_requests_refresh", args: { force: false } }]);
-    expect(await sent(page, "pull_requests")).toEqual([
-      { command: "pull_requests", args: { query: "pull", row: 0 } },
+      .poll(() => sent(page, "plugin:github|refresh"))
+      .toEqual([{ command: "plugin:github|refresh", args: { force: false } }]);
+    expect(await sent(page, "plugin:github|view")).toEqual([
+      { command: "plugin:github|view", args: { query: "pull", row: 0 } },
     ]);
     await page.keyboard.press("Escape");
     await expect(page.locator("#chip")).toBeHidden();
@@ -170,7 +171,7 @@ test.describe("filtering", () => {
   }) => {
     await openPulls(page);
     await expect(page.locator(".pr")).toHaveCount(13);
-    await expect.poll(() => sent(page, "pull_requests_refresh")).toHaveLength(1);
+    await expect.poll(() => sent(page, "plugin:github|refresh")).toHaveLength(1);
     const before = await page.evaluate(() => window.sent.length);
     await page.keyboard.type("retry budget");
     await expect(rows(page)).toHaveText(["#169"]);
@@ -219,7 +220,7 @@ test.describe("filtering", () => {
     await expect(page.locator(".act", { hasText: "Ask AI About These" })).toHaveCount(0);
     await page.keyboard.press("Escape");
     await expect(page.locator("#chip")).toHaveText("Pull Requests");
-    expect(await sent(page, "pull_requests_context")).toEqual([]);
+    expect(await sent(page, "plugin:github|context")).toEqual([]);
   });
 
   test("an empty tab says so, inside the filter", async ({ page }) => {
@@ -291,8 +292,8 @@ test.describe("acting on a pull request", () => {
     await openPulls(page);
     await page.keyboard.press("Meta+r");
     await expect
-      .poll(() => sent(page, "pull_requests_refresh"))
-      .toContainEqual({ command: "pull_requests_refresh", args: { force: true } });
+      .poll(() => sent(page, "plugin:github|refresh"))
+      .toContainEqual({ command: "plugin:github|refresh", args: { force: true } });
   });
 
   test("⌘K lists the pull request's actions, then ways to show only part of the list", async ({
@@ -348,8 +349,8 @@ test.describe("acting on a pull request", () => {
     await openPulls(page);
     await page.keyboard.press("Meta+p");
     await expect
-      .poll(() => sent(page, "pull_requests_pin"))
-      .toEqual([{ command: "pull_requests_pin", args: { repo: "fernhill/beacon", pin: true } }]);
+      .poll(() => sent(page, "plugin:github|pin"))
+      .toEqual([{ command: "plugin:github|pin", args: { repo: "fernhill/beacon", pin: true } }]);
     await page.keyboard.press("Meta+k");
     await expect(page.locator(".act", { hasText: "pinned⌘7" })).toHaveText("beaconpinned⌘7");
     await expect(page.locator(".act").filter({ hasText: /pin beacon/i })).toHaveText(
@@ -358,9 +359,9 @@ test.describe("acting on a pull request", () => {
     await page.keyboard.press("Escape");
     await page.keyboard.press("Meta+p");
     await expect
-      .poll(() => sent(page, "pull_requests_pin"))
+      .poll(() => sent(page, "plugin:github|pin"))
       .toContainEqual({
-        command: "pull_requests_pin",
+        command: "plugin:github|pin",
         args: { repo: "fernhill/beacon", pin: false },
       });
   });
@@ -423,8 +424,8 @@ test.describe("showing only part of the list", () => {
     );
     await page.keyboard.press("Meta+Backspace");
     await expect
-      .poll(() => sent(page, "pull_requests_pin"))
-      .toEqual([{ command: "pull_requests_pin", args: { repo: "fernhill/old", pin: false } }]);
+      .poll(() => sent(page, "plugin:github|pin"))
+      .toEqual([{ command: "plugin:github|pin", args: { repo: "fernhill/old", pin: false } }]);
     await expect(page.locator(".fchip")).toBeHidden();
     await expect(page.locator(".pr")).toHaveCount(13);
   });
@@ -446,7 +447,7 @@ test.describe("asking AI", () => {
     await expect(page.locator(".sc.on")).toHaveText(/^Ready/);
     await expect(page.locator("#chip")).toHaveText("Pull Requests");
     await expect(page.locator("#q")).toHaveValue("a");
-    expect(await sent(page, "pull_requests_context")).toEqual([]);
+    expect(await sent(page, "plugin:github|context")).toEqual([]);
   });
 
   test("Ask AI About These in ⌘K asks about the view, and Esc comes back to the same tab, filter and selection", async ({
@@ -462,12 +463,12 @@ test.describe("asking AI", () => {
     await expect(page.locator(".cx .ico.gh")).toBeVisible();
     await expect(page.locator(".ai-empty")).toBeVisible();
     const urls = await page.evaluate(
-      () => window.sent.find((call) => call.command === "pull_requests_context")?.args?.["urls"],
+      () => window.sent.find((call) => call.command === "plugin:github|context")?.args?.["urls"],
     );
     expect(urls).toHaveLength(5);
-    expect(await sent(page, "pull_requests_context")).toEqual([
+    expect(await sent(page, "plugin:github|context")).toEqual([
       {
-        command: "pull_requests_context",
+        command: "plugin:github|context",
         args: { tab: "all", only: "fernhill/beacon", query: "a", urls },
       },
     ]);
@@ -483,8 +484,8 @@ test.describe("asking AI", () => {
     await openPulls(page, "&tab=failing");
     await askAboutThese(page);
     await expect(page.locator(".cx")).toHaveText("Failing pull requests");
-    expect(await sent(page, "pull_requests_context")).toEqual([
-      { command: "pull_requests_context", args: { tab: "failing", only: null, query: "" } },
+    expect(await sent(page, "plugin:github|context")).toEqual([
+      { command: "plugin:github|context", args: { tab: "failing", only: null, query: "" } },
     ]);
     await page.keyboard.type("what is stuck?");
     await page.keyboard.press("Enter");
@@ -508,7 +509,7 @@ test.describe("asking AI", () => {
     await expect(page.locator(".act", { hasText: "Ask AI About These" })).toHaveCount(0);
     await page.keyboard.press("Escape");
     await expect(page.locator("#chip")).toHaveText("Pull Requests");
-    expect(await sent(page, "pull_requests_context")).toEqual([]);
+    expect(await sent(page, "plugin:github|context")).toEqual([]);
   });
 
   test("sends the typed text and only the pull requests on screen", async ({ page }) => {
@@ -517,9 +518,9 @@ test.describe("asking AI", () => {
     await expect(rows(page)).toHaveText(["#168"]);
     await askAboutThese(page);
     await expect(page.locator(".cx")).toHaveText("Failing pull requests matching “claims-gate”");
-    expect(await sent(page, "pull_requests_context")).toEqual([
+    expect(await sent(page, "plugin:github|context")).toEqual([
       {
-        command: "pull_requests_context",
+        command: "plugin:github|context",
         args: {
           tab: "failing",
           only: null,
@@ -544,11 +545,11 @@ test.describe("before the list", () => {
     await expect(page.locator(".empty .ep")).toHaveText("Uses gh, never your token.");
     await expect(page.locator("#primary")).toContainText("Continue");
     await expect(page.locator("#notNow")).toHaveText("Not now esc");
-    expect(await sent(page, "pull_requests_avatar")).toEqual([{ command: "pull_requests_avatar" }]);
+    expect(await sent(page, "plugin:github|avatar")).toEqual([{ command: "plugin:github|avatar" }]);
     await page.keyboard.press("Enter");
     await expect
-      .poll(() => sent(page, "pull_requests_allow"))
-      .toEqual([{ command: "pull_requests_allow" }]);
+      .poll(() => sent(page, "plugin:github|allow"))
+      .toEqual([{ command: "plugin:github|allow" }]);
     await expect(page.locator(".pr")).toHaveCount(13);
   });
 
@@ -566,14 +567,14 @@ test.describe("before the list", () => {
       "Raiden could not reach GitHub.",
       "Uses gh, never your token.",
     ]);
-    expect(await sent(page, "pull_requests_avatar")).toEqual([]);
+    expect(await sent(page, "plugin:github|avatar")).toEqual([]);
   });
 
   test("the first time, Not now leaves without allowing", async ({ page }) => {
     await openPulls(page, "&allowed=0");
     await page.locator("#notNow").click();
     await expect(page.locator("#chip")).toBeHidden();
-    expect(await sent(page, "pull_requests_allow")).toEqual([]);
+    expect(await sent(page, "plugin:github|allow")).toEqual([]);
   });
 
   test("signed out of gh, Enter copies gh auth login", async ({ page }) => {
@@ -598,8 +599,8 @@ test.describe("before the list", () => {
     await expect(page.locator(".pr")).toHaveCount(13);
     await expect(page.locator(".empty")).toHaveCount(0);
     await expect
-      .poll(() => sent(page, "pull_requests_refresh"))
-      .toContainEqual({ command: "pull_requests_refresh", args: { force: true } });
+      .poll(() => sent(page, "plugin:github|refresh"))
+      .toContainEqual({ command: "plugin:github|refresh", args: { force: true } });
   });
 
   test("on the sign-in screen, ⌘R tries again and shows the list once signed in", async ({
@@ -611,8 +612,8 @@ test.describe("before the list", () => {
     await page.keyboard.press("Meta+r");
     await expect(page.locator(".pr")).toHaveCount(13);
     await expect
-      .poll(() => sent(page, "pull_requests_refresh"))
-      .toContainEqual({ command: "pull_requests_refresh", args: { force: true } });
+      .poll(() => sent(page, "plugin:github|refresh"))
+      .toContainEqual({ command: "plugin:github|refresh", args: { force: true } });
   });
 
   test("when the saved list cannot be read, it says why, and ⌘R reads it again", async ({
