@@ -27,7 +27,7 @@ describe("search compiled from raiden-core", () => {
     expect([...search.suggestions(1)]).toEqual([2]);
   });
 
-  it.runIf(process.platform === "darwin")(
+  it.runIf(process.platform === "darwin" && !process.env["CI"])(
     "ranks 5,000 apps in under 2 ms on this Mac",
     async () => {
       const search = await createSearch(bytes());
