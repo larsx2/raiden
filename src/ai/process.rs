@@ -48,7 +48,9 @@ fn guard() {
         }
         let earlier = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
-            kill_every_group();
+            if !crate::names::on_index_thread() {
+                kill_every_group();
+            }
             earlier(info);
         }));
     });

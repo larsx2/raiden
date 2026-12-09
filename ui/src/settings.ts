@@ -3,6 +3,7 @@ import type { Action } from "../../extensions/frame";
 import type { Account, AccountId } from "./ask";
 import { clamp } from "../../extensions/clamp";
 import { terminalActions, type TerminalId, type TerminalRow } from "./terminals";
+import { folderNames, hintOf as folderHint, settingAction, type AccessView } from "./fileAccess";
 
 export type RowId =
   | "hotkey"
@@ -10,6 +11,7 @@ export type RowId =
   | "login"
   | "terminal"
   | "vim"
+  | "folders"
   | "ai"
   | "effort"
   | "grammar"
@@ -28,6 +30,7 @@ export type SettingsView = {
   terminals: TerminalRow[];
   file: string;
   atLogin: AtLogin;
+  fileAccess: AccessView | null;
 };
 export type SettingsMenu = { title: string; actions: Action[]; tall: boolean; chooser: boolean };
 export type EngineStep =
@@ -80,6 +83,13 @@ export const SETTING_ROWS: SettingRow[] = [
     name: "Vim keys",
     hint: "Esc switches to Normal, where j and k move. i or / types again",
     words: "vim vi modal normal insert hjkl keyboard navigation",
+  },
+  {
+    id: "folders",
+    group: "File search",
+    name: "Desktop, Documents and Downloads",
+    hint: "Spotlight searches these until you allow access",
+    words: "files folders desktop documents downloads icloud drive spotlight access privacy",
   },
   {
     id: "ai",
@@ -189,6 +199,7 @@ export function createSettings(options: {
   refreshChoice: () => Promise<void>;
   vimChanged: (on: boolean) => void;
   showMenu: (menu: SettingsMenu) => void;
+  openFileSearch: () => void;
 }) {
   const { call } = options;
   const [open, setOpen] = createSignal(false);
@@ -530,6 +541,14 @@ export function createSettings(options: {
               run: () => void cycleEffort(),
             }
           : undefined;
+      case "folders":
+        return now?.fileAccess
+          ? settingAction(
+              now.fileAccess,
+              options.openFileSearch,
+              () => void call("open_files_and_folders"),
+            )
+          : undefined;
       case "grammar":
         return undefined;
       case "file":
@@ -585,6 +604,9 @@ export function createSettings(options: {
     return `Saved to ${fileName(view()?.file ?? "raiden.toml")} as you change things`;
   };
 
+  const nameOf = (row: SettingRow) =>
+    row.id === "folders" && view()?.fileAccess ? folderNames(view()?.fileAccess ?? null) : row.name;
+
   const hintOf = (row: SettingRow): { text: string; warn: boolean } => {
     const said = problem();
     if (said?.row === row.id) {
@@ -593,6 +615,9 @@ export function createSettings(options: {
     const now = view();
     if (row.id === "login" && now?.atLogin.note) {
       return { text: now.atLogin.note, warn: false };
+    }
+    if (row.id === "folders" && now?.fileAccess) {
+      return folderHint(now.fileAccess);
     }
     if (row.id === "ai") {
       const out = [chosen(), other(chosen())]
@@ -630,6 +655,7 @@ export function createSettings(options: {
     shortcut,
     context,
     hintOf,
+    nameOf,
   };
 }
 

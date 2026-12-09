@@ -8,5 +8,7 @@
 	<string>Raiden lists the names of files in Documents so it can find them as you type. It never reads what is inside them.</string>
 	<key>NSDownloadsFolderUsageDescription</key>
 	<string>Raiden lists the names of files in Downloads so it can find them as you type. It never reads what is inside them.</string>
+	<key>NSFileProviderDomainUsageDescription</key>
+	<string>Raiden lists the names of files in iCloud Drive so it can find them as you type. It never reads what is inside them.</string>
 </dict>
 </plist>

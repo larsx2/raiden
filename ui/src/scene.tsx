@@ -7,7 +7,9 @@ import {
   FIXTURE_APPS,
   FIXTURE_CLIPS,
   FIXTURE_FILES,
+  FIXTURE_FOLDERS,
   FIXTURE_HISTORY,
+  FIXTURE_STATE_FOLDER,
   FIXTURE_TERMINALS,
   QUICK_MESSAGE,
   SPOTLIGHT_REFUSAL,
@@ -25,6 +27,7 @@ import {
 import { Hud } from "./Hud";
 import type { Account, AnswerEvent, Conversation, Front } from "./ask";
 import type { AtLogin, Effort, SettingsView } from "./settings";
+import type { AccessChoice, AccessView, FolderState } from "./fileAccess";
 import type { TerminalId, TerminalRow } from "./terminals";
 import { fetchSearch } from "./search";
 import { EXPANDED } from "./window";
@@ -94,7 +97,57 @@ const iconByPath = new Map([
   ...shown.map(([name, icon]): [string, string] => [`/Applications/${name}.app`, icon]),
   ...fixtureTerminals.flatMap(({ id, app }): Array<[string, string]> => (app ? [[app, id]] : [])),
   ...(fixture === "files" ? FIXTURE_FILES : []),
+  ...FIXTURE_FOLDERS.map(([, , path, icon]): [string, string] => [path, icon]),
+  [FIXTURE_STATE_FOLDER, "folder"],
 ]);
+
+const accessParam = params.get("access") ?? "allowed";
+const CHOICES: Record<string, AccessChoice> = {
+  notasked: "notAsked",
+  notnow: "notNow",
+  fulldisk: "fullDisk",
+};
+let accessChoice: AccessChoice = CHOICES[accessParam] ?? "chosen";
+const shownFolders = FIXTURE_FOLDERS.slice(0, params.get("icloud") === "1" ? 4 : 3);
+const startingStates = (params.get("folders") ?? "").split(",");
+let folderStates: FolderState[] = shownFolders.map(
+  (_, at) =>
+    (startingStates[at] as FolderState | undefined) ||
+    (accessChoice === "chosen" || accessChoice === "fullDisk" ? "allowed" : "spotlight"),
+);
+let offered = Number(params.get("offered") ?? 0);
+let stopping = false;
+const accessView = (): AccessView => ({
+  choice: accessChoice,
+  folders: shownFolders.map(([folder, name, path], at) => ({
+    folder,
+    name,
+    path,
+    state: folderStates[at] ?? "spotlight",
+  })),
+  asking: folderStates.some((state) => state === "waiting" || state === "asking"),
+  answered: folderStates.filter((state) => state === "allowed" || state === "declined").length,
+  offer: accessChoice === "notAsked" && offered < 3,
+  folderIcon: FIXTURE_STATE_FOLDER,
+});
+const askNext = () => {
+  if (stopping) {
+    stopping = false;
+    folderStates = folderStates.map((state) => (state === "waiting" ? "spotlight" : state));
+    return;
+  }
+  const next = folderStates.indexOf("waiting");
+  if (next >= 0) {
+    folderStates = folderStates.map((state, at) => (at === next ? "asking" : state));
+  }
+};
+window.answerPrompt = (allowed) => {
+  accessChoice = "chosen";
+  folderStates = folderStates.map((state) =>
+    state === "asking" ? (allowed ? "allowed" : "declined") : state,
+  );
+  askNext();
+};
 
 const now = Date.now() / 1000;
 const fixtureConversation = (
@@ -268,6 +321,23 @@ const call: Call = async <T,>(command: string, args?: Record<string, unknown>) =
         more: spotlight !== null && !rest,
       } as T;
     }
+    case "file_access":
+      return accessView() as T;
+    case "allow_file_access":
+      folderStates = folderStates.map((state) => (state === "spotlight" ? "waiting" : state));
+      askNext();
+      return accessView() as T;
+    case "stop_file_access":
+      stopping = true;
+      return null as T;
+    case "decline_file_access":
+      if (accessChoice === "notAsked") {
+        accessChoice = "notNow";
+      }
+      return null as T;
+    case "count_file_offer":
+      offered++;
+      return null as T;
     case "typed_ahead":
       return (window.typedAhead?.shift() ?? null) as T;
     case "clipboard_thumb":
@@ -313,6 +383,7 @@ const call: Call = async <T,>(command: string, args?: Record<string, unknown>) =
         terminals: fixtureTerminals,
         file: "~/.config/raiden/raiden.toml",
         atLogin: settingsFile.atLogin,
+        fileAccess: accessView(),
       };
       return view as T;
     }

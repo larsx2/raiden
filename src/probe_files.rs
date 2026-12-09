@@ -27,7 +27,11 @@ const LOOK_EVERY: Duration = Duration::from_millis(10);
 
 pub fn measure(home: &str, state: &Path, quick: bool) -> Measured {
     let started = Instant::now();
-    let index = names::start(home, state);
+    let (withheld, _) = crate::file_access::withheld_at_launch(
+        home,
+        crate::settings::file_access_at_launch(cfg!(debug_assertions)).as_deref(),
+    );
+    let index = names::start_withholding(home, state, withheld);
     let home = names::real_home(home);
     let ready = match ready(&index, started) {
         Ok(ready) => ready,
@@ -240,7 +244,7 @@ fn freshness(home: &str, index: &names::Index) -> Vec<(String, Result<Duration, 
 }
 
 fn drift(home: &str, index: &names::Index) -> Option<probe::Drift> {
-    let fresh = Names::build(home);
+    let fresh = Names::build_withholding(home, &index.withheld());
     let found = index.with(|live| live.drift(&fresh))?;
     drop(fresh);
     if found.is_clear() {

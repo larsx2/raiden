@@ -23,6 +23,7 @@ declare global {
     editSettings: (edit: { hotkey?: string; ai?: string; effort?: string; vim?: boolean }) => void;
     openClipboard?: (shown: boolean) => void;
     typedAhead?: Typed[][];
+    answerPrompt?: (allowed: boolean) => void;
   }
 }
 
@@ -82,7 +83,25 @@ export const FIXTURE_FILES: Array<[path: string, icon: string]> = [
   ["/Users/me/Documents/Release notes.txt", "file-txt"],
   ["/Users/me/Documents/Meeting notes", "file-folder"],
   ["/Users/me/Code/lantern/AGENTS.md", "file-md"],
+  ["/Users/me/Downloads/Invoice-2026-11.pdf", "file-pdf"],
+  ["/Users/me/Documents/Studio/Invoice template.pages", "file-pages"],
+  ["/Users/me/Code/billing/invoices", "folder"],
+  ["/Users/me/Desktop/Q3 invoice totals.numbers", "file-numbers"],
 ];
+
+export const FIXTURE_FOLDERS: Array<[folder: string, name: string, path: string, icon: string]> = [
+  ["desktop", "Desktop", "/Users/me/Desktop", "folder-desktop"],
+  ["documents", "Documents", "/Users/me/Documents", "folder-documents"],
+  ["downloads", "Downloads", "/Users/me/Downloads", "folder-downloads"],
+  [
+    "icloudDrive",
+    "iCloud Drive",
+    "/Users/me/Library/Mobile Documents/com~apple~CloudDocs",
+    "folder-icloud",
+  ],
+];
+
+export const FIXTURE_STATE_FOLDER = "/Users/me/Library/Application Support/raiden";
 
 export const FIXTURE_TERMINALS: Array<[id: TerminalId, name: string, app: string | null]> = [
   ["ghostty", "Ghostty", "/Applications/Ghostty.app"],

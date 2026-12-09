@@ -1,6 +1,7 @@
 import { For, Index, Match, Show, Switch, createEffect, type JSX } from "solid-js";
 import type { AccountId } from "./ask";
-import { Brand, Glyph, Keys, MenuIcon, NoMatch, type GlyphName } from "./parts";
+import { summaryOf } from "./fileAccess";
+import { Brand, Done, Glyph, Keys, MenuIcon, NoMatch, type GlyphName } from "./parts";
 import { terminalNamed } from "./terminals";
 import {
   effortName,
@@ -17,6 +18,7 @@ const GLYPH_OF: Record<RowId, GlyphName> = {
   login: "power",
   terminal: "terminal",
   vim: "prompt",
+  folders: "file",
   ai: "sparkle",
   effort: "gauge",
   grammar: "pen",
@@ -84,7 +86,7 @@ export function SettingsList(props: { settings: Settings; icon: Icon }): JSX.Ele
                     >
                       <Glyph name={GLYPH_OF[row().id]} plain />
                       <span class="what">
-                        <span class="name">{row().name}</span>
+                        <span class="name">{settings().nameOf(row())}</span>
                         <Show
                           when={row().id === "file"}
                           fallback={
@@ -195,6 +197,16 @@ function Value(props: { id: RowId; settings: Settings; icon: Icon }): JSX.Elemen
       </Match>
       <Match when={props.id === "effort" && view()}>
         {(shown) => <>{effortName(shown().effort)}</>}
+      </Match>
+      <Match when={props.id === "folders" && view()?.fileAccess}>
+        {(access) => (
+          <Show when={summaryOf(access()).allowed} fallback={summaryOf(access()).text}>
+            <span class="allowed">
+              <Done />
+              {summaryOf(access()).text}
+            </span>
+          </Show>
+        )}
       </Match>
       <Match when={props.id === "grammar"}>Claude</Match>
       <Match when={props.id === "file"}>
