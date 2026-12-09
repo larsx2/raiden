@@ -55,7 +55,7 @@ fn record(file: &Path, pick: &usage::Pick) -> std::io::Result<()> {
         .write_all(usage::line(pick).as_bytes())
 }
 
-pub fn note(file: &Path, path: &str, query: String, row: usize) {
+pub fn note(file: &Path, path: &str, query: String, row: usize) -> usage::Pick {
     let pick = usage::Pick {
         at_seconds: now(),
         row,
@@ -65,6 +65,7 @@ pub fn note(file: &Path, path: &str, query: String, row: usize) {
     if let Err(error) = record(file, &pick) {
         eprintln!("Raiden could not note {path}: {error}");
     }
+    pick
 }
 
 #[tauri::command]

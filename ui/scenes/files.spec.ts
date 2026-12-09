@@ -54,7 +54,7 @@ test("Enter opens the file, and ⌘K lists Open, Show in Finder, Copy path, Open
   await page.keyboard.press("Enter");
   await expect
     .poll(() => sent(page, "open_file"))
-    .toEqual([{ command: "open_file", args: { path: AGENTS } }]);
+    .toEqual([{ command: "open_file", args: { path: AGENTS, query: "agents", row: 0 } }]);
 });
 
 test("files come after apps, with the matched letters in bold", async ({ page }) => {

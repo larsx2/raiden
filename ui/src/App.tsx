@@ -832,23 +832,27 @@ export function App(props: {
     });
   };
 
-  const fileActions = (file: FileRow): Action[] => [
-    ...appActions(file, {
-      open: () => void props.call("open_file", { path: file.path }).catch(lookAgain),
-      showInFinder: (path) => void props.call("show_in_finder", { path }).catch(lookAgain),
-      copyPath: (path) => void props.call("copy_path", { path }),
-    }),
-    {
-      title: "Open in Terminal",
-      keys: OPEN_IN_TERMINAL_KEYS,
-      hides: true,
-      run: () => openInTerminal(file.path),
-    },
-  ];
+  const fileActions = (file: FileRow, row: number): Action[] => {
+    const typed = query();
+    return [
+      ...appActions(file, {
+        open: () =>
+          void props.call("open_file", { path: file.path, query: typed, row }).catch(lookAgain),
+        showInFinder: (path) => void props.call("show_in_finder", { path }).catch(lookAgain),
+        copyPath: (path) => void props.call("copy_path", { path }),
+      }),
+      {
+        title: "Open in Terminal",
+        keys: OPEN_IN_TERMINAL_KEYS,
+        hides: true,
+        run: () => openInTerminal(file.path),
+      },
+    ];
+  };
 
-  const extraActions = (extra: Extra): Action[] =>
+  const extraActions = (extra: Extra, row: number): Action[] =>
     extra.kind === "file"
-      ? fileActions(extra.file)
+      ? fileActions(extra.file, row)
       : extra.kind === "answer"
         ? [
             {
@@ -893,7 +897,7 @@ export function App(props: {
       return actionsFor(app, row);
     }
     const extra = extraAt(row);
-    return extra ? extraActions(extra) : undefined;
+    return extra ? extraActions(extra, row) : undefined;
   };
 
   const answerText = () => plainOf(asking.text());

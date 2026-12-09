@@ -412,10 +412,13 @@ fn launch(rows: Option<usize>, development: bool) {
         .manage(hud::Hud::default())
         .manage(answers::Answers::new(&folders(development).1))
         .manage(clipboard::History::new(&folders(development).1))
-        .manage(files::Files::start(names::start(
-            &std::env::var("HOME").unwrap_or_default(),
-            &folders(development).1,
-        )))
+        .manage(files::Files::start(
+            names::start(
+                &std::env::var("HOME").unwrap_or_default(),
+                &folders(development).1,
+            ),
+            folders(development).1.join("usage"),
+        ))
         .manage(sizes::Sizes::new(&folders(development).1))
         .on_web_content_process_terminate(crashes::reload)
         .plugin(tauri_nspanel::init())
