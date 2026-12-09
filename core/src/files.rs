@@ -221,6 +221,9 @@ fn starts_word(name: &str, at: usize) -> bool {
 /// assert_eq!(raiden_core::files::fold("Canción FINAL"), "cancion final");
 /// ```
 pub fn fold(text: &str) -> String {
+    if text.is_ascii() {
+        return text.to_ascii_lowercase();
+    }
     text.to_lowercase()
         .nfd()
         .filter(|letter| !is_combining_mark(*letter))
@@ -362,16 +365,17 @@ pub fn ranked(
     lifts: &HashMap<String, f32>,
     is_file: impl Fn(&str) -> bool,
 ) -> Vec<FileRow> {
-    let mut scored: Vec<(f32, Found)> = found
+    let query = fold(query);
+    let mut scored: Vec<(f32, usize, Found)> = found
         .into_iter()
         .filter(|item| kept(&item.path, home))
         .map(|item| {
-            let close = f32::from(closeness(name_of(&item.path), query));
+            let close = f32::from(closeness_of_folded(&fold(name_of(&item.path)), &query));
             let lift = lifts.get(&item.path).copied().unwrap_or(0.0);
-            (close * CLOSENESS_STEP + lift, item)
+            (close * CLOSENESS_STEP + lift, depth(&item.path), item)
         })
         .collect();
-    scored.sort_by(|(a_score, a), (b_score, b)| {
+    scored.sort_by(|(a_score, a_depth, a), (b_score, b_depth, b)| {
         b_score
             .total_cmp(a_score)
             .then_with(|| {
@@ -380,14 +384,14 @@ pub fn ranked(
                     .partial_cmp(&a.used_at.unwrap_or(f64::NEG_INFINITY))
                     .unwrap_or(Ordering::Equal)
             })
-            .then_with(|| depth(&a.path).cmp(&depth(&b.path)))
+            .then_with(|| a_depth.cmp(b_depth))
             .then_with(|| a.path.cmp(&b.path))
     });
-    scored.dedup_by(|(_, a), (_, b)| a.path == b.path);
+    scored.dedup_by(|(_, _, a), (_, _, b)| a.path == b.path);
     scored
         .into_iter()
         .take(SHOWN)
-        .map(|(_, item)| FileRow {
+        .map(|(_, _, item)| FileRow {
             name: name_of(&item.path).to_owned(),
             folder: folder_label(&item.path, home),
             icon: icon_key(&item.path, is_file(&item.path)),
