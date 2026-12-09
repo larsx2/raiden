@@ -165,6 +165,43 @@ test.describe("the File search screen", () => {
     expect(await sent(page, "decline_file_access")).toEqual([]);
   });
 
+  test("folders macOS already allows show as allowed at once, with nothing left to follow", async ({
+    page,
+  }) => {
+    await openScreen(page, "&access=notasked&granted=1");
+    await page.keyboard.press("Enter");
+    await expect(states(page)).toHaveText(["Allowed", "Allowed", "Allowed"]);
+    await expect(page.locator("#primary")).toBeHidden();
+    await expect(page.locator("#notNow")).toHaveText("Done esc");
+    await expect(page.locator(".access .tell.next")).toHaveText(
+      "Raiden searches these itself now.",
+    );
+    await expect(page.locator("#ctx")).toHaveText("You can change this later in Settings");
+    const looked = (await sent(page, "file_access")).length;
+    await page.waitForTimeout(700);
+    expect(await sent(page, "file_access")).toHaveLength(looked);
+  });
+
+  test("a look that lands while an answer is being saved keeps the folder as asking", async ({
+    page,
+  }) => {
+    await openScreen(page);
+    await page.keyboard.press("Enter");
+    await answer(page, true);
+    await answer(page, true);
+    await expect(states(page)).toHaveText(["Allowed", "Allowed", "macOS is asking"]);
+    await page.evaluate(() => window.saveAnswer?.(true));
+    const looked = (await sent(page, "file_access")).length;
+    await expect.poll(async () => (await sent(page, "file_access")).length).toBeGreaterThan(looked);
+    await expect(states(page)).toHaveText(["Allowed", "Allowed", "macOS is asking"]);
+    await expect(page.locator("#ctx")).toHaveText("2 of 3 answered");
+    await expect(page.locator("#notNow")).toHaveText("Stop asking esc");
+    await page.evaluate(() => window.markAnswer?.());
+    await expect(states(page)).toHaveText(["Allowed", "Allowed", "Allowed"]);
+    await expect(page.locator("#notNow")).toHaveText("Done esc");
+    await expect(page.locator("#primary")).toBeHidden();
+  });
+
   test("losing focus to a macOS prompt keeps the screen", async ({ page }) => {
     await openScreen(page);
     await page.keyboard.press("Enter");

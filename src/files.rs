@@ -11,7 +11,7 @@ use core_foundation::base::{CFType, CFTypeRef, TCFType};
 use core_foundation::date::CFDate;
 use core_foundation::runloop::{CFRunLoopRunInMode, kCFRunLoopDefaultMode, kCFRunLoopRunFinished};
 use core_foundation::string::{CFString, CFStringRef};
-use raiden_core::files::{self, FileRow, Found, Picks};
+use raiden_core::files::{self, FileRow, Found, Picks, Shape};
 use tauri::State;
 use tokio::sync::oneshot;
 
@@ -248,7 +248,7 @@ fn tier_that_can_show(hits: &[Hit]) -> u8 {
 
 struct Gathered {
     found: Vec<Found>,
-    files: HashSet<String>,
+    shapes: HashMap<String, Shape>,
     ask_spotlight: Vec<String>,
     dated: bool,
 }
@@ -257,7 +257,7 @@ fn picked_but_cut(
     lifts: &HashMap<String, f32>,
     hits: &[Hit],
     blocked: &[String],
-) -> Vec<(String, bool)> {
+) -> Vec<(String, Shape)> {
     let mut cut: HashSet<&str> = lifts
         .keys()
         .map(String::as_str)
@@ -271,8 +271,16 @@ fn picked_but_cut(
     }
     cut.into_iter()
         .filter_map(|path| {
+            raiden_core::reads::item(Path::new(path));
             let found = std::fs::symlink_metadata(path).ok()?;
-            Some((path.to_owned(), found.is_file()))
+            let shape = if found.is_file() {
+                Shape::File
+            } else if found.is_dir() {
+                Shape::Folder
+            } else {
+                Shape::Other
+            };
+            Some((path.to_owned(), shape))
         })
         .collect()
 }
@@ -288,7 +296,7 @@ fn gather<T>(
     let Some(lookup) = index.search(text, files::GATHERED) else {
         return Ok(Gathered {
             found: Vec::new(),
-            files: HashSet::new(),
+            shapes: HashMap::new(),
             ask_spotlight: vec![home.to_owned()],
             dated: true,
         });
@@ -299,17 +307,16 @@ fn gather<T>(
         .filter(|hit| !inside_any(&hit.path, &lookup.blocked))
         .collect();
     let lowest = tier_that_can_show(&hits);
-    for (path, is_file) in picked_but_cut(lifts, &hits, &lookup.blocked) {
+    for (path, shape) in picked_but_cut(lifts, &hits, &lookup.blocked) {
         hits.push(Hit {
             closeness: files::closeness(path.rsplit('/').next().unwrap_or(&path), text),
             path,
-            is_file,
+            shape,
         });
     }
-    let files = hits
+    let shapes = hits
         .iter()
-        .filter(|hit| hit.is_file)
-        .map(|hit| hit.path.clone())
+        .map(|hit| (hit.path.clone(), hit.shape))
         .collect();
     let mut dated: Vec<usize> = (0..hits.len())
         .filter(|at| hits[*at].closeness >= lowest)
@@ -332,7 +339,7 @@ fn gather<T>(
         .collect();
     Ok(Gathered {
         found,
-        files,
+        shapes,
         ask_spotlight: lookup.blocked,
         dated: read.complete,
     })
@@ -359,7 +366,7 @@ pub fn search<T>(
     let until = (part == Part::First).then(|| started + FIRST_ANSWER_READS_UNTIL);
     let Gathered {
         mut found,
-        files,
+        shapes,
         ask_spotlight,
         dated,
     } = match gather(text, home, index, lifts, until, &mut newer) {
@@ -367,22 +374,22 @@ pub fn search<T>(
         Err(next) => return Outcome::Replaced(next),
     };
     let from_index = ask_spotlight.first().is_none_or(|first| first != home);
-    let is_file = |path: &str| files.contains(path);
+    let shape = |path: &str| shapes.get(path).copied().unwrap_or(Shape::Folder);
     if part == Part::First || ask_spotlight.is_empty() {
         return Outcome::Done(Answer {
             more: !dated || !ask_spotlight.is_empty(),
-            ..answer(files::ranked(found, text, home, lifts, is_file), false)
+            ..answer(files::ranked(found, text, home, lifts, shape), false)
         });
     }
     let values = unsafe { [kMDItemLastUsedDate, kMDItemContentType] };
     let Some(query) = Query::new(&spotlight, &ask_spotlight, files::GATHERED, &values) else {
         return Outcome::Done(answer(
-            files::ranked(found, text, home, lifts, is_file),
+            files::ranked(found, text, home, lifts, shape),
             false,
         ));
     };
     if !query.start(0) {
-        let rows = files::ranked(found, text, home, lifts, is_file);
+        let rows = files::ranked(found, text, home, lifts, shape);
         let off = rows.is_empty() && !from_index && !index_on();
         return Outcome::Done(answer(rows, off));
     }
@@ -396,7 +403,7 @@ pub fn search<T>(
     }
     found.extend(query.found());
     drop(query);
-    let rows = files::ranked(found, text, home, lifts, is_file);
+    let rows = files::ranked(found, text, home, lifts, shape);
     let off = rows.is_empty() && !from_index && !index_on();
     Outcome::Done(answer(rows, off))
 }
@@ -1051,7 +1058,7 @@ mod tests {
     }
 
     #[test]
-    fn only_folders_macos_protects_are_handed_to_spotlight() {
+    fn every_folder_raiden_cannot_read_is_handed_to_spotlight() {
         let (scratch, home) = scratch_home("unprotected");
         let private = scratch.0.join("Code/db/pgdata");
         std::fs::create_dir_all(&private).unwrap();
@@ -1060,7 +1067,7 @@ mod tests {
         let index = ready_index(&home, &scratch.0.with_file_name("state"));
         let gathered = gathered("schema", &home, &index);
         drop(closed);
-        assert!(gathered.ask_spotlight.is_empty());
+        assert_eq!(gathered.ask_spotlight, [private.to_string_lossy()]);
         assert_eq!(gathered.found.len(), 1);
     }
 
@@ -1166,8 +1173,46 @@ mod tests {
             .map(|path| (path.to_string_lossy().into_owned(), 1.0))
             .collect();
         let blocked = [desktop.to_string_lossy().into_owned()];
+        let reads = raiden_core::reads::Watch::new(&desktop);
         let picked = picked_but_cut(&lifts, &[], &blocked);
-        assert_eq!(picked, [(notes.to_string_lossy().into_owned(), true)]);
+        assert_eq!(reads.reads(), 0);
+        assert_eq!(
+            picked,
+            [(notes.to_string_lossy().into_owned(), Shape::File)]
+        );
+    }
+
+    #[test]
+    fn a_link_gets_its_icon_from_its_name_and_never_from_where_it_points() {
+        let (scratch, home) = scratch_home("links");
+        let documents = scratch.0.join("Documents");
+        std::fs::create_dir_all(documents.join("Plans")).unwrap();
+        std::fs::write(documents.join("linked-notes.md"), "").unwrap();
+        std::os::unix::fs::symlink(
+            documents.join("linked-notes.md"),
+            scratch.0.join("linked-notes.md"),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(documents.join("Plans"), scratch.0.join("linked-plans"))
+            .unwrap();
+        let index = ready_index(&home, &scratch.0.with_file_name("state"));
+        let icon = |query: &str| {
+            let answer = rows(search(
+                query,
+                &home,
+                &index,
+                &HashMap::new(),
+                Part::First,
+                || None,
+            ));
+            answer
+                .files
+                .into_iter()
+                .find(|row| row.path.starts_with(&home) && !row.path.contains("/Documents/"))
+                .map(|row| row.icon)
+        };
+        assert_eq!(icon("linked-notes").as_deref(), Some(".md"));
+        assert_eq!(icon("linked-plans").as_deref(), Some(files::ANY_ITEM));
     }
 
     #[test]

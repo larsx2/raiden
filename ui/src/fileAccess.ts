@@ -17,6 +17,7 @@ export type AccessView = {
   answered: number;
   offer: boolean;
   folderIcon: string;
+  problem: string | null;
 };
 
 type Call = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
@@ -147,7 +148,12 @@ export function settingAction(
     return { title: "Allow access", keys: "↵", hides: false, run: open };
   }
   if (named(view, "declined").length > 0) {
-    return { title: "Open System Settings", keys: "↵", hides: true, run: openSystemSettings };
+    return {
+      title: "Open System Settings",
+      keys: "↵",
+      hides: true,
+      run: openSystemSettings,
+    };
   }
   return undefined;
 }
@@ -178,7 +184,7 @@ export function createFileAccess(options: { call: Call; wait?: (ms: number) => P
       let now = view();
       while (now?.asking) {
         await wait(ASKED_EVERY_MS);
-        now = await load();
+        now = (await load()) ?? now;
       }
     } finally {
       following = false;
@@ -270,7 +276,7 @@ export function createFileAccess(options: { call: Call; wait?: (ms: number) => P
         ? "Stops after this prompt"
         : `${now.answered} of ${now.folders.length} answered`;
     }
-    return CHANGE_LATER;
+    return now.problem ?? CHANGE_LATER;
   };
 
   const back = () => {

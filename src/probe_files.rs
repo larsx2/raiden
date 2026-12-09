@@ -6,25 +6,34 @@ use raiden_core::probe::{self, Idle, Measured, Ready, SECOND_LOOK};
 
 use crate::{files, memory, names, used};
 
-const QUERIES: [&str; 12] = [
-    "doc",
-    "app",
-    "read",
-    "test",
-    "png",
-    "notes",
-    "screenshot",
-    "read me",
-    "project plan",
-    "résumé",
-    "canción",
-    "qzxjvwk",
-];
-const ROUNDS: usize = probe::SEARCHES.div_ceil(QUERIES.len());
+const NAMES_LOOKED_AT: usize = 4 * probe::SEARCHES;
 const LONGEST_READY: Duration = Duration::from_secs(15 * 60);
 const LONGEST_CHANGE: Duration = Duration::from_secs(10);
 const LOOK_EVERY: Duration = Duration::from_millis(10);
 const SAMPLED: usize = 200;
+
+const SAVED: [&str; 2] = ["names.idx", "names.swept"];
+
+fn own_copy(state: &Path) -> std::io::Result<Scratch> {
+    use std::os::unix::fs::DirBuilderExt;
+    let copy = Scratch(std::env::temp_dir().join(format!("raiden-probe-{}", unique())));
+    std::fs::DirBuilder::new().mode(0o700).create(&copy.0)?;
+    for name in SAVED {
+        let from = state.join(name);
+        let Ok(found) = std::fs::metadata(&from) else {
+            continue;
+        };
+        let to = copy.0.join(name);
+        std::fs::copy(&from, &to)?;
+        if let Ok(modified) = found.modified() {
+            std::fs::File::options()
+                .write(true)
+                .open(&to)?
+                .set_modified(modified)?;
+        }
+    }
+    Ok(copy)
+}
 
 pub fn measure(home: &str, state: &Path, quick: bool) -> Measured {
     let started = Instant::now();
@@ -32,7 +41,15 @@ pub fn measure(home: &str, state: &Path, quick: bool) -> Measured {
         home,
         crate::settings::file_access_at_launch(cfg!(debug_assertions)).as_deref(),
     );
-    let index = names::start_withholding(home, state, withheld);
+    let own = match own_copy(state) {
+        Ok(own) => own,
+        Err(error) => {
+            return Measured::not_ready(format!(
+                "the saved index could not be copied for the probe: {error}"
+            ));
+        }
+    };
+    let index = names::start_withholding(home, &own.0, withheld);
     let home = names::real_home(home);
     let ready = match ready(&index, started) {
         Ok(ready) => ready,
@@ -168,24 +185,39 @@ fn answered(
     }
 }
 
+fn names_across(index: &names::Index) -> Vec<String> {
+    index
+        .with(|names| {
+            let step = (names.len() / NAMES_LOOKED_AT).max(1);
+            names
+                .paths()
+                .step_by(step)
+                .take(NAMES_LOOKED_AT)
+                .map(|path| path.rsplit('/').next().unwrap_or_default().to_owned())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn searches(home: &str, index: &names::Index, picks: &raiden_core::files::Picks) -> Searched {
-    let mut timed = Vec::with_capacity(ROUNDS * QUERIES.len());
+    let names = names_across(index);
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let queries = probe::queries(&names);
+    let mut timed = Vec::with_capacity(queries.len());
     let mut complete = Vec::new();
     let mut reordered = 0;
     let ms = |started: Instant| started.elapsed().as_secs_f64() * 1000.0;
-    for _ in 0..ROUNDS {
-        for query in QUERIES {
-            let started = Instant::now();
-            let first = answered(query, home, index, picks, files::Part::First);
-            timed.push((query.to_owned(), ms(started)));
-            let Some(first) = first.filter(|first| first.more) else {
-                continue;
-            };
-            let whole = answered(query, home, index, picks, files::Part::Whole);
-            complete.push((query.to_owned(), ms(started)));
-            if let Some(whole) = whole {
-                reordered += usize::from(files::reordered(&first, &whole));
-            }
+    for query in &queries {
+        let started = Instant::now();
+        let first = answered(query, home, index, picks, files::Part::First);
+        timed.push((query.clone(), ms(started)));
+        let Some(first) = first.filter(|first| first.more) else {
+            continue;
+        };
+        let whole = answered(query, home, index, picks, files::Part::Whole);
+        complete.push((query.clone(), ms(started)));
+        if let Some(whole) = whole {
+            reordered += usize::from(files::reordered(&first, &whole));
         }
     }
     let spotlight = index
@@ -339,7 +371,9 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, "").unwrap();
         }
-        let measured = measure(home.to_str().unwrap(), &scratch.0.join("state"), true);
+        let state = scratch.0.join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let measured = measure(home.to_str().unwrap(), &state, true);
         let outcome = probe::files(&measured);
         eprint!("{}", outcome.output);
         assert!(measured.idle.is_none());
@@ -365,5 +399,38 @@ mod tests {
             })
             .collect();
         assert!(left.is_empty(), "the scratch folder was left behind");
+        let written: Vec<_> = std::fs::read_dir(&state).unwrap().flatten().collect();
+        assert!(written.is_empty(), "the probe wrote into Raiden's state");
+    }
+
+    #[test]
+    fn the_probe_starts_from_a_copy_of_the_saved_index_and_never_touches_it() {
+        let folder = std::env::temp_dir().join(format!("raiden-probe-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let scratch = Home(folder);
+        let state = scratch.0.join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(state.join("names.idx"), "saved").unwrap();
+        std::fs::write(state.join("names.swept"), "").unwrap();
+        let swept_at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        std::fs::File::options()
+            .write(true)
+            .open(state.join("names.swept"))
+            .unwrap()
+            .set_modified(swept_at)
+            .unwrap();
+        let copy = own_copy(&state).unwrap();
+        assert_ne!(copy.0, state);
+        assert_eq!(std::fs::read(copy.0.join("names.idx")).unwrap(), b"saved");
+        assert_eq!(
+            std::fs::metadata(copy.0.join("names.swept"))
+                .unwrap()
+                .modified()
+                .unwrap(),
+            swept_at
+        );
+        let gone = copy.0.clone();
+        drop(copy);
+        assert!(!gone.exists());
     }
 }

@@ -37,6 +37,14 @@ const NOISE: [&str; 8] = [
 ];
 const ICLOUD_DRIVE: &str = "Library/Mobile Documents/com~apple~CloudDocs/";
 const LEFT_OUT_AT_HOME: [&str; 2] = ["Library", "Applications"];
+pub const ANY_ITEM: &str = "public.item";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shape {
+    File,
+    Folder,
+    Other,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Found {
@@ -196,17 +204,22 @@ pub fn folder_label(path: &str, home: &str) -> String {
 }
 
 /// ```
-/// use raiden_core::files::icon_key;
-/// assert_eq!(icon_key("/Users/me/notes.MD", true), ".md");
-/// assert_eq!(icon_key("/Users/me/Projects", false), "/Users/me/Projects");
-/// assert_eq!(icon_key("/Users/me/Makefile", true), "/Users/me/Makefile");
+/// use raiden_core::files::{icon_key, Shape};
+/// assert_eq!(icon_key("/Users/me/notes.MD", Shape::File), ".md");
+/// assert_eq!(icon_key("/Users/me/Projects", Shape::Folder), "/Users/me/Projects");
+/// assert_eq!(icon_key("/Users/me/Makefile", Shape::File), "/Users/me/Makefile");
+/// assert_eq!(icon_key("/Users/me/notes link.md", Shape::Other), ".md");
+/// assert_eq!(icon_key("/Users/me/Projects link", Shape::Other), "public.item");
 /// ```
-pub fn icon_key(path: &str, is_file: bool) -> String {
+pub fn icon_key(path: &str, shape: Shape) -> String {
     let extension = name_of(path)
         .rsplit_once('.')
         .filter(|(stem, extension)| !stem.is_empty() && !extension.is_empty());
-    match extension {
-        Some((_, extension)) if is_file => format!(".{}", extension.to_lowercase()),
+    match (extension, shape) {
+        (Some((_, extension)), Shape::File | Shape::Other) => {
+            format!(".{}", extension.to_lowercase())
+        }
+        (None, Shape::Other) => ANY_ITEM.to_owned(),
         _ => path.to_owned(),
     }
 }
@@ -310,7 +323,7 @@ impl Picks {
             })
             .picks
             .push(usage::Pick {
-                query: pick.query.trim().to_lowercase(),
+                query: fold(pick.query.trim()),
                 ..pick.clone()
             });
     }
@@ -328,6 +341,7 @@ impl Picks {
     /// ```
     pub fn lifts(&self, query: &str, now_seconds: u64) -> HashMap<String, f32> {
         let words: Vec<String> = words(query).into_iter().map(fold).collect();
+        let typed = fold(query.trim());
         if words.is_empty() {
             return HashMap::new();
         }
@@ -339,7 +353,7 @@ impl Picks {
                     .picks
                     .iter()
                     .map(|pick| (pick.query.as_str(), usage::age_days(pick, now_seconds)));
-                (path.clone(), search::learned(ages, query))
+                (path.clone(), search::learned(ages, &typed))
             })
             .collect()
     }
@@ -347,14 +361,14 @@ impl Picks {
 
 /// ```
 /// use std::collections::HashMap;
-/// use raiden_core::files::{ranked, Found};
+/// use raiden_core::files::{ranked, Found, Shape};
 /// let found = |path: &str| Found { path: path.into(), used_at: None, kind: None };
 /// let rows = ranked(
 ///     vec![found("/Users/me/Code/old-AGENTS.md.bak"), found("/Users/me/Code/lantern/AGENTS.md")],
 ///     "agents.md",
 ///     "/Users/me",
 ///     &HashMap::new(),
-///     |_| true,
+///     |_| Shape::File,
 /// );
 /// assert_eq!(rows[0].path, "/Users/me/Code/lantern/AGENTS.md");
 /// assert_eq!(rows[0].folder, "~/Code/lantern");
@@ -364,7 +378,7 @@ pub fn ranked(
     query: &str,
     home: &str,
     lifts: &HashMap<String, f32>,
-    is_file: impl Fn(&str) -> bool,
+    shape: impl Fn(&str) -> Shape,
 ) -> Vec<FileRow> {
     let query = fold(query);
     let mut scored: Vec<(f32, usize, Found)> = found
@@ -397,7 +411,7 @@ pub fn ranked(
             folder: folder_label(&item.path, home),
             icon: item
                 .kind
-                .unwrap_or_else(|| icon_key(&item.path, is_file(&item.path))),
+                .unwrap_or_else(|| icon_key(&item.path, shape(&item.path))),
             path: item.path,
         })
         .collect()
@@ -511,7 +525,7 @@ mod tests {
             "agents.md",
             HOME,
             &HashMap::new(),
-            |_| true,
+            |_| Shape::File,
         );
         assert_eq!(
             paths(&rows),
@@ -536,7 +550,7 @@ mod tests {
             "notes.md",
             HOME,
             &HashMap::new(),
-            |_| true,
+            |_| Shape::File,
         );
         assert_eq!(
             paths(&rows),
@@ -556,7 +570,7 @@ mod tests {
             .collect();
         all.push(found("/Users/me/notes 0.md", None));
         all.push(found("/Users/me/Library/notes.md", None));
-        let rows = ranked(all, "notes", HOME, &HashMap::new(), |_| true);
+        let rows = ranked(all, "notes", HOME, &HashMap::new(), |_| Shape::File);
         assert_eq!(rows.len(), SHOWN);
         assert!(rows.iter().all(|row| !row.path.contains("Library")));
         let mut unique = paths(&rows);
@@ -581,10 +595,12 @@ mod tests {
             store.add(pick);
         }
         let found = found.iter().map(|path| self::found(path, None)).collect();
-        ranked(found, query, HOME, &store.lifts(query, 100 * DAY), |_| true)
-            .into_iter()
-            .map(|row| row.path)
-            .collect()
+        ranked(found, query, HOME, &store.lifts(query, 100 * DAY), |_| {
+            Shape::File
+        })
+        .into_iter()
+        .map(|row| row.path)
+        .collect()
     }
 
     #[test]
@@ -613,6 +629,20 @@ mod tests {
             ranked_with(&same, "plan", &found)[0],
             "/Users/me/x/old plan.md"
         );
+    }
+
+    #[test]
+    fn a_pick_counts_as_the_same_text_whether_typed_with_accents_or_without() {
+        let path = "/Users/me/Résumé 2026.pdf";
+        let lift = |picked_for: &str, typed: &str| {
+            let mut store = Picks::new(HOME);
+            store.add(&picked(99 * DAY, picked_for, path));
+            store.lifts(typed, 100 * DAY)[path]
+        };
+        let same = lift("resume", "resume");
+        assert!(same > lift("other", "resume"));
+        assert_eq!(lift("résumé", "resume"), same);
+        assert_eq!(lift("resume", "Résumé"), same);
     }
 
     #[test]
@@ -673,7 +703,13 @@ mod tests {
             "agents",
             HOME,
             &HashMap::new(),
-            |path| path.ends_with(".md"),
+            |path| {
+                if path.ends_with(".md") {
+                    Shape::File
+                } else {
+                    Shape::Folder
+                }
+            },
         );
         assert_eq!(
             rows,
@@ -712,7 +748,7 @@ mod tests {
             "raiden readme",
             HOME,
             &HashMap::new(),
-            |_| true,
+            |_| Shape::File,
         );
         assert_eq!(
             paths(&rows),
@@ -750,8 +786,18 @@ mod tests {
 
     #[test]
     fn hidden_files_and_dotted_names_get_no_extension_key() {
-        assert_eq!(icon_key("/Users/me/.zshrc", true), "/Users/me/.zshrc");
-        assert_eq!(icon_key("/Users/me/notes.", true), "/Users/me/notes.");
-        assert_eq!(icon_key("/Users/me/Kit.app", false), "/Users/me/Kit.app");
+        assert_eq!(
+            icon_key("/Users/me/.zshrc", Shape::File),
+            "/Users/me/.zshrc"
+        );
+        assert_eq!(
+            icon_key("/Users/me/notes.", Shape::File),
+            "/Users/me/notes."
+        );
+        assert_eq!(
+            icon_key("/Users/me/Kit.app", Shape::Folder),
+            "/Users/me/Kit.app"
+        );
+        assert_eq!(icon_key("/Users/me/.zshrc", Shape::Other), ANY_ITEM);
     }
 }

@@ -52,10 +52,18 @@ const commands: InstalledApp[] =
   params.get("commands") === "1"
     ? [
         { name: "Fix grammar", path: "raiden:fix-grammar" },
-        { name: "Clipboard History", path: "raiden:clipboard", under: "Raiden" },
+        {
+          name: "Clipboard History",
+          path: "raiden:clipboard",
+          under: "Raiden",
+        },
         ...SCENES.map((one) => one.row),
         { name: "Settings", path: "raiden:settings", under: "Raiden" },
-        { name: "Open Settings File", path: "raiden:settings-file", under: "raiden.toml" },
+        {
+          name: "Open Settings File",
+          path: "raiden:settings-file",
+          under: "raiden.toml",
+        },
       ]
     : [];
 const settings: InstalledApp[] =
@@ -126,6 +134,7 @@ const accessView = (): AccessView => ({
   answered: folderStates.filter((state) => state === "allowed" || state === "declined").length,
   offer: accessChoice === "notAsked" && offered < 3,
   folderIcon: FIXTURE_STATE_FOLDER,
+  problem: null,
 });
 const askNext = () => {
   if (stopping) {
@@ -138,12 +147,26 @@ const askNext = () => {
     folderStates = folderStates.map((state, at) => (at === next ? "asking" : state));
   }
 };
-window.answerPrompt = (allowed) => {
-  accessChoice = "chosen";
+const markAnswer = (allowed: boolean) => {
   folderStates = folderStates.map((state) =>
     state === "asking" ? (allowed ? "allowed" : "declined") : state,
   );
   askNext();
+};
+window.answerPrompt = (allowed) => {
+  accessChoice = "chosen";
+  markAnswer(allowed);
+};
+let savedAnswer: boolean | undefined;
+window.saveAnswer = (allowed) => {
+  accessChoice = "chosen";
+  savedAnswer = allowed;
+};
+window.markAnswer = () => {
+  if (savedAnswer !== undefined) {
+    markAnswer(savedAnswer);
+    savedAnswer = undefined;
+  }
 };
 
 const now = Date.now() / 1000;
@@ -191,7 +214,11 @@ const CHATGPT_MODEL = "gpt-6-luna";
 const settingsFile = {
   hotkey: params.get("hotkey") ?? "⌥Space",
   clipboardHotkey: params.get("clipboardhotkey") ?? "⌃⌥V",
-  atLogin: { on: params.get("login") !== "off", canChange: true, note: null } as AtLogin,
+  atLogin: {
+    on: params.get("login") !== "off",
+    canChange: true,
+    note: null,
+  } as AtLogin,
 };
 window.editSettings = (edit) => {
   if (edit.hotkey) {
@@ -249,7 +276,12 @@ const replay = (id: string, followingUp: boolean, model: string) => {
 
 const accounts = (): Account[] => [
   { id: "claude", name: "Claude", through: "Claude Code", signedIn },
-  { id: "chatgpt", name: "ChatGPT", through: "Codex", signedIn: chatgptSignedIn },
+  {
+    id: "chatgpt",
+    name: "ChatGPT",
+    through: "Codex",
+    signedIn: chatgptSignedIn,
+  },
 ];
 
 const call: Call = async <T,>(command: string, args?: Record<string, unknown>) => {
@@ -321,6 +353,11 @@ const call: Call = async <T,>(command: string, args?: Record<string, unknown>) =
     case "file_access":
       return accessView() as T;
     case "allow_file_access":
+      if (params.get("granted") === "1") {
+        accessChoice = "chosen";
+        folderStates = folderStates.map((state) => (state === "spotlight" ? "allowed" : state));
+        return accessView() as T;
+      }
       folderStates = folderStates.map((state) => (state === "spotlight" ? "waiting" : state));
       askNext();
       return accessView() as T;
@@ -423,7 +460,10 @@ const call: Call = async <T,>(command: string, args?: Record<string, unknown>) =
       vimKeys = args?.["on"] === true;
       return vimKeys as T;
     case "set_open_at_login":
-      settingsFile.atLogin = { ...settingsFile.atLogin, on: args?.["on"] === true };
+      settingsFile.atLogin = {
+        ...settingsFile.atLogin,
+        on: args?.["on"] === true,
+      };
       return settingsFile.atLogin as T;
     case "choose_ai":
       if (params.get("choosefails") === "1") {
@@ -466,7 +506,10 @@ const call: Call = async <T,>(command: string, args?: Record<string, unknown>) =
         model: String(args?.["model"]),
         turns: [
           ...(before?.turns ?? []),
-          { question: String(args?.["question"]), answer: String(args?.["answer"]) },
+          {
+            question: String(args?.["question"]),
+            answer: String(args?.["answer"]),
+          },
         ],
       };
       answers.splice(0, answers.length, kept, ...answers.filter((other) => other.id !== id));

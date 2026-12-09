@@ -119,7 +119,7 @@ impl Index {
             let blocked = names.blocked();
             Lookup {
                 hits: names.search(query, most, &blocked),
-                blocked: protected_among(names.home(), blocked),
+                blocked,
             }
         })
     }
@@ -231,7 +231,7 @@ fn put(bytes: &[u8], to: &Path) -> std::io::Result<()> {
     if let Some(folder) = to.parent() {
         std::fs::create_dir_all(folder)?;
     }
-    let writing = to.with_extension("writing");
+    let writing = to.with_extension(format!("writing.{}", std::process::id()));
     let mut out = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
@@ -247,21 +247,6 @@ fn protected(home: &str) -> Vec<String> {
     Folder::ALL
         .iter()
         .map(|folder| folder.path(home).to_string_lossy().into_owned())
-        .collect()
-}
-
-fn protected_among(home: &str, blocked: Vec<String>) -> Vec<String> {
-    let roots = protected(home);
-    blocked
-        .into_iter()
-        .filter(|folder| {
-            roots.iter().any(|root| {
-                folder == root
-                    || folder
-                        .strip_prefix(root.as_str())
-                        .is_some_and(|rest| rest.starts_with('/'))
-            })
-        })
         .collect()
 }
 
@@ -931,8 +916,7 @@ fn recheck_access(names: &mut Names, home: &str) {
 }
 
 fn follow_choice(names: &mut Names, home: &str, withheld: &[PathBuf]) {
-    for folder in protected(home) {
-        let folder = PathBuf::from(folder);
+    for folder in Folder::ALL.iter().flat_map(|folder| folder.paths(home)) {
         if withheld.contains(&folder) {
             names.withhold(&folder);
         } else {
@@ -1357,6 +1341,7 @@ mod tests {
         scratch.file("Code/app/notes.txt");
         let home = scratch.home();
         let documents = PathBuf::from(format!("{home}/Documents"));
+        let reads = raiden_core::reads::Watch::new(&documents);
         let mut watch = watch(&home);
         watch.saved_to = scratch.state().join("names.idx");
         watch.index.set(Some(Names::build_withholding(
@@ -1384,6 +1369,7 @@ mod tests {
         assert_eq!(found(&watch, "secret"), 0);
         assert_eq!(found(&watch, "notes"), 1);
         assert_eq!(watch.index.withheld(), [documents]);
+        assert_eq!(reads.reads(), 0, "something inside Documents was read");
     }
 
     #[test]
@@ -1403,10 +1389,12 @@ mod tests {
         write(&Names::build(&home), &stamp, &saved).unwrap();
         mark_swept(&saved, SystemTime::now());
         let desktop = PathBuf::from(format!("{home}/Desktop"));
+        let reads = raiden_core::reads::Watch::new(&desktop);
         let index = start_withholding(&home, &scratch.state(), vec![desktop.clone()]);
         eventually(&index, "kept", true);
         assert!(index.search("old-secret", 10).unwrap().hits.is_empty());
         assert_eq!(index.withheld(), [desktop]);
+        assert_eq!(reads.reads(), 0, "something inside Desktop was read");
     }
 
     #[test]
@@ -1416,6 +1404,7 @@ mod tests {
         scratch.file("Code/kept.txt");
         let home = scratch.home();
         let documents = PathBuf::from(format!("{home}/Documents"));
+        let reads = raiden_core::reads::Watch::new(&documents);
         let index = start_withholding(&home, &scratch.state(), vec![documents.clone()]);
         eventually(&index, "kept", true);
         scratch.file("Documents/written-later-secret.txt");
@@ -1423,6 +1412,10 @@ mod tests {
         eventually(&index, "written-later-kept", true);
         std::thread::sleep(Duration::from_millis(1500));
         assert!(index.search("secret", 10).unwrap().hits.is_empty());
+        while index.used.busy() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(reads.reads(), 0, "something inside Documents was read");
         allow_in_background(&index, vec![documents]);
         eventually(&index, "written-later-secret", true);
         assert!(index.withheld().is_empty());
@@ -1612,7 +1605,7 @@ mod tests {
     }
 
     #[test]
-    fn protected_folders_count_as_blocked_for_spotlight_but_others_do_not() {
+    fn every_folder_raiden_cannot_read_is_left_to_spotlight() {
         use std::os::unix::fs::PermissionsExt;
         let scratch = Scratch::new("protected");
         scratch.file("Documents/Taxes/a.pdf");
@@ -1625,9 +1618,16 @@ mod tests {
             names.refresh(&path, None);
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
+        let index = Index::default();
+        index.set(Some(names));
+        let mut blocked = index.search("anything", 1).unwrap().blocked;
+        blocked.sort();
         assert_eq!(
-            protected_among(names.home(), names.blocked()),
-            [format!("{home}/Documents/Taxes")]
+            blocked,
+            [
+                format!("{home}/Code/pgdata"),
+                format!("{home}/Documents/Taxes")
+            ]
         );
     }
 
@@ -1695,6 +1695,21 @@ mod tests {
     }
 
     #[test]
+    fn each_process_saves_through_its_own_unfinished_file() {
+        let scratch = Scratch::new("own-unfinished");
+        let saved = scratch.state().join("names.idx");
+        std::fs::create_dir_all(saved.with_extension("writing")).unwrap();
+        put(b"index", &saved).unwrap();
+        assert_eq!(std::fs::read(&saved).unwrap(), b"index");
+        let left: Vec<String> = std::fs::read_dir(scratch.state())
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(left.len(), 2, "{left:?}");
+    }
+
+    #[test]
     fn stale_names_in_any_unreadable_folder_are_left_out_of_answers() {
         use std::os::unix::fs::PermissionsExt;
         let scratch = Scratch::new("stale-unreadable");
@@ -1708,7 +1723,7 @@ mod tests {
         let found = index.search("old-secret", 10).unwrap();
         std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(found.hits.is_empty());
-        assert!(found.blocked.is_empty());
+        assert_eq!(found.blocked, [private.to_string_lossy()]);
     }
 
     #[test]

@@ -200,9 +200,24 @@ fn hide(app: AppHandle) {
 
 pub struct HiddenSince(pub Mutex<Instant>);
 
+pub fn hide_panel_keeping_questions(app: &AppHandle) {
+    on_main_thread(app, |app| {
+        if let Ok(panel) = app.get_webview_panel(PANEL)
+            && panel.is_visible()
+        {
+            panel.hide();
+            rest(app);
+        }
+    });
+}
+
 pub fn mark_hidden(app: &AppHandle) {
-    settings::stop_recording(app);
     file_access::stop_on_hide(app);
+    rest(app);
+}
+
+fn rest(app: &AppHandle) {
+    settings::stop_recording(app);
     typeahead::release();
     ai::rest_later(app);
     if let Ok(mut since) = app.state::<HiddenSince>().0.lock() {
@@ -544,6 +559,7 @@ fn launch(rows: Option<usize>, development: bool) {
                     }
                 },
             )?;
+            file_access::hide_when_another_app_comes_forward(app.handle());
             place(app.handle());
             settings::start(app.handle(), development);
             typeahead::watch();

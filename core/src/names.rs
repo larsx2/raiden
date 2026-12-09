@@ -83,7 +83,7 @@ pub struct Stamp {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hit {
     pub path: String,
-    pub is_file: bool,
+    pub shape: files::Shape,
     pub closeness: u8,
 }
 
@@ -361,6 +361,14 @@ impl Names {
     fn note_changed(&mut self, folder: u32, changed_at: u64) {
         if let Ok(at) = self.folders.binary_search(&folder) {
             self.changed_at[at] = changed_at;
+        }
+    }
+
+    fn shape(&self, id: u32) -> files::Shape {
+        match self.kind(id) {
+            Kind::Root | Kind::Folder => files::Shape::Folder,
+            Kind::File => files::Shape::File,
+            Kind::Other => files::Shape::Other,
         }
     }
 
@@ -850,7 +858,7 @@ impl Names {
             .into_iter()
             .map(|(closeness, _, id)| Hit {
                 path: self.path(id),
-                is_file: self.kind(id) == Kind::File,
+                shape: self.shape(id),
                 closeness,
             })
             .collect()
@@ -1144,6 +1152,7 @@ thread_local! {
 fn listing(folder: &Path, at_home: bool, device: u64) -> Option<Vec<(Listed, u64)>> {
     #[cfg(test)]
     LISTED.with(|listed| listed.borrow_mut().push(folder.to_owned()));
+    crate::reads::listing(folder);
     let entries = match std::fs::read_dir(folder) {
         Ok(entries) => entries,
         Err(error) if gone(&error) => return Some(Vec::new()),
@@ -1545,7 +1554,7 @@ mod tests {
         let names = Names::build(home.path());
         let hits = names.search("shortcut", 10, &[]);
         assert_eq!(hits.len(), 1);
-        assert!(!hits[0].is_file);
+        assert_eq!(hits[0].shape, files::Shape::Other);
         assert_eq!(found(&names, "inside"), ["Real/inside.txt"]);
     }
 
@@ -1638,7 +1647,7 @@ mod tests {
         assert_eq!(found(&names, "secret"), ["Elsewhere/secret.txt"]);
         let work = names.search("work", 10, &[]);
         assert_eq!(work.len(), 1);
-        assert!(!work[0].is_file);
+        assert_eq!(work[0].shape, files::Shape::Other);
     }
 
     #[test]
@@ -1955,7 +1964,7 @@ mod tests {
         let hits = names.search("report", 5, &[]);
         assert_eq!(hits.len(), 5);
         assert!(hits[0].path.ends_with("/report"));
-        assert!(hits[0].is_file);
+        assert_eq!(hits[0].shape, files::Shape::File);
     }
 
     #[test]
@@ -2027,7 +2036,7 @@ mod tests {
         names.refresh(&home.0, None);
         let hits = names.search("thing", 10, &[]);
         assert_eq!(hits.len(), 1);
-        assert!(!hits[0].is_file);
+        assert_eq!(hits[0].shape, files::Shape::Folder);
         assert_eq!(found(&names, "inside"), ["thing/inside.txt"]);
     }
 

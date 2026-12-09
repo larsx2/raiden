@@ -13,9 +13,14 @@ Usage: raiden probe speed
 speed checks the last 100 opens, keystrokes and scrolling frames, the first opens after the last
 10 wakes from sleep, and idle memory, against their limits.
 
-files starts the file index for this home in its own process, as Raiden does, then checks how fast
-file search answers, how soon a change shows, that the index matches the disk, and its idle work
-and memory, against their limits. --quick skips the 30 s idle check.
+files starts the file index for this home in its own process, as Raiden does, from a copy of the
+saved index that it never writes back, then checks how fast file search answers, how soon a change
+shows, that the index matches the disk, and its idle work and memory, against their limits.
+--quick skips the 30 s idle check.
+
+Search times are Raiden's search alone, without drawing rows, over 100 different queries: a dozen
+fixed ones and pieces of names found in the index. Memory is this probe's own process, not the
+running app; raiden probe speed measures the app's idle memory.
 ";
 
 pub struct Outcome {
@@ -40,6 +45,20 @@ pub struct Host<'a> {
 }
 
 pub const SEARCHES: usize = 100;
+pub const FIXED_QUERIES: [&str; 12] = [
+    "doc",
+    "app",
+    "read",
+    "test",
+    "png",
+    "notes",
+    "screenshot",
+    "read me",
+    "project plan",
+    "résumé",
+    "canción",
+    "qzxjvwk",
+];
 pub const SEARCH_LIMIT_MS: f64 = 8.0;
 pub const FRESH_LIMIT: Duration = Duration::from_secs(2);
 pub const IDLE_CPU_LIMIT_PERCENT: f64 = 1.0;
@@ -259,6 +278,55 @@ fn slowest(searches: &[(String, f64)]) -> String {
         .unwrap_or_default()
 }
 
+fn piece(name: &str) -> Option<String> {
+    use std::hash::{Hash, Hasher};
+    let stem = name
+        .rsplit_once('.')
+        .map_or(name, |(stem, _)| if stem.is_empty() { name } else { stem })
+        .to_lowercase();
+    let words: Vec<&str> = stem
+        .split(|letter: char| !letter.is_alphanumeric())
+        .filter(|word| word.chars().count() >= 3 && word.chars().any(char::is_alphabetic))
+        .collect();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    name.hash(&mut hasher);
+    let mixed = usize::try_from(hasher.finish() % 1_000_003).unwrap_or(0);
+    let word = words.get(mixed % words.len().max(1))?;
+    Some(word.chars().take(3 + mixed / 7 % 5).collect())
+}
+
+/// ```
+/// use raiden_core::probe::{queries, FIXED_QUERIES, SEARCHES};
+/// let names = ["Quarterly Report.pdf", "IMG_2041.HEIC", "main.rs", ".zshrc", "a.b"];
+/// let asked = queries(&names);
+/// assert_eq!(asked.len(), SEARCHES);
+/// assert_eq!(asked[..FIXED_QUERIES.len()], FIXED_QUERIES);
+/// let pieces = &asked[FIXED_QUERIES.len()..FIXED_QUERIES.len() + 4];
+/// assert!(pieces.iter().all(|piece| piece.len() >= 3
+///     && names.iter().any(|name| name.to_lowercase().contains(piece.as_str()))));
+/// ```
+pub fn queries(names: &[&str]) -> Vec<String> {
+    let mut asked: Vec<String> = FIXED_QUERIES
+        .iter()
+        .map(|&query| query.to_owned())
+        .collect();
+    for name in names {
+        if asked.len() == SEARCHES {
+            break;
+        }
+        if let Some(piece) = piece(name)
+            && !asked.contains(&piece)
+        {
+            asked.push(piece);
+        }
+    }
+    let fixed = asked.len();
+    for at in fixed..SEARCHES {
+        asked.push(asked[at % fixed].clone());
+    }
+    asked
+}
+
 pub fn search_line(searches: &[(String, f64)]) -> (String, bool) {
     let timings: Vec<f64> = searches.iter().map(|(_, ms)| *ms).collect();
     let (Some(p50), Some(p95)) = (
@@ -279,8 +347,8 @@ pub fn search_line(searches: &[(String, f64)]) -> (String, bool) {
         "not enough searches"
     };
     let line = format!(
-        "search     95% within {p95:.1} ms, half within {p50:.1} ms, slowest {slowest}, over {} \
-         searches (limit {SEARCH_LIMIT_MS} ms): {}\n",
+        "search     search alone, without drawing rows: 95% within {p95:.1} ms, half within \
+         {p50:.1} ms, slowest {slowest}, over {} searches (limit {SEARCH_LIMIT_MS} ms): {}\n",
         searches.len(),
         verdict(passed, failed)
     );
@@ -418,7 +486,8 @@ pub fn files_memory_line(index_bytes: usize, footprint: Option<u64>) -> (String,
     let Some(footprint) = footprint else {
         return (
             format!(
-                "memory     index {index:.1} MB, but this process's memory could not be read: fail\n"
+                "memory     index {index:.1} MB, but this probe process's memory could not be read: \
+                 fail\n"
             ),
             false,
         );
@@ -427,8 +496,8 @@ pub fn files_memory_line(index_bytes: usize, footprint: Option<u64>) -> (String,
     let passed = footprint <= MEMORY_LIMIT_MB;
     (
         format!(
-            "memory     index {index:.1} MB, this process {footprint:.1} MB (limit \
-             {MEMORY_LIMIT_MB} MB): {}\n",
+            "memory     index {index:.1} MB, this probe process {footprint:.1} MB, not the running \
+             app (limit {MEMORY_LIMIT_MB} MB): {}\n",
             verdict(passed, "too much")
         ),
         passed,
@@ -657,6 +726,50 @@ mod tests {
         assert!(line.contains("slowest 40.0 ms for \"png\""), "{line}");
         searches[5].1 = 1.0;
         assert!(search_line(&searches).1);
+    }
+
+    #[test]
+    fn the_probe_searches_a_hundred_different_queries_where_the_index_has_names_enough() {
+        let first = [
+            "amber", "brisk", "cedar", "dusky", "ember", "fable", "glint", "harbor", "ivory",
+            "jolly",
+        ];
+        let second = [
+            "ledger", "meadow", "nectar", "orbit", "parcel", "quartz", "riddle", "saddle",
+            "timber", "velvet",
+        ];
+        let third = [
+            "walnut", "yonder", "zephyr", "bramble", "cobalt", "drizzle", "fennel", "gossamer",
+            "hollow", "juniper",
+        ];
+        let names: Vec<String> = (0..1000)
+            .map(|at| {
+                format!(
+                    "{} {} {}.txt",
+                    first[at % 10],
+                    second[at / 10 % 10],
+                    third[at / 100 % 10]
+                )
+            })
+            .collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let asked = queries(&names);
+        assert_eq!(asked.len(), SEARCHES);
+        let mut different = asked.clone();
+        different.sort();
+        different.dedup();
+        assert_eq!(different.len(), SEARCHES, "{asked:?}");
+        assert!(asked.iter().all(|query| query.chars().count() >= 3));
+        assert_eq!(queries(&[]).len(), SEARCHES);
+    }
+
+    #[test]
+    fn the_report_says_what_was_timed_and_whose_memory_was_measured() {
+        let output = files(&healthy(true)).output;
+        assert!(output.contains("search     search alone, without drawing rows: "));
+        assert!(output.contains("this probe process 90.0 MB, not the running app"));
+        assert!(HELP.contains("without drawing rows"));
+        assert!(HELP.contains("not the\nrunning app"));
     }
 
     #[test]

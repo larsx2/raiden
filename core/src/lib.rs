@@ -13,6 +13,7 @@ pub mod moving;
 pub mod names;
 pub mod probe;
 pub mod protected;
+pub mod reads;
 pub mod search;
 pub mod settings;
 pub mod speed;

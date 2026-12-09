@@ -64,6 +64,24 @@ impl Folder {
             _ => Path::new(home.trim_end_matches('/')).join(self.name()),
         }
     }
+
+    /// ```
+    /// use std::path::PathBuf;
+    /// use raiden_core::protected::Folder;
+    /// let drive = PathBuf::from("/Users/me/Library/Mobile Documents/com~apple~CloudDocs");
+    /// assert_eq!(
+    ///     Folder::Desktop.paths("/Users/me"),
+    ///     [PathBuf::from("/Users/me/Desktop"), drive.join("Desktop")]
+    /// );
+    /// assert_eq!(Folder::Downloads.paths("/Users/me"), [PathBuf::from("/Users/me/Downloads")]);
+    /// ```
+    pub fn paths(self, home: &str) -> Vec<PathBuf> {
+        let mut paths = vec![self.path(home)];
+        if matches!(self, Self::Desktop | Self::Documents) {
+            paths.push(Self::IcloudDrive.path(home).join(self.name()));
+        }
+        paths
+    }
 }
 
 pub fn shown(home: &str) -> Vec<Folder> {
@@ -82,7 +100,7 @@ pub fn withheld(home: &str, allowed: Option<&[Folder]>, full_disk: bool) -> Vec<
     Folder::ALL
         .into_iter()
         .filter(|folder| !allowed.unwrap_or_default().contains(folder))
-        .map(|folder| folder.path(home))
+        .flat_map(|folder| folder.paths(home))
         .collect()
 }
 
@@ -131,6 +149,7 @@ pub struct Row {
 pub struct Asking {
     rows: Vec<Row>,
     stopping: bool,
+    problem: Option<String>,
 }
 
 impl Asking {
@@ -163,6 +182,7 @@ impl Asking {
         Self {
             rows,
             stopping: false,
+            problem: None,
         }
     }
 
@@ -172,6 +192,7 @@ impl Asking {
 
     pub fn start(&mut self) -> bool {
         self.stopping = false;
+        self.problem = None;
         for row in &mut self.rows {
             if row.state == State::Spotlight {
                 row.state = State::Waiting;
@@ -213,6 +234,22 @@ impl Asking {
 
     pub fn stop(&mut self) {
         self.stopping = true;
+        if !self.asking() {
+            self.problem = None;
+        }
+    }
+
+    pub fn give_up(&mut self, why: String) {
+        for row in &mut self.rows {
+            if matches!(row.state, State::Waiting | State::Asking) {
+                row.state = State::Spotlight;
+            }
+        }
+        self.problem = Some(why);
+    }
+
+    pub fn problem(&self) -> Option<&str> {
+        self.problem.as_deref()
     }
 
     pub fn asking(&self) -> bool {
@@ -233,25 +270,29 @@ pub fn ask_each(
     asking: &std::sync::Mutex<Asking>,
     allowed: &mut Vec<Folder>,
     mut ask: impl FnMut(&Path) -> bool,
-    mut answered: impl FnMut(&[Folder]),
+    mut save: impl FnMut(&[Folder]) -> Result<(), String>,
 ) {
-    loop {
-        let next = asking
+    let run = || {
+        asking
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .ask_next();
+    };
+    loop {
+        let next = run().ask_next();
         let Some((folder, path)) = next else {
             return;
         };
         let granted = ask(&path);
-        asking
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .answer(folder, granted);
-        if !allowed.contains(&folder) {
-            allowed.push(folder);
+        let mut now = allowed.clone();
+        if !now.contains(&folder) {
+            now.push(folder);
         }
-        answered(allowed);
+        if let Err(why) = save(&now) {
+            run().give_up(why);
+            return;
+        }
+        *allowed = now;
+        run().answer(folder, granted);
     }
 }
 
@@ -307,7 +348,7 @@ mod tests {
                 seen.push(states(&asking.try_lock().unwrap()));
                 !path.ends_with("Documents")
             },
-            |_| {},
+            |_| Ok(()),
         );
         assert_eq!(
             asked,
@@ -344,7 +385,10 @@ mod tests {
                 asking.try_lock().unwrap().stop();
                 true
             },
-            |now| saved.push(now.to_vec()),
+            |now| {
+                saved.push(now.to_vec());
+                Ok(())
+            },
         );
         assert_eq!(allowed, [Folder::Desktop]);
         assert_eq!(saved, [vec![Folder::Desktop]]);
@@ -356,10 +400,78 @@ mod tests {
             withheld(HOME, Some(&allowed), false),
             [
                 Folder::Documents.path(HOME),
+                Folder::IcloudDrive.path(HOME).join("Documents"),
                 Folder::Downloads.path(HOME),
                 Folder::IcloudDrive.path(HOME)
             ]
         );
+    }
+
+    #[test]
+    fn an_answer_is_saved_before_its_row_says_so() {
+        let asking = Mutex::new(Asking::new(HOME, &THREE, None, false, |_| true));
+        asking.lock().unwrap().start();
+        let mut allowed = Vec::new();
+        let mut while_saving = Vec::new();
+        ask_each(
+            &asking,
+            &mut allowed,
+            |_| true,
+            |now| {
+                let run = asking.try_lock().unwrap();
+                while_saving.push((now.to_vec(), states(&run), run.asking()));
+                Ok(())
+            },
+        );
+        assert_eq!(
+            while_saving.last(),
+            Some(&(
+                THREE.to_vec(),
+                vec![State::Allowed, State::Allowed, State::Asking],
+                true
+            )),
+            "a look while the last answer is saved still sees it being asked"
+        );
+        assert_eq!(
+            states(&asking.lock().unwrap()),
+            [State::Allowed; 3],
+            "and once saved it is allowed"
+        );
+    }
+
+    #[test]
+    fn a_failed_save_stops_asking_leaves_the_folder_to_spotlight_and_says_why() {
+        let asking = Mutex::new(Asking::new(HOME, &THREE, None, false, |_| true));
+        asking.lock().unwrap().start();
+        let mut allowed = Vec::new();
+        let mut asked = 0;
+        ask_each(
+            &asking,
+            &mut allowed,
+            |_| {
+                asked += 1;
+                true
+            },
+            |now| {
+                if now.len() < 2 {
+                    Ok(())
+                } else {
+                    Err("the settings file is read-only".to_owned())
+                }
+            },
+        );
+        assert_eq!(asked, 2);
+        assert_eq!(allowed, [Folder::Desktop]);
+        let run = asking.lock().unwrap();
+        assert_eq!(
+            states(&run),
+            [State::Allowed, State::Spotlight, State::Spotlight]
+        );
+        assert!(!run.asking());
+        assert_eq!(run.problem(), Some("the settings file is read-only"));
+        let mut again = run.clone();
+        again.start();
+        assert_eq!(again.problem(), None);
     }
 
     #[test]
@@ -375,11 +487,24 @@ mod tests {
     #[test]
     fn until_allowed_every_protected_folder_is_withheld_and_not_now_keeps_them_so() {
         for allowed in [None, Some(&[][..])] {
-            assert_eq!(
-                withheld(HOME, allowed, false),
-                Folder::ALL.map(|folder| folder.path(HOME))
-            );
+            let every: Vec<PathBuf> = Folder::ALL
+                .into_iter()
+                .flat_map(|folder| folder.paths(HOME))
+                .collect();
+            assert_eq!(withheld(HOME, allowed, false), every);
         }
+    }
+
+    #[test]
+    fn allowing_only_icloud_drive_still_withholds_the_desktop_and_documents_kept_in_it() {
+        let drive = Folder::IcloudDrive.path(HOME);
+        let only_drive = withheld(HOME, Some(&[Folder::IcloudDrive]), false);
+        assert!(!only_drive.contains(&drive));
+        assert!(only_drive.contains(&drive.join("Desktop")));
+        assert!(only_drive.contains(&drive.join("Documents")));
+        let with_desktop = withheld(HOME, Some(&[Folder::IcloudDrive, Folder::Desktop]), false);
+        assert!(!with_desktop.contains(&drive.join("Desktop")));
+        assert!(with_desktop.contains(&drive.join("Documents")));
     }
 
     fn scratch(label: &str) -> PathBuf {
