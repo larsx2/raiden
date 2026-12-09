@@ -59,7 +59,7 @@ Pull Requests, in `extensions/github/`, is the example to follow.
 
 **Propose it first**, with the Extension issue form, and build it only once a maintainer labels
 the issue `extension-approved`. Its pull request says "Closes #<number>" for that issue and adds
-that one extension and nothing else. A check run from `main` refuses it otherwise. Editing the
+that one extension and nothing else. A check refuses it otherwise. Editing the
 issue after it is approved needs a new approval: a maintainer removes the label and adds it again.
 
 **One folder holds all of it**, `extensions/<name>/`, which also names its Tauri plugin:
