@@ -17,7 +17,10 @@ fn folders() -> Vec<String> {
     let mut folders: Vec<String> = fs::read_dir(here())
         .expect("extensions/ is readable")
         .map(|entry| entry.expect("an entry"))
-        .filter(|entry| entry.path().is_dir())
+        .filter(|entry| {
+            let path = entry.path();
+            path.join("mod.rs").is_file() || path.join("index.tsx").is_file()
+        })
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
         .filter(|name| name != "node_modules" && !name.starts_with('.'))
         .collect();
@@ -176,6 +179,37 @@ fn every_command_is_called_by_its_screen() {
                 "nothing in extensions/{name}/ calls \"{command}\" as call(\"{command}\"): call it that way, or drop it from commands! in extensions/{name}/mod.rs"
             );
         }
+    }
+}
+
+fn all_sources(folder: &Path, found: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(folder).expect("the folder is readable") {
+        let path = entry.expect("an entry").path();
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        if path.is_dir() {
+            if name != "node_modules" {
+                all_sources(&path, found);
+            }
+        } else if [".ts", ".tsx", ".js", ".jsx", ".mjs"]
+            .iter()
+            .any(|kind| name.ends_with(kind))
+        {
+            found.push(path);
+        }
+    }
+}
+
+#[test]
+fn no_extension_reaches_tauri_around_its_frame() {
+    let mut sources = Vec::new();
+    all_sources(&here(), &mut sources);
+    for path in sources {
+        let text = fs::read_to_string(&path).expect("the file is readable");
+        assert!(
+            !text.contains("__TAURI"),
+            "{} reaches Tauri directly; use the frame's call, openLink or copyText",
+            path.display()
+        );
     }
 }
 

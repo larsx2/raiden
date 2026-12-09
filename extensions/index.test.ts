@@ -1,16 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { MODES } from ".";
-import type { Mode } from "./frame";
 import { SCENES } from "./scenes";
 
-const modes = import.meta.glob<Mode>("./*/index.tsx", { eager: true, import: "mode" });
+const folders = [
+  ...new Set(Object.keys(import.meta.glob("./*/**")).map((path) => path.split("/")[1])),
+].toSorted();
 
 describe("the list of extensions", () => {
-  it("has one mode per folder, whose plugin is named after it", () => {
-    expect(Object.keys(modes).length).toBe(MODES.length);
-    for (const [path, mode] of Object.entries(modes)) {
-      expect(mode?.plugin, path).toBe(path.split("/")[1]);
-    }
+  it("has one mode per folder, which calls the plugin named after it", () => {
+    expect(MODES.map((mode) => mode.plugin).toSorted()).toEqual(folders);
   });
 
   it("gives every mode its own id", () => {

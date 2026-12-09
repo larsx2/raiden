@@ -58,9 +58,26 @@ describe("finding a new extension", () => {
 
   it("leaves pull requests that add no extension alone", () => {
     assert.deepEqual(
-      problems(adding({ files: files("extensions/github/pulls.ts", "ui/src/App.tsx") })),
+      problems(
+        adding({
+          files: files("extensions/github/pulls.ts", "ui/src/App.tsx"),
+          lib: { base: LIB, head: LIB },
+          capabilities: { base: CAPABILITIES, head: CAPABILITIES },
+        }),
+      ),
       [],
     );
+  });
+
+  it("counts a name added to the list or the permissions, with no folder", () => {
+    const quiet = { files: files("extensions/linear.rs", "extensions/lib.rs"), issues: [] };
+    const byList = problems(adding({ ...quiet, capabilities: { base: CAPABILITIES, head: CAPABILITIES } }));
+    assert.match(byList.join("\n"), /extensions\/linear\.rs/);
+    assert.match(byList.join("\n"), /Closes #<number>/);
+    const byPermission = problems(
+      adding({ ...quiet, files: files("capabilities/extensions.json"), lib: { base: LIB, head: LIB } }),
+    );
+    assert.match(byPermission.join("\n"), /Closes #<number>/);
   });
 });
 
@@ -99,7 +116,7 @@ describe("a pull request that adds an extension", () => {
     ]) {
       const found = problems(adding({ lib: { base: LIB, head } }));
       assert.equal(found.length, 1, head);
-      assert.match(found[0], /extensions\/lib\.rs/);
+      assert.match(found[0], /extensions\/lib\.rs|one extension per pull request/);
     }
   });
 
@@ -115,7 +132,7 @@ describe("a pull request that adds an extension", () => {
     ]) {
       const found = problems(adding({ capabilities: { base: CAPABILITIES, head } }));
       assert.equal(found.length, 1, head);
-      assert.match(found[0], /capabilities\/extensions\.json/);
+      assert.match(found[0], /capabilities\/extensions\.json|one extension per pull request/);
     }
   });
 

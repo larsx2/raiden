@@ -60,12 +60,12 @@ Pull Requests, in `extensions/github/`, is the example to follow.
 **Propose it first**, with the Extension issue form, and build it only once a maintainer labels
 the issue `extension-approved`. Its pull request says "Closes #<number>" for that issue and adds
 that one extension and nothing else. A check run from `main` refuses it otherwise. Editing the
-issue after it is approved needs a new approval.
+issue after it is approved needs a new approval: a maintainer removes the label and adds it again.
 
 **One folder holds all of it**, `extensions/<name>/`, which also names its Tauri plugin:
 
-- `index.tsx`: exports `mode`, the `Mode` core hosts, whose `plugin` is the folder's name. Its
-  `create` takes core's `Frame` and returns the `Screen` core drives.
+- `index.tsx`: exports `mode`, the `Mode` core hosts. Its `create` takes core's `Frame` and returns
+  the `Screen` core drives.
 - The screen's logic, views and `style.css`, such as `pulls.ts` and `PullsList.tsx`.
 - `mod.rs`: the Rust module and its commands. `plugin.rs` is the Tauri plugin; the rest, such as
   `pulls.rs`, builds without Tauri.
@@ -73,8 +73,9 @@ issue after it is approved needs a new approval.
   with, and `window.ts` for what its scene adds to `window`.
 - Its tests and fixtures, such as `pulls.test.ts`, `pulls.spec.ts` and `pulls.fixture.json`.
 
-Core finds its mode and scene in the folder. **Outside the folder**, add each of these beside
-GitHub's. Tests fail until the first three are there:
+Core finds its mode and scene in the folder, and names its plugin after the folder. **Outside the
+folder**, add each of these beside GitHub's. Tests fail while the first two are missing or the
+plugin is never started:
 
 - [ ] `extensions/lib.rs`: its name in `extensions!(...)`, which makes its module and registers its
   commands.
@@ -90,9 +91,10 @@ are core settings, in `core/src/settings.rs` and `src/settings.rs`.
 
 **Rules.** Lint, tests and review hold extensions to these:
 
-- **Nothing from Tauri or `ui/`.** Lint refuses both imports. The frame's methods are the only way
-  into core. Its `call` reaches only the extension's own plugin, by the command's bare name, such as
-  `call("view")`, and `openLink` and `copyText` open a link and copy text.
+- **Nothing from Tauri or `ui/`.** Lint refuses both imports, and a test refuses `__TAURI`. Reach
+  core only through the frame's methods. Its `call` reaches only the extension's own plugin, by the
+  command's bare name, such as `call("view")`, and `openLink` and `copyText` open a link and copy
+  text. This keeps an extension in order; review is still what keeps it safe.
 - **No lint-disable comments** under `extensions/`. Change the rule in `.oxlintrc.json`, where
   review sees it.
 - **Commands are private and listed once**, in `mod.rs`'s `commands!`, which makes both the handler

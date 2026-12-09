@@ -69,7 +69,6 @@ export type Screen = {
 
 export type Mode = {
   id: string;
-  plugin: string;
   title: string;
   placeholder: string;
   attachmentKind: string;

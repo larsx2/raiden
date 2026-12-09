@@ -34,6 +34,24 @@ const listed = (lib) => {
     : null;
 };
 
+const permitted = (capability) => {
+  try {
+    return (JSON.parse(capability).permissions ?? [])
+      .filter((permission) => typeof permission === "string" && permission.endsWith(":default"))
+      .map((permission) => permission.slice(0, -":default".length));
+  } catch {
+    return [];
+  }
+};
+
+export function addedExtensions({ files, existing, lib, capabilities }) {
+  const before = [...(listed(lib.base) ?? []), ...permitted(capabilities.base)];
+  const registered = [...(listed(lib.head) ?? []), ...permitted(capabilities.head)].filter(
+    (name) => !before.includes(name),
+  );
+  return [...new Set([...newExtensions(files, existing), ...registered])].toSorted();
+}
+
 const sameExceptList = (base, head) => base.replace(LIST, "") === head.replace(LIST, "");
 
 const stable = (value) =>
@@ -67,7 +85,7 @@ export function problems({ files, complete, existing, issues, lib, capabilities 
       "GitHub did not list every changed file, so this check can't see the whole pull request. Split it into smaller ones.",
     ];
   }
-  const added = newExtensions(files, existing);
+  const added = addedExtensions({ files, existing, lib, capabilities });
   if (added.length === 0) {
     return [];
   }
@@ -152,15 +170,29 @@ export async function run({ github, context, core }) {
     pull_number: pull.number,
     per_page: 100,
   });
+  const { data: compared } = await github.rest.repos.compareCommitsWithBasehead({
+    owner,
+    repo,
+    basehead: `${pull.base.sha}...${pull.head.sha}`,
+    per_page: 1,
+  });
+  const started = compared.merge_base_commit.sha;
   const { data: folders } = await github.rest.repos.getContent({
     owner,
     repo,
     path: "extensions",
-    ref: pull.base.sha,
+    ref: started,
   });
   const existing = folders.filter((entry) => entry.type === "dir").map((entry) => entry.name);
   const complete = files.length === pull.changed_files;
-  if (complete && newExtensions(files, existing).length === 0) {
+  const read = (path) =>
+    Promise.all([
+      text(github, owner, repo, path, started),
+      text(github, owner, repo, path, pull.head.sha),
+    ]).then(([base, head]) => ({ base, head }));
+  const lib = await read("extensions/lib.rs");
+  const capabilities = await read("capabilities/extensions.json");
+  if (complete && addedExtensions({ files, existing, lib, capabilities }).length === 0) {
     core.info("This pull request adds no extension.");
     return;
   }
@@ -194,19 +226,7 @@ export async function run({ github, context, core }) {
       .map((event) => event.createdAt)
       .at(-1),
   }));
-  const read = (path) =>
-    Promise.all([
-      text(github, owner, repo, path, pull.base.sha),
-      text(github, owner, repo, path, pull.head.sha),
-    ]).then(([base, head]) => ({ base, head }));
-  const found = problems({
-    files,
-    complete,
-    existing,
-    issues,
-    lib: await read("extensions/lib.rs"),
-    capabilities: await read("capabilities/extensions.json"),
-  });
+  const found = problems({ files, complete, existing, issues, lib, capabilities });
   for (const problem of found) {
     core.error(problem);
   }

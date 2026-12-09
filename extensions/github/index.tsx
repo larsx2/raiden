@@ -121,7 +121,6 @@ function pullRequests(frame: Frame): Screen {
 
 export const mode: Mode = {
   id: "raiden:pull-requests",
-  plugin: "github",
   title: PULLS_TITLE,
   placeholder: PULLS_PLACEHOLDER,
   attachmentKind: "pulls",
