@@ -112,6 +112,43 @@ test("files arriving late keep the row you moved to, or else the top row", async
   await expect(page.locator(".row.selected .title")).toHaveText("Meeting notes");
 });
 
+test("files Spotlight finds join the index's at once, and the row you moved to stays picked", async ({
+  page,
+}) => {
+  await open(page, "&spotlight=wait");
+  await page.keyboard.type("notes");
+  await expect(page.locator(".row .title")).toHaveText(["Notes", "notes.md", "Ask AI"]);
+  await page.keyboard.press("ArrowDown");
+  await expect(page.locator(".row.selected .title")).toHaveText("notes.md");
+  const [quick, rest] = (await sent(page, "files")).slice(-2);
+  expect(quick).toEqual({ command: "files", args: { query: "notes", asked: expect.any(Number) } });
+  expect(rest).toEqual({
+    command: "files",
+    args: { query: "notes", asked: quick?.args?.["asked"], rest: true },
+  });
+  await page.evaluate(() => window.finishFiles?.());
+  await expect(page.locator(".row .title")).toHaveText([
+    "Notes",
+    "Release notes.txt",
+    "Meeting notes",
+    "notes.md",
+    "Ask AI",
+  ]);
+  await expect(page.locator(".row.selected .title")).toHaveText("notes.md");
+});
+
+test("no match is not claimed while Spotlight still searches", async ({ page }) => {
+  await open(page, "&spotlight=wait");
+  await page.keyboard.type("meeting");
+  await expect
+    .poll(async () => (await sent(page, "files")).at(-1)?.args)
+    .toEqual({ query: "meeting", asked: expect.any(Number), rest: true });
+  await expect(page.locator(".row .title")).toHaveText(["Ask AI"]);
+  await expect(page.locator(".list .none")).toHaveCount(0);
+  await page.evaluate(() => window.finishFiles?.());
+  await expect(page.locator(".row .title")).toHaveText(["Meeting notes", "Ask AI"]);
+});
+
 test("files that arrive while Clipboard history covers the list show on the way back", async ({
   page,
 }) => {

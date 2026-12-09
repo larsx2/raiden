@@ -74,6 +74,7 @@ pub struct Idle {
 pub struct Measured {
     pub ready: Result<Ready, String>,
     pub searches: Vec<(String, f64)>,
+    pub complete: Vec<(String, f64)>,
     pub spotlight: Vec<String>,
     pub changes: Vec<(String, Result<Duration, String>)>,
     pub drift: Option<Drift>,
@@ -87,6 +88,7 @@ impl Measured {
         Self {
             ready: Err(why),
             searches: Vec::new(),
+            complete: Vec::new(),
             spotlight: Vec::new(),
             changes: Vec::new(),
             drift: None,
@@ -235,7 +237,15 @@ pub fn build_line(ready: &Ready) -> (String, bool) {
     )
 }
 
-pub fn search_line(searches: &[(String, f64)], spotlight: &[String]) -> (String, bool) {
+fn slowest(searches: &[(String, f64)]) -> String {
+    searches
+        .iter()
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(query, ms)| format!("{ms:.1} ms for {query:?}"))
+        .unwrap_or_default()
+}
+
+pub fn search_line(searches: &[(String, f64)]) -> (String, bool) {
     let timings: Vec<f64> = searches.iter().map(|(_, ms)| *ms).collect();
     let (Some(p50), Some(p95)) = (
         speed::percentile(&timings, 50),
@@ -246,11 +256,7 @@ pub fn search_line(searches: &[(String, f64)], spotlight: &[String]) -> (String,
             false,
         );
     };
-    let slowest = searches
-        .iter()
-        .max_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(query, ms)| format!("{ms:.1} ms for {query:?}"))
-        .unwrap_or_default();
+    let slowest = slowest(searches);
     let enough = searches.len() >= SEARCHES;
     let passed = enough && p95 < SEARCH_LIMIT_MS;
     let failed = if enough {
@@ -258,12 +264,29 @@ pub fn search_line(searches: &[(String, f64)], spotlight: &[String]) -> (String,
     } else {
         "not enough searches"
     };
-    let mut line = format!(
+    let line = format!(
         "search     95% within {p95:.1} ms, half within {p50:.1} ms, slowest {slowest}, over {} \
          searches (limit {SEARCH_LIMIT_MS} ms): {}\n",
         searches.len(),
         verdict(passed, failed)
     );
+    (line, passed)
+}
+
+pub fn complete_line(complete: &[(String, f64)], spotlight: &[String]) -> (String, bool) {
+    let timings: Vec<f64> = complete.iter().map(|(_, ms)| *ms).collect();
+    let mut line = match (
+        speed::percentile(&timings, 50),
+        speed::percentile_95(&timings),
+    ) {
+        (Some(p50), Some(p95)) => format!(
+            "complete   whole answers, Spotlight's part included, came 95% within {p95:.1} ms, \
+             half within {p50:.1} ms, slowest {}, over {} searches that had more (no limit)\n",
+            slowest(complete),
+            complete.len()
+        ),
+        _ => "complete   every first answer was already whole\n".to_owned(),
+    };
     if !spotlight.is_empty() {
         let _ = writeln!(
             line,
@@ -271,7 +294,7 @@ pub fn search_line(searches: &[(String, f64)], spotlight: &[String]) -> (String,
             spotlight.join(", ")
         );
     }
-    (line, passed)
+    (line, true)
 }
 
 pub fn freshness_line(changes: &[(String, Result<Duration, String>)]) -> (String, bool) {
@@ -380,7 +403,8 @@ pub fn files(measured: &Measured) -> Outcome {
     };
     let lines = [
         build_line(ready),
-        search_line(&measured.searches, &measured.spotlight),
+        search_line(&measured.searches),
+        complete_line(&measured.complete, &measured.spotlight),
         freshness_line(&measured.changes),
         drift_line(measured.drift.as_ref(), SECOND_LOOK),
         idle_line(measured.idle),
@@ -442,6 +466,7 @@ mod tests {
             searches: (0..SEARCHES)
                 .map(|at| (format!("query {at}"), 1.0 + at as f64 / 100.0))
                 .collect(),
+            complete: Vec::new(),
             spotlight: Vec::new(),
             changes: ["new file", "rename", "delete", "new folder"]
                 .into_iter()
@@ -580,26 +605,50 @@ mod tests {
             *ms = 9.0;
         }
         searches[0] = ("png".to_owned(), 40.0);
-        let (line, passed) = search_line(&searches, &[]);
+        let (line, passed) = search_line(&searches);
         assert!(!passed);
         assert!(line.contains("slowest 40.0 ms for \"png\""), "{line}");
         searches[5].1 = 1.0;
-        assert!(search_line(&searches, &[]).1);
+        assert!(search_line(&searches).1);
     }
 
     #[test]
     fn fewer_than_a_hundred_searches_never_pass() {
         let searches = healthy(true).searches[1..].to_vec();
-        let (line, passed) = search_line(&searches, &[]);
+        let (line, passed) = search_line(&searches);
         assert!(!passed);
         assert!(line.contains("not enough searches"));
     }
 
     #[test]
     fn folders_spotlight_searched_are_named() {
-        let (line, _) = search_line(&healthy(true).searches, &["/Users/me/Desktop".to_owned()]);
+        let (line, _) = complete_line(&[], &["/Users/me/Desktop".to_owned()]);
         assert!(
             line.contains("Spotlight searched what this process can't read: /Users/me/Desktop")
+        );
+    }
+
+    #[test]
+    fn whole_answers_are_timed_on_their_own_line_without_a_limit() {
+        let mut measured = healthy(true);
+        measured.complete = (0..SEARCHES)
+            .map(|at| (format!("query {at}"), 300.0 + at as f64))
+            .collect();
+        let outcome = files(&measured);
+        assert_eq!(outcome.code, 0, "{}", outcome.output);
+        assert!(
+            outcome.output.contains(
+            "complete   whole answers, Spotlight's part included, came 95% within 394.0 ms, half \
+             within 349.0 ms, slowest 399.0 ms for \"query 99\", over 100 searches that had more \
+             (no limit)\n"
+            ),
+            "{}",
+            outcome.output
+        );
+        assert!(
+            complete_line(&[], &[])
+                .0
+                .contains("every first answer was already whole")
         );
     }
 

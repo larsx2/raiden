@@ -15,6 +15,8 @@ use core_foundation::string::{CFString, CFStringRef};
 use raiden_core::files;
 use raiden_core::names::{Hit, Names, Stamp};
 
+use crate::used::UsedDates;
+
 type StreamRef = *mut c_void;
 
 const SINCE_NOW: u64 = u64::MAX;
@@ -77,6 +79,7 @@ pub struct Index {
     names: RwLock<Option<Names>>,
     built: AtomicBool,
     caught_up: AtomicBool,
+    pub used: UsedDates,
 }
 
 pub struct Lookup {
@@ -122,10 +125,12 @@ impl Index {
     }
 
     fn set(&self, names: Option<Names>) {
+        self.used.clear();
         *self.names.write().unwrap_or_else(PoisonError::into_inner) = names;
     }
 
     fn refresh(&self, path: &Path, deep: Option<SystemTime>) -> bool {
+        self.used.forget(path, deep.is_some());
         let changes = {
             let names = self.names.read().unwrap_or_else(PoisonError::into_inner);
             match names.as_ref() {

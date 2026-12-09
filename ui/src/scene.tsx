@@ -241,19 +241,31 @@ const call: Call = async <T,>(command: string, args?: Record<string, unknown>) =
       })) as T;
     case "files": {
       const wanted = String(args?.["query"]);
-      if (params.get("fileswait") === "1" && wanted !== params.get("filesnowait")) {
+      const rest = args?.["rest"] === true;
+      const spotlight = params.get("spotlight");
+      const held = rest
+        ? spotlight === "wait"
+        : params.get("fileswait") === "1" && wanted !== params.get("filesnowait");
+      if (held) {
         await new Promise<void>((resolve) => {
           waitingFiles.push({ query: wanted, resolve });
         });
       }
       const words = wanted.toLowerCase().split(/\s+/).filter(Boolean);
-      const found = fixtureFiles.filter((file) =>
-        words.every((word) => file.name.toLowerCase().includes(word)),
-      );
+      const inDocuments = (file: { path: string }) => file.path.startsWith(`${HOME}/Documents/`);
+      const found = fixtureFiles
+        .filter((file) => words.every((word) => file.name.toLowerCase().includes(word)))
+        .filter((file) => spotlight === null || rest || !inDocuments(file))
+        .toSorted(
+          (a, b) =>
+            Number(spotlight !== null && inDocuments(b)) -
+            Number(spotlight !== null && inDocuments(a)),
+        );
       return {
         query: wanted,
         files: words.some((word) => word.length >= 3) ? found : [],
         indexOff: params.get("indexoff") === "1",
+        more: spotlight !== null && !rest,
       } as T;
     }
     case "typed_ahead":

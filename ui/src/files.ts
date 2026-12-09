@@ -1,5 +1,5 @@
 export type FileRow = { name: string; path: string; folder: string; icon: string };
-export type FileAnswer = { query: string; files: FileRow[]; indexOff: boolean };
+export type FileAnswer = { query: string; files: FileRow[]; indexOff: boolean; more: boolean };
 
 const SHORTEST = 3;
 

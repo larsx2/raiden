@@ -432,16 +432,19 @@ export function App(props: {
       setFiles((before) => stillMatching(before, wanted));
       setFilesPending(true);
     });
+    const ask = (args: Record<string, unknown>) =>
+      props.call<FileAnswer | null>("files", args).then(settle, () => settle(null));
     const settle = (answer: FileAnswer | null) => {
       if (asked !== filesAsked) {
         return;
       }
+      const more = answer?.more === true;
       batch(() => {
         if (answer) {
           setFiles(answer.files);
           setIndexOff(answer.indexOff);
         }
-        setFilesPending(false);
+        setFilesPending(more);
       });
       if (answering() || covered()) {
         rowsOutdated = true;
@@ -449,10 +452,11 @@ export function App(props: {
         build(false);
         select(selected());
       }
+      if (more) {
+        void ask({ query: wanted, asked, rest: true });
+      }
     };
-    props
-      .call<FileAnswer | null>("files", { query: wanted, asked })
-      .then(settle, () => settle(null));
+    void ask({ query: wanted, asked });
   };
 
   const refresh = () => {

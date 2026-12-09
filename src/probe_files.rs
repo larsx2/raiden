@@ -34,7 +34,7 @@ pub fn measure(home: &str, state: &Path, quick: bool) -> Measured {
         Err(why) => return Measured::not_ready(why),
     };
     let picks = files::picks_in(&state.join("usage"), &home);
-    let (searches, spotlight) = searches(&home, &index, &picks);
+    let (searches, complete, spotlight) = searches(&home, &index, &picks);
     let changes = freshness(&home, &index);
     let index_bytes = index.with(Names::bytes).unwrap_or(0);
     let footprint = memory::own_footprint();
@@ -43,6 +43,7 @@ pub fn measure(home: &str, state: &Path, quick: bool) -> Measured {
     Measured {
         ready: Ok(ready),
         searches,
+        complete,
         spotlight,
         changes,
         drift,
@@ -81,27 +82,46 @@ fn ready(index: &names::Index, started: Instant) -> Result<Ready, String> {
     ))
 }
 
+type Timed = Vec<(String, f64)>;
+
+fn answered(
+    query: &str,
+    home: &str,
+    index: &names::Index,
+    picks: &raiden_core::files::Picks,
+    part: files::Part,
+) -> bool {
+    let lifts = picks.lifts(query, crate::picks::now());
+    let outcome = objc2::rc::autoreleasepool(|_| {
+        files::search(query, home, index, &lifts, part, || None::<()>)
+    });
+    matches!(outcome, files::Outcome::Done(answer) if answer.more)
+}
+
 fn searches(
     home: &str,
     index: &names::Index,
     picks: &raiden_core::files::Picks,
-) -> (Vec<(String, f64)>, Vec<String>) {
+) -> (Timed, Timed, Vec<String>) {
     let mut timed = Vec::with_capacity(ROUNDS * QUERIES.len());
+    let mut complete = Vec::new();
+    let ms = |started: Instant| started.elapsed().as_secs_f64() * 1000.0;
     for _ in 0..ROUNDS {
         for query in QUERIES {
             let started = Instant::now();
-            let lifts = picks.lifts(query, crate::picks::now());
-            let _ = objc2::rc::autoreleasepool(|_| {
-                files::search(query, home, index, &lifts, || None::<()>)
-            });
-            timed.push((query.to_owned(), started.elapsed().as_secs_f64() * 1000.0));
+            let more = answered(query, home, index, picks, files::Part::First);
+            timed.push((query.to_owned(), ms(started)));
+            if more {
+                answered(query, home, index, picks, files::Part::Whole);
+                complete.push((query.to_owned(), ms(started)));
+            }
         }
     }
     let spotlight = index
         .search("", 0)
         .map(|lookup| lookup.blocked)
         .unwrap_or_default();
-    (timed, spotlight)
+    (timed, complete, spotlight)
 }
 
 struct Scratch(PathBuf);

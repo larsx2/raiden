@@ -21,6 +21,7 @@ mod sizes;
 mod spotlight;
 mod terminals;
 mod typeahead;
+mod used;
 mod wake;
 
 use std::io::Write as _;

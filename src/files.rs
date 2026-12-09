@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::ffi::{CStr, CString, c_void};
+use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -24,9 +24,7 @@ const SYNCHRONOUS: usize = 1;
 const LONGEST: Duration = Duration::from_secs(2);
 const SLICE: f64 = 0.01;
 const REMEMBERED: usize = 400;
-const SECONDS_FROM_1970_TO_2001: f64 = 978_307_200.0;
-const READS_BETWEEN_LOOKS_FOR_NEWER: usize = 128;
-const LAST_USED: &CStr = c"com.apple.lastuseddate#PS";
+const FIRST_ANSWER_READS_FOR: Duration = Duration::from_millis(3);
 
 #[link(name = "CoreServices", kind = "framework")]
 unsafe extern "C" {
@@ -177,6 +175,13 @@ pub struct Answer {
     query: String,
     files: Vec<FileRow>,
     index_off: bool,
+    pub more: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    First,
+    Whole,
 }
 
 pub enum Outcome<T> {
@@ -198,27 +203,6 @@ fn wait_for(query: &Query, mut newer: impl FnMut() -> Option<()>) -> bool {
     true
 }
 
-fn last_used(path: &str) -> Option<f64> {
-    let path = CString::new(path).ok()?;
-    let mut stamp = [0_u8; 16];
-    let read = unsafe {
-        libc::getxattr(
-            path.as_ptr(),
-            LAST_USED.as_ptr(),
-            stamp.as_mut_ptr().cast(),
-            stamp.len(),
-            0,
-            0,
-        )
-    };
-    if read < 8 {
-        return None;
-    }
-    let seconds = i64::from_le_bytes(stamp[..8].try_into().ok()?);
-    let nanoseconds = i64::from_le_bytes(stamp[8..].try_into().ok()?);
-    Some(seconds as f64 + nanoseconds as f64 / 1e9 - SECONDS_FROM_1970_TO_2001)
-}
-
 fn inside_any(path: &str, folders: &[String]) -> bool {
     folders.iter().any(|folder| {
         path.strip_prefix(folder.as_str())
@@ -234,6 +218,7 @@ struct Gathered {
     found: Vec<Found>,
     files: HashSet<String>,
     ask_spotlight: Vec<String>,
+    dated: bool,
 }
 
 fn picked_but_cut(
@@ -265,6 +250,7 @@ fn gather<T>(
     home: &str,
     index: &Index,
     lifts: &HashMap<String, f32>,
+    until: Option<Instant>,
     newer: &mut impl FnMut() -> Option<T>,
 ) -> Result<Gathered, T> {
     let Some(lookup) = index.search(text, files::GATHERED) else {
@@ -272,6 +258,7 @@ fn gather<T>(
             found: Vec::new(),
             files: HashSet::new(),
             ask_spotlight: vec![home.to_owned()],
+            dated: true,
         });
     };
     let mut hits: Vec<Hit> = lookup
@@ -292,24 +279,29 @@ fn gather<T>(
         .filter(|hit| hit.is_file)
         .map(|hit| hit.path.clone())
         .collect();
-    let mut found = Vec::with_capacity(hits.len());
-    for (at, hit) in hits.into_iter().enumerate() {
-        if at % READS_BETWEEN_LOOKS_FOR_NEWER == READS_BETWEEN_LOOKS_FOR_NEWER - 1
-            && let Some(next) = newer()
-        {
-            return Err(next);
-        }
-        found.push(Found {
-            used_at: (hit.closeness >= lowest)
-                .then(|| last_used(&hit.path))
-                .flatten(),
-            path: hit.path,
-        });
+    let mut dated: Vec<usize> = (0..hits.len())
+        .filter(|at| hits[*at].closeness >= lowest)
+        .collect();
+    dated.sort_by_key(|at| !lifts.contains_key(&hits[*at].path));
+    let paths: Vec<&str> = dated.iter().map(|at| hits[*at].path.as_str()).collect();
+    let read = index.used.of(&paths, until, newer)?;
+    let mut used_at = vec![None; hits.len()];
+    for (at, date) in dated.into_iter().zip(read.dates) {
+        used_at[at] = date;
     }
+    let found = hits
+        .into_iter()
+        .zip(used_at)
+        .map(|(hit, used_at)| Found {
+            path: hit.path,
+            used_at,
+        })
+        .collect();
     Ok(Gathered {
         found,
         files,
         ask_spotlight: lookup.blocked,
+        dated: read.complete,
     })
 }
 
@@ -318,31 +310,35 @@ pub fn search<T>(
     home: &str,
     index: &Index,
     lifts: &HashMap<String, f32>,
+    part: Part,
     mut newer: impl FnMut() -> Option<T>,
 ) -> Outcome<T> {
     let answer = |files: Vec<FileRow>, index_off: bool| Answer {
         query: text.to_owned(),
         files,
         index_off,
+        more: false,
     };
     let Some(spotlight) = files::spotlight_query(text) else {
         return Outcome::Done(answer(Vec::new(), false));
     };
+    let until = (part == Part::First).then(|| Instant::now() + FIRST_ANSWER_READS_FOR);
     let Gathered {
         mut found,
         files,
         ask_spotlight,
-    } = match gather(text, home, index, lifts, &mut newer) {
+        dated,
+    } = match gather(text, home, index, lifts, until, &mut newer) {
         Ok(gathered) => gathered,
         Err(next) => return Outcome::Replaced(next),
     };
     let from_index = ask_spotlight.first().is_none_or(|first| first != home);
     let is_file = |path: &str| files.contains(path) || Path::new(path).is_file();
-    if ask_spotlight.is_empty() {
-        return Outcome::Done(answer(
-            files::ranked(found, text, home, lifts, is_file),
-            false,
-        ));
+    if part == Part::First || ask_spotlight.is_empty() {
+        return Outcome::Done(Answer {
+            more: !dated || !ask_spotlight.is_empty(),
+            ..answer(files::ranked(found, text, home, lifts, is_file), false)
+        });
     }
     let values = unsafe { [kMDItemLastUsedDate] };
     let Some(query) = Query::new(&spotlight, &ask_spotlight, files::GATHERED, &values) else {
@@ -374,11 +370,22 @@ pub fn search<T>(
 struct Request {
     query: String,
     asked: u64,
+    rest: bool,
     reply: oneshot::Sender<Option<Answer>>,
 }
 
+impl Request {
+    fn order(&self) -> (u64, bool) {
+        (self.asked, self.rest)
+    }
+
+    fn part(&self) -> Part {
+        if self.rest { Part::Whole } else { Part::First }
+    }
+}
+
 fn later(current: Request, next: Request) -> Request {
-    let (kept, dropped) = if next.asked > current.asked {
+    let (kept, dropped) = if next.order() > current.order() {
         (next, current)
     } else {
         (current, next)
@@ -394,9 +401,9 @@ fn newest(waiting: &Receiver<Request>, mut current: Request) -> Request {
     current
 }
 
-fn newer_than(waiting: &Receiver<Request>, asked: u64) -> Option<Request> {
+fn newer_than(waiting: &Receiver<Request>, order: (u64, bool)) -> Option<Request> {
     while let Ok(next) = waiting.try_recv() {
-        if next.asked > asked {
+        if next.order() > order {
             return Some(next);
         }
         let _ = next.reply.send(None);
@@ -425,7 +432,7 @@ fn serve(
     picks: &Mutex<Picks>,
 ) {
     let mut next = None;
-    let mut served = 0;
+    let mut served = (0, false);
     loop {
         let request = match next.take() {
             Some(request) => request,
@@ -435,7 +442,7 @@ fn serve(
             },
         };
         let request = newest(waiting, request);
-        if request.asked <= served {
+        if request.order() <= served {
             let _ = request.reply.send(None);
             continue;
         }
@@ -444,13 +451,13 @@ fn serve(
             .unwrap_or_else(PoisonError::into_inner)
             .lifts(&request.query, crate::picks::now());
         let outcome = objc2::rc::autoreleasepool(|_| {
-            search(&request.query, home, index, &lifts, || {
-                newer_than(waiting, request.asked)
+            search(&request.query, home, index, &lifts, request.part(), || {
+                newer_than(waiting, request.order())
             })
         });
         match outcome {
             Outcome::Done(answer) => {
-                served = request.asked;
+                served = request.order();
                 remember(shown, &answer);
                 let _ = request.reply.send(Some(answer));
             }
@@ -526,6 +533,7 @@ pub async fn files(
     files: State<'_, Files>,
     query: String,
     asked: u64,
+    rest: Option<bool>,
 ) -> Result<Option<Answer>, ()> {
     let (reply, answer) = oneshot::channel();
     files
@@ -535,6 +543,7 @@ pub async fn files(
         .send(Request {
             query,
             asked,
+            rest: rest.unwrap_or(false),
             reply,
         })
         .map_err(|_| ())?;
@@ -544,6 +553,7 @@ pub async fn files(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::used::mark_used;
 
     struct Scratch(std::path::PathBuf);
 
@@ -569,6 +579,7 @@ mod tests {
             &home(),
             &Index::default(),
             &HashMap::new(),
+            Part::Whole,
             || None,
         ));
         assert!(answer.files.is_empty());
@@ -582,17 +593,23 @@ mod tests {
             &home(),
             &Index::default(),
             &HashMap::new(),
+            Part::Whole,
             || Some("newer"),
         );
         assert!(matches!(outcome, Outcome::Replaced("newer")) || !index_on());
     }
 
     fn request(query: &str, asked: u64) -> (Request, oneshot::Receiver<Option<Answer>>) {
+        asking(query, asked, false)
+    }
+
+    fn asking(query: &str, asked: u64, rest: bool) -> (Request, oneshot::Receiver<Option<Answer>>) {
         let (reply, answer) = oneshot::channel();
         (
             Request {
                 query: query.to_owned(),
                 asked,
+                rest,
                 reply,
             },
             answer,
@@ -624,9 +641,12 @@ mod tests {
         let (later, _) = request("later", 6);
         sender.send(older).unwrap();
         sender.send(later).unwrap();
-        assert_eq!(newer_than(&waiting, 5).map(|next| next.asked), Some(6));
+        assert_eq!(
+            newer_than(&waiting, (5, true)).map(|next| next.asked),
+            Some(6)
+        );
         assert_eq!(older_answer.blocking_recv(), Ok(None));
-        assert!(newer_than(&waiting, 5).is_none());
+        assert!(newer_than(&waiting, (5, true)).is_none());
     }
 
     #[test]
@@ -671,6 +691,7 @@ mod tests {
                     .map(|at| row(&format!("/f/{at}")))
                     .collect(),
                 index_off: false,
+                more: false,
             },
         );
         let paths = shown.lock().unwrap();
@@ -697,7 +718,7 @@ mod tests {
     }
 
     fn gathered(text: &str, home: &str, index: &Index) -> Gathered {
-        match gather(text, home, index, &HashMap::new(), &mut || None::<()>) {
+        match gather(text, home, index, &HashMap::new(), None, &mut || None::<()>) {
             Ok(gathered) => gathered,
             Err(()) => panic!("nothing newer was asked"),
         }
@@ -718,29 +739,12 @@ mod tests {
         let started = Instant::now();
         while index.search("anything", 1).is_none() {
             assert!(
-                started.elapsed() < Duration::from_secs(10),
+                started.elapsed() < Duration::from_secs(60),
                 "the index never got ready"
             );
             std::thread::sleep(Duration::from_millis(20));
         }
         index
-    }
-
-    fn mark_used(path: &Path, seconds: i64) {
-        let path = CString::new(path.to_str().unwrap()).unwrap();
-        let mut stamp = [0_u8; 16];
-        stamp[..8].copy_from_slice(&seconds.to_le_bytes());
-        let set = unsafe {
-            libc::setxattr(
-                path.as_ptr(),
-                LAST_USED.as_ptr(),
-                stamp.as_ptr().cast(),
-                stamp.len(),
-                0,
-                0,
-            )
-        };
-        assert_eq!(set, 0);
     }
 
     #[test]
@@ -763,6 +767,7 @@ mod tests {
                 &home,
                 &index,
                 &HashMap::new(),
+                Part::Whole,
                 || None,
             ))
             .files
@@ -788,7 +793,14 @@ mod tests {
         mark_used(&scratch.0.join("b/report.txt"), 1_800_000_000);
         mark_used(&scratch.0.join("c/report.txt"), 1_700_000_000);
         let index = ready_index(&home, &scratch.0.with_file_name("state"));
-        let answer = rows(search("report", &home, &index, &HashMap::new(), || None));
+        let answer = rows(search(
+            "report",
+            &home,
+            &index,
+            &HashMap::new(),
+            Part::Whole,
+            || None,
+        ));
         let folders: Vec<&str> = answer.files.iter().map(|row| row.folder.as_str()).collect();
         assert!(!answer.index_off);
         assert_eq!(answer.files[0].icon, ".txt");
@@ -812,12 +824,19 @@ mod tests {
         std::fs::write(&deep, "").unwrap();
         mark_used(&deep, 1_800_000_000);
         let index = ready_index(&home, &scratch.0.with_file_name("state"));
-        let answer = rows(search("readme", &home, &index, &HashMap::new(), || None));
+        let answer = rows(search(
+            "readme",
+            &home,
+            &index,
+            &HashMap::new(),
+            Part::Whole,
+            || None,
+        ));
         assert_eq!(Path::new(&answer.files[0].path), deep);
     }
 
     #[test]
-    fn folders_macos_keeps_closed_are_asked_of_spotlight_instead_of_the_index() {
+    fn folders_macos_keeps_closed_are_spotlight_instead_of_the_index() {
         let (scratch, home) = scratch_home("closed");
         let documents = scratch.0.join("Documents");
         std::fs::create_dir_all(&documents).unwrap();
@@ -840,13 +859,121 @@ mod tests {
     }
 
     #[test]
-    fn last_used_dates_are_on_spotlights_clock() {
-        let (scratch, _) = scratch_home("clock");
-        let file = scratch.0.join("x.txt");
-        std::fs::write(&file, "").unwrap();
-        mark_used(&file, 978_307_200 + 1000);
-        assert_eq!(last_used(file.to_str().unwrap()), Some(1000.0));
-        assert_eq!(last_used(scratch.0.join("missing").to_str().unwrap()), None);
+    fn the_quick_answer_comes_from_the_index_and_says_spotlight_has_more() {
+        let (scratch, home) = scratch_home("quick");
+        let documents = scratch.0.join("Documents");
+        std::fs::create_dir_all(&documents).unwrap();
+        std::fs::write(documents.join("contract.pdf"), "").unwrap();
+        std::fs::write(scratch.0.join("contract notes.txt"), "").unwrap();
+        let closed = Closed::new(&documents);
+        let index = ready_index(&home, &scratch.0.with_file_name("state"));
+        let quick = rows(search(
+            "contract",
+            &home,
+            &index,
+            &HashMap::new(),
+            Part::First,
+            || None,
+        ));
+        let whole = rows(search(
+            "contract",
+            &home,
+            &index,
+            &HashMap::new(),
+            Part::Whole,
+            || None,
+        ));
+        drop(closed);
+        let names: Vec<&str> = quick.files.iter().map(|row| row.name.as_str()).collect();
+        assert_eq!(names, ["contract notes.txt"]);
+        assert!(quick.more);
+        assert!(!whole.more);
+    }
+
+    #[test]
+    fn a_quick_answer_needs_no_more_when_the_index_reads_everything() {
+        let (scratch, home) = scratch_home("whole");
+        std::fs::write(scratch.0.join("contract notes.txt"), "").unwrap();
+        let index = ready_index(&home, &scratch.0.with_file_name("state"));
+        let quick = rows(search(
+            "contract",
+            &home,
+            &index,
+            &HashMap::new(),
+            Part::First,
+            || None,
+        ));
+        assert_eq!(quick.files.len(), 1);
+        assert!(!quick.more);
+    }
+
+    #[test]
+    fn the_rest_of_an_answer_follows_its_quick_part_until_the_next_query() {
+        let (sender, waiting) = channel();
+        let worker = std::thread::spawn(move || {
+            serve(
+                &waiting,
+                "/nowhere",
+                &Index::default(),
+                &Shown::default(),
+                &Mutex::default(),
+            );
+        });
+        let (quick, quick_answer) = asking("ab", 7, false);
+        sender.send(quick).unwrap();
+        assert!(quick_answer.blocking_recv().unwrap().is_some());
+        let (rest, rest_answer) = asking("ab", 7, true);
+        sender.send(rest).unwrap();
+        assert!(rest_answer.blocking_recv().unwrap().is_some());
+        let (stale, stale_answer) = asking("ab", 7, true);
+        sender.send(stale).unwrap();
+        assert_eq!(stale_answer.blocking_recv(), Ok(None));
+        drop(sender);
+        worker.join().unwrap();
+        let (sender, waiting) = channel();
+        let (rest, rest_answer) = asking("abc", 8, true);
+        let (next, _) = asking("abcd", 9, false);
+        sender.send(rest).unwrap();
+        sender.send(next).unwrap();
+        let kept = newest(&waiting, waiting.recv().unwrap());
+        assert_eq!(kept.order(), (9, false));
+        assert_eq!(rest_answer.blocking_recv(), Ok(None));
+    }
+
+    #[test]
+    fn a_file_opened_again_moves_up_once_the_index_hears_of_it() {
+        let (scratch, home) = scratch_home("reopened");
+        for name in ["a/plan.txt", "b/plan.txt"] {
+            let path = scratch.0.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "").unwrap();
+        }
+        mark_used(&scratch.0.join("a/plan.txt"), 1_700_000_000);
+        let index = ready_index(&home, &scratch.0.with_file_name("state"));
+        let first = || {
+            rows(search(
+                "plan",
+                &home,
+                &index,
+                &HashMap::new(),
+                Part::First,
+                || None,
+            ))
+            .files[0]
+                .folder
+                .clone()
+        };
+        assert!(first().ends_with("/a"));
+        std::thread::sleep(Duration::from_secs(2));
+        mark_used(&scratch.0.join("b/plan.txt"), 1_800_000_000);
+        let started = Instant::now();
+        while !first().ends_with("/b") {
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "the new date was never read"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
     #[test]
@@ -871,12 +998,43 @@ mod tests {
         }
         let index = ready_index(&home, &scratch.0.with_file_name("state"));
         let mut asked = 0;
-        let outcome = gather("draft", &home, &index, &HashMap::new(), &mut || {
+        let outcome = gather("draft", &home, &index, &HashMap::new(), None, &mut || {
             asked += 1;
             Some("draft 3")
         });
         assert!(matches!(outcome, Err("draft 3")));
         assert_eq!(asked, 1);
+    }
+
+    #[test]
+    fn a_picked_file_has_its_date_read_first_when_time_runs_short() {
+        let (scratch, home) = scratch_home("picked-first");
+        for at in 0..400 {
+            std::fs::write(scratch.0.join(format!("draft {at}.txt")), "").unwrap();
+        }
+        let deep = scratch.0.join("work/clients/acme/draft final.txt");
+        std::fs::create_dir_all(deep.parent().unwrap()).unwrap();
+        std::fs::write(&deep, "").unwrap();
+        mark_used(&deep, 1_800_000_000);
+        let index = ready_index(&home, &scratch.0.with_file_name("state"));
+        let lifts = lifted(&deep, "draft");
+        let Ok(gathered) = gather(
+            "draft",
+            &home,
+            &index,
+            &lifts,
+            Some(Instant::now()),
+            &mut || None::<()>,
+        ) else {
+            panic!("nothing newer was asked");
+        };
+        assert!(!gathered.dated);
+        let picked = gathered
+            .found
+            .iter()
+            .find(|found| Path::new(&found.path) == deep)
+            .unwrap();
+        assert!(picked.used_at.is_some());
     }
 
     fn lifted(path: &Path, text: &str) -> HashMap<String, f32> {
@@ -900,7 +1058,9 @@ mod tests {
         let index = ready_index(&home, &scratch.0.with_file_name("state"));
         let mut lifts = lifted(&deep, "report");
         lifts.extend(lifted(&gone, "report"));
-        let answer = rows(search("report", &home, &index, &lifts, || None));
+        let answer = rows(search("report", &home, &index, &lifts, Part::Whole, || {
+            None
+        }));
         assert_eq!(Path::new(&answer.files[0].path), deep);
         assert_eq!(answer.files[0].icon, ".txt");
         assert!(answer.files.iter().all(|row| Path::new(&row.path) != gone));
@@ -964,7 +1124,7 @@ mod tests {
         let timed = |picks: &Picks, query: &str| {
             let started = Instant::now();
             let lifts = picks.lifts(query, crate::picks::now());
-            let _ = rows(search(query, &home, &index, &lifts, || None));
+            let _ = rows(search(query, &home, &index, &lifts, Part::Whole, || None));
             started.elapsed()
         };
         let spread = |mut took: Vec<Duration>| {
@@ -1001,9 +1161,94 @@ mod tests {
             &home,
             &index,
             &HashMap::new(),
+            Part::Whole,
             || None,
         ));
         assert_eq!(answer.files.len(), 1);
         assert_eq!(answer.files[0].folder, "~");
+    }
+
+    const TYPED: [&str; 10] = [
+        "report", "notes", "readme", "budget", "invoice", "main.rs", "photo", "draft", "index.ts",
+        "zzzqqq",
+    ];
+
+    fn huge_home(label: &str) -> (Scratch, String) {
+        let (scratch, home) = scratch_home(label);
+        let names = [
+            "report.txt",
+            "report draft.txt",
+            "old report.txt",
+            "notes.md",
+            "index.ts",
+            "README.md",
+            "budget.xlsx",
+            "invoice.pdf",
+            "main.rs",
+            "photo.jpg",
+        ];
+        std::thread::scope(|scope| {
+            for part in 0..8 {
+                let root = &scratch.0;
+                scope.spawn(move || {
+                    for folder in (part..18_000).step_by(8) {
+                        let at = root.join(format!("area-{}/project-{folder}", folder % 300));
+                        std::fs::create_dir_all(&at).unwrap();
+                        for (place, name) in names.iter().enumerate() {
+                            let file = at.join(name);
+                            std::fs::write(&file, "").unwrap();
+                            if (folder + place) % 5 == 0 {
+                                mark_used(&file, 1_700_000_000 + (folder * 10 + place) as i64);
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        (scratch, home)
+    }
+
+    fn percentile_95(mut took: Vec<Duration>) -> Duration {
+        took.sort();
+        took[took.len() * 95 / 100]
+    }
+
+    #[test]
+    #[ignore = "writes 200,000 files; run in release with --ignored --nocapture"]
+    fn first_answers_on_a_home_of_two_hundred_thousand_entries_come_within_8_ms() {
+        let (scratch, home) = huge_home("huge");
+        let index = ready_index(&home, &scratch.0.with_file_name("state"));
+        let entries = index.with(raiden_core::names::Names::len).unwrap_or(0);
+        let asked = |text: &str, part: Part| {
+            let started = Instant::now();
+            let answer = rows(search(text, &home, &index, &HashMap::new(), part, || None));
+            (answer, started.elapsed())
+        };
+        let mut first = Vec::new();
+        let mut whole = Vec::new();
+        let mut changed = 0;
+        for _ in 0..3 {
+            for word in TYPED {
+                for end in 3..=word.len() {
+                    let (quick, took) = asked(&word[..end], Part::First);
+                    first.push(took);
+                    if quick.more {
+                        let (all, rest) = asked(&word[..end], Part::Whole);
+                        whole.push(took + rest);
+                        changed += usize::from(all.files != quick.files);
+                    }
+                }
+            }
+        }
+        let p95 = percentile_95(first.clone());
+        eprintln!(
+            "{entries} entries, {} searches: first answers p95 {p95:?}, slowest {:?}; {} had \
+             more, whole within {:?}, {changed} with other rows",
+            first.len(),
+            first.iter().max().unwrap(),
+            whole.len(),
+            whole.iter().max()
+        );
+        assert!(p95 < Duration::from_millis(8), "p95 {p95:?}");
     }
 }
