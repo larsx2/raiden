@@ -100,6 +100,8 @@ pub async fn open_file(
     app: AppHandle,
     files: State<'_, Files>,
     path: String,
+    query: String,
+    row: usize,
 ) -> Result<(), String> {
     if !was_found(&files, &path) {
         return Err(format!(
@@ -115,7 +117,10 @@ pub async fn open_file(
     })
     .map_err(|error| error.to_string())?;
     match tokio::time::timeout(std::time::Duration::from_secs(5), receiver).await {
-        Ok(Ok(true)) => Ok(()),
+        Ok(Ok(true)) => {
+            files.picked(&path, query, row);
+            Ok(())
+        }
         _ => Err(format!("macOS did not open {path}.")),
     }
 }

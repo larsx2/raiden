@@ -1,11 +1,15 @@
 use std::cmp::Ordering;
+use std::collections::HashMap;
 
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
 
+use crate::{search, usage};
+
 pub const SHORTEST: usize = 3;
 pub const SHOWN: usize = 8;
 pub const GATHERED: usize = 5000;
+const CLOSENESS_STEP: f32 = 2.5;
 
 const PACKAGES: [&str; 12] = [
     "app",
@@ -270,13 +274,82 @@ fn depth(path: &str) -> usize {
     path.matches('/').count()
 }
 
+#[derive(Debug, Default)]
+pub struct Picks {
+    home: String,
+    by_path: HashMap<String, Picked>,
+}
+
+#[derive(Debug)]
+struct Picked {
+    name: String,
+    picks: Vec<usage::Pick>,
+}
+
+impl Picks {
+    pub fn new(home: &str) -> Self {
+        Self {
+            home: home.to_owned(),
+            by_path: HashMap::new(),
+        }
+    }
+
+    pub fn add(&mut self, pick: &usage::Pick) {
+        if !kept(&pick.path, &self.home) {
+            return;
+        }
+        self.by_path
+            .entry(pick.path.clone())
+            .or_insert_with(|| Picked {
+                name: fold(name_of(&pick.path)),
+                picks: Vec::new(),
+            })
+            .picks
+            .push(usage::Pick {
+                query: pick.query.trim().to_lowercase(),
+                ..pick.clone()
+            });
+    }
+
+    /// ```
+    /// use raiden_core::files::Picks;
+    /// use raiden_core::usage::Pick;
+    /// let mut picks = Picks::new("/Users/me");
+    /// for path in ["/Users/me/Plan.md", "/Applications/Plan.app"] {
+    ///     picks.add(&Pick { at_seconds: 0, row: 0, query: "plan".into(), path: path.into() });
+    /// }
+    /// let lifts = picks.lifts("plan", 86_400);
+    /// assert_eq!(lifts.keys().collect::<Vec<_>>(), ["/Users/me/Plan.md"]);
+    /// assert!(picks.lifts("notes", 86_400).is_empty());
+    /// ```
+    pub fn lifts(&self, query: &str, now_seconds: u64) -> HashMap<String, f32> {
+        let words: Vec<String> = words(query).into_iter().map(fold).collect();
+        if words.is_empty() {
+            return HashMap::new();
+        }
+        self.by_path
+            .iter()
+            .filter(|(_, picked)| words.iter().all(|word| picked.name.contains(word.as_str())))
+            .map(|(path, picked)| {
+                let ages = picked
+                    .picks
+                    .iter()
+                    .map(|pick| (pick.query.as_str(), usage::age_days(pick, now_seconds)));
+                (path.clone(), search::learned(ages, query))
+            })
+            .collect()
+    }
+}
+
 /// ```
+/// use std::collections::HashMap;
 /// use raiden_core::files::{ranked, Found};
 /// let found = |path: &str| Found { path: path.into(), used_at: None };
 /// let rows = ranked(
 ///     vec![found("/Users/me/Code/old-AGENTS.md.bak"), found("/Users/me/Code/lantern/AGENTS.md")],
 ///     "agents.md",
 ///     "/Users/me",
+///     &HashMap::new(),
 ///     |_| true,
 /// );
 /// assert_eq!(rows[0].path, "/Users/me/Code/lantern/AGENTS.md");
@@ -286,16 +359,21 @@ pub fn ranked(
     found: Vec<Found>,
     query: &str,
     home: &str,
+    lifts: &HashMap<String, f32>,
     is_file: impl Fn(&str) -> bool,
 ) -> Vec<FileRow> {
-    let mut scored: Vec<(u8, Found)> = found
+    let mut scored: Vec<(f32, Found)> = found
         .into_iter()
         .filter(|item| kept(&item.path, home))
-        .map(|item| (closeness(name_of(&item.path), query), item))
+        .map(|item| {
+            let close = f32::from(closeness(name_of(&item.path), query));
+            let lift = lifts.get(&item.path).copied().unwrap_or(0.0);
+            (close * CLOSENESS_STEP + lift, item)
+        })
         .collect();
-    scored.sort_by(|(a_close, a), (b_close, b)| {
-        b_close
-            .cmp(a_close)
+    scored.sort_by(|(a_score, a), (b_score, b)| {
+        b_score
+            .total_cmp(a_score)
             .then_with(|| {
                 b.used_at
                     .unwrap_or(f64::NEG_INFINITY)
@@ -424,6 +502,7 @@ mod tests {
             ],
             "agents.md",
             HOME,
+            &HashMap::new(),
             |_| true,
         );
         assert_eq!(
@@ -448,6 +527,7 @@ mod tests {
             ],
             "notes.md",
             HOME,
+            &HashMap::new(),
             |_| true,
         );
         assert_eq!(
@@ -468,12 +548,89 @@ mod tests {
             .collect();
         all.push(found("/Users/me/notes 0.md", None));
         all.push(found("/Users/me/Library/notes.md", None));
-        let rows = ranked(all, "notes", HOME, |_| true);
+        let rows = ranked(all, "notes", HOME, &HashMap::new(), |_| true);
         assert_eq!(rows.len(), SHOWN);
         assert!(rows.iter().all(|row| !row.path.contains("Library")));
         let mut unique = paths(&rows);
         unique.dedup();
         assert_eq!(unique.len(), SHOWN);
+    }
+
+    const DAY: u64 = 86_400;
+
+    fn picked(at_seconds: u64, query: &str, path: &str) -> usage::Pick {
+        usage::Pick {
+            at_seconds,
+            row: 0,
+            query: query.to_owned(),
+            path: path.to_owned(),
+        }
+    }
+
+    fn ranked_with(picks: &[usage::Pick], query: &str, found: &[&str]) -> Vec<String> {
+        let mut store = Picks::new(HOME);
+        for pick in picks {
+            store.add(pick);
+        }
+        let found = found.iter().map(|path| self::found(path, None)).collect();
+        ranked(found, query, HOME, &store.lifts(query, 100 * DAY), |_| true)
+            .into_iter()
+            .map(|row| row.path)
+            .collect()
+    }
+
+    #[test]
+    fn a_file_picked_for_the_same_text_comes_first_even_against_an_exact_name() {
+        let found = ["/Users/me/plan", "/Users/me/x/myplan.md"];
+        assert_eq!(ranked_with(&[], "plan", &found)[0], "/Users/me/plan");
+        let picks = [picked(99 * DAY, "plan", "/Users/me/x/myplan.md")];
+        assert_eq!(
+            ranked_with(&picks, "plan", &found)[0],
+            "/Users/me/x/myplan.md"
+        );
+        let typed_on = [picked(99 * DAY, "Pla", "/Users/me/x/myplan.md")];
+        assert_eq!(
+            ranked_with(&typed_on, "plan", &found)[0],
+            "/Users/me/x/myplan.md"
+        );
+    }
+
+    #[test]
+    fn a_pick_for_other_text_lifts_less() {
+        let found = ["/Users/me/plan", "/Users/me/x/old plan.md"];
+        let other = [picked(99 * DAY, "old", "/Users/me/x/old plan.md")];
+        assert_eq!(ranked_with(&other, "plan", &found)[0], "/Users/me/plan");
+        let same = [picked(99 * DAY, "plan", "/Users/me/x/old plan.md")];
+        assert_eq!(
+            ranked_with(&same, "plan", &found)[0],
+            "/Users/me/x/old plan.md"
+        );
+    }
+
+    #[test]
+    fn file_picks_fade_with_time() {
+        let found = ["/Users/me/plan", "/Users/me/x/myplan.md"];
+        let old = [picked(0, "plan", "/Users/me/x/myplan.md")];
+        assert_eq!(ranked_with(&old, "plan", &found)[0], "/Users/me/plan");
+    }
+
+    #[test]
+    fn only_picked_files_whose_name_holds_every_word_are_lifted() {
+        let mut picks = Picks::new(HOME);
+        for path in [
+            "/Users/me/Résumé final.pdf",
+            "/Users/me/x/notes.md",
+            "/Users/me/Library/plan.md",
+            "/Applications/Résumé.app",
+            "raiden:settings",
+        ] {
+            picks.add(&picked(DAY, "res", path));
+        }
+        let mut lifted: Vec<String> = picks.lifts("RESUME fin", DAY).into_keys().collect();
+        lifted.sort();
+        assert_eq!(lifted, ["/Users/me/Résumé final.pdf"]);
+        assert!(picks.lifts("x", DAY).is_empty());
+        assert!(picks.lifts("  ", DAY).is_empty());
     }
 
     #[test]
@@ -485,6 +642,7 @@ mod tests {
             ],
             "agents",
             HOME,
+            &HashMap::new(),
             |path| path.ends_with(".md"),
         );
         assert_eq!(

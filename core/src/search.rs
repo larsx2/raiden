@@ -149,20 +149,34 @@ fn match_positions(item: &Item, query: &[char]) -> Vec<usize> {
     found
 }
 
-fn learned(item: &Item, query: &str) -> f32 {
+/// ```
+/// use raiden_core::search::learned;
+/// assert_eq!(learned([], "saf"), 0.0);
+/// assert!(learned([("saf", 1.0)], "safari") > learned([("mail", 1.0)], "safari"));
+/// assert!(learned([("saf", 1.0)], "saf") > learned([("saf", 60.0)], "saf"));
+/// ```
+pub fn learned<'a>(picks: impl IntoIterator<Item = (&'a str, f32)>, query: &str) -> f32 {
     let query = query.trim().to_lowercase();
-    let weight: f32 = item
-        .picks
-        .iter()
-        .map(|pick| {
-            let recency = 0.5_f32.powf(pick.age_days.max(0.0) / HALF_LIFE_DAYS);
+    let weight: f32 = picks
+        .into_iter()
+        .map(|(picked_for, age_days)| {
+            let recency = 0.5_f32.powf(age_days.max(0.0) / HALF_LIFE_DAYS);
             let same = !query.is_empty()
-                && !pick.query.is_empty()
-                && (pick.query.starts_with(&query) || query.starts_with(&pick.query));
+                && !picked_for.is_empty()
+                && (picked_for.starts_with(&query) || query.starts_with(picked_for));
             recency * if same { SAME_QUERY } else { 1.0 }
         })
         .sum();
     HISTORY * weight.ln_1p()
+}
+
+fn learned_for(item: &Item, query: &str) -> f32 {
+    learned(
+        item.picks
+            .iter()
+            .map(|pick| (pick.query.as_str(), pick.age_days)),
+        query,
+    )
 }
 
 impl Catalog {
@@ -204,7 +218,7 @@ impl Catalog {
             .filter_map(|(index, item)| {
                 let score = match_score(item, &letters)?;
                 let score = if letters.is_empty() { 0.0 } else { score };
-                Some((score + learned(item, query), u32::try_from(index).ok()?))
+                Some((score + learned_for(item, query), u32::try_from(index).ok()?))
             })
             .collect();
         found.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
@@ -242,7 +256,7 @@ impl Catalog {
             .iter()
             .enumerate()
             .filter(|(_, item)| !item.picks.is_empty())
-            .filter_map(|(index, item)| Some((learned(item, ""), u32::try_from(index).ok()?)))
+            .filter_map(|(index, item)| Some((learned_for(item, ""), u32::try_from(index).ok()?)))
             .collect();
         used.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
         used.into_iter()
