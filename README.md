@@ -11,8 +11,10 @@
 </p>
 
 <p align="center">
-  <a href="assets/screenshots/search-light.jpg"><img src="assets/screenshots/search-light.jpg#gh-light-mode-only" alt="Raiden searching for “notes”: the Notes app, two files, a folder and Ask AI" width="720"></a>
-  <a href="assets/screenshots/search-dark.jpg"><img src="assets/screenshots/search-dark.jpg#gh-dark-mode-only" alt="Raiden searching for “notes”: the Notes app, two files, a folder and Ask AI" width="720"></a>
+  <a href="assets/screenshots/search-dark.jpg"><picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/search-dark.jpg">
+    <img src="assets/screenshots/search-light.jpg" alt="Raiden searching for “notes”: the Notes app, two files, a folder and Ask AI" width="100%">
+  </picture></a>
 </p>
 
 ---
@@ -59,23 +61,31 @@ in front of you, all without leaving the keyboard.
 - **Two sizes.** <kbd>⌘⇧E</kbd> switches between compact and expanded, and Raiden remembers it.
 
 <p align="center">
-  <a href="assets/screenshots/ask-light.jpg"><img src="assets/screenshots/ask-light.jpg#gh-light-mode-only" alt="An AI answer with a code block, ready to paste into Zed" width="720"></a>
-  <a href="assets/screenshots/ask-dark.jpg"><img src="assets/screenshots/ask-dark.jpg#gh-dark-mode-only" alt="An AI answer with a code block, ready to paste into Zed" width="720"></a>
+  <a href="assets/screenshots/ask-dark.jpg"><picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/ask-dark.jpg">
+    <img src="assets/screenshots/ask-light.jpg" alt="An AI answer with a code block, ready to paste into Zed" width="100%">
+  </picture></a>
 </p>
 
 <p align="center">
-  <a href="assets/screenshots/clipboard-light.jpg"><img src="assets/screenshots/clipboard-light.jpg#gh-light-mode-only" alt="Clipboard history with text, a link, an image and a file" width="720"></a>
-  <a href="assets/screenshots/clipboard-dark.jpg"><img src="assets/screenshots/clipboard-dark.jpg#gh-dark-mode-only" alt="Clipboard history with text, a link, an image and a file" width="720"></a>
+  <a href="assets/screenshots/clipboard-dark.jpg"><picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/clipboard-dark.jpg">
+    <img src="assets/screenshots/clipboard-light.jpg" alt="Clipboard history with text, a link, an image and a file" width="100%">
+  </picture></a>
 </p>
 
 <p align="center">
-  <a href="assets/screenshots/pulls-light.jpg"><img src="assets/screenshots/pulls-light.jpg#gh-light-mode-only" alt="Open pull requests with their checks" width="720"></a>
-  <a href="assets/screenshots/pulls-dark.jpg"><img src="assets/screenshots/pulls-dark.jpg#gh-dark-mode-only" alt="Open pull requests with their checks" width="720"></a>
+  <a href="assets/screenshots/pulls-dark.jpg"><picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/pulls-dark.jpg">
+    <img src="assets/screenshots/pulls-light.jpg" alt="Open pull requests with their checks" width="100%">
+  </picture></a>
 </p>
 
 <p align="center">
-  <a href="assets/screenshots/settings-light.jpg"><img src="assets/screenshots/settings-light.jpg#gh-light-mode-only" alt="Settings: hotkeys, open at login, terminal, Vim keys and where answers come from" width="720"></a>
-  <a href="assets/screenshots/settings-dark.jpg"><img src="assets/screenshots/settings-dark.jpg#gh-dark-mode-only" alt="Settings: hotkeys, open at login, terminal, Vim keys and where answers come from" width="720"></a>
+  <a href="assets/screenshots/settings-dark.jpg"><picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/settings-dark.jpg">
+    <img src="assets/screenshots/settings-light.jpg" alt="Settings: hotkeys, open at login, terminal, Vim keys and where answers come from" width="100%">
+  </picture></a>
 </p>
 
 ## Requirements
