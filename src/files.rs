@@ -249,7 +249,7 @@ fn tier_that_can_show(hits: &[Hit]) -> u8 {
 struct Gathered {
     found: Vec<Found>,
     shapes: HashMap<String, Shape>,
-    ask_spotlight: Vec<String>,
+    ask_spotlight: Arc<[String]>,
     dated: bool,
 }
 
@@ -297,15 +297,11 @@ fn gather<T>(
         return Ok(Gathered {
             found: Vec::new(),
             shapes: HashMap::new(),
-            ask_spotlight: vec![home.to_owned()],
+            ask_spotlight: Arc::from([home.to_owned()]),
             dated: true,
         });
     };
-    let mut hits: Vec<Hit> = lookup
-        .hits
-        .into_iter()
-        .filter(|hit| !inside_any(&hit.path, &lookup.blocked))
-        .collect();
+    let mut hits = lookup.hits;
     let lowest = tier_that_can_show(&hits);
     for (path, shape) in picked_but_cut(lifts, &hits, &lookup.blocked) {
         hits.push(Hit {
@@ -927,7 +923,7 @@ mod tests {
         let index = ready_index(&home, &scratch.0.with_file_name("state"));
         let gathered = gathered("contract", &home, &index);
         drop(closed);
-        assert_eq!(gathered.ask_spotlight, [documents.to_str().unwrap()]);
+        assert_eq!(*gathered.ask_spotlight, [documents.to_str().unwrap()]);
         let paths: Vec<&str> = gathered
             .found
             .iter()
@@ -1067,8 +1063,57 @@ mod tests {
         let index = ready_index(&home, &scratch.0.with_file_name("state"));
         let gathered = gathered("schema", &home, &index);
         drop(closed);
-        assert_eq!(gathered.ask_spotlight, [private.to_string_lossy()]);
+        assert_eq!(*gathered.ask_spotlight, [private.to_string_lossy()]);
         assert_eq!(gathered.found.len(), 1);
+    }
+
+    fn quickest_gather(home: &str, index: &Index) -> Duration {
+        (0..20)
+            .map(|_| {
+                let started = Instant::now();
+                let found = gathered("report", home, index);
+                assert_eq!(found.found.len(), files::GATHERED);
+                started.elapsed()
+            })
+            .min()
+            .unwrap()
+    }
+
+    #[test]
+    fn two_thousand_unreadable_folders_add_little_to_a_search() {
+        use raiden_core::names::Names;
+        let (scratch, home) = scratch_home("many-closed");
+        for folder in 0..60 {
+            let at = scratch.0.join(format!("Work/project {folder}"));
+            std::fs::create_dir_all(&at).unwrap();
+            for file in 0..100 {
+                std::fs::write(at.join(format!("report {file}.txt")), "").unwrap();
+            }
+        }
+        let vaults: Vec<PathBuf> = (0..2000)
+            .map(|folder| {
+                let at = scratch
+                    .0
+                    .join(format!("Locked/area {}/vault {folder}", folder % 40));
+                std::fs::create_dir_all(&at).unwrap();
+                at
+            })
+            .collect();
+        let mut names = Names::build(&home);
+        for vault in &vaults {
+            names.block(vault);
+        }
+        let closed = Index::holding(names);
+        let open = Index::holding(Names::build(&home));
+        assert_eq!(gathered("report", &home, &closed).ask_spotlight.len(), 2000);
+        assert!(gathered("report", &home, &open).ask_spotlight.is_empty());
+        let with = quickest_gather(&home, &closed);
+        let without = quickest_gather(&home, &open);
+        eprintln!("a search with 2,000 unreadable folders took {with:?}, without {without:?}");
+        assert!(
+            with < without * 2 + Duration::from_millis(2),
+            "with 2,000 unreadable folders {with:?}, without {without:?}"
+        );
     }
 
     #[test]

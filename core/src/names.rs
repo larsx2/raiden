@@ -4,6 +4,7 @@ use std::hash::{Hash, Hasher};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirEntryExt, MetadataExt};
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 use std::time::SystemTime;
 
 use memchr::memmem;
@@ -71,6 +72,7 @@ pub struct Names {
     dead: usize,
     withheld: Vec<PathBuf>,
     blocked: BTreeSet<u32>,
+    blocked_paths: OnceLock<Arc<[String]>>,
     generation: u64,
 }
 
@@ -510,14 +512,16 @@ impl Names {
 
     fn mark(&mut self, id: u32, flags: u8) {
         self.flags[id as usize] |= flags;
-        if flags & BLOCKED != 0 {
-            self.blocked.insert(id);
+        if flags & BLOCKED != 0 && self.blocked.insert(id) {
+            self.blocked_paths.take();
         }
     }
 
     fn unblock(&mut self, id: u32) {
         self.flags[id as usize] &= !BLOCKED;
-        self.blocked.remove(&id);
+        if self.blocked.remove(&id) {
+            self.blocked_paths.take();
+        }
     }
 
     fn graft(&mut self, folder: u32, trees: Vec<Tree>) {
@@ -554,7 +558,9 @@ impl Names {
         while let Some(at) = waiting.pop() {
             if self.alive(at) {
                 self.flags[at as usize] &= !ALIVE;
-                self.blocked.remove(&at);
+                if self.blocked.remove(&at) {
+                    self.blocked_paths.take();
+                }
                 self.dead += 1;
             }
             waiting.extend(self.children(at));
@@ -838,10 +844,16 @@ impl Names {
         (id != NONE && !self.withheld_at(id)).then(|| !self.blocked_at(id))
     }
 
-    pub fn blocked(&self) -> Vec<String> {
-        #[cfg(test)]
-        EXAMINED.with(|examined| examined.set(examined.get() + self.blocked.len()));
-        self.blocked.iter().map(|id| self.path(*id)).collect()
+    pub fn blocked(&self) -> &[String] {
+        self.blocked_paths()
+    }
+
+    pub fn blocked_paths(&self) -> &Arc<[String]> {
+        self.blocked_paths.get_or_init(|| {
+            #[cfg(test)]
+            EXAMINED.with(|examined| examined.set(examined.get() + self.blocked.len()));
+            self.blocked.iter().map(|id| self.path(*id)).collect()
+        })
     }
 
     pub fn paths(&self) -> impl Iterator<Item = String> + '_ {
@@ -2269,9 +2281,14 @@ mod tests {
         let documents = home.0.join("Documents");
         let desktop = home.0.join("Desktop");
         let check = |names: &Names, wanted: usize| {
+            assert_eq!(examined_by(names), wanted);
             assert_eq!(names.blocked(), blocked_by_scan(names));
             assert_eq!(names.blocked().len(), wanted);
-            assert_eq!(examined_by(names), wanted);
+            assert_eq!(
+                examined_by(names),
+                0,
+                "the paths were built again unchanged"
+            );
         };
         check(&names, 0);
         set_mode(&private, 0o000);

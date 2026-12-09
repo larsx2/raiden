@@ -233,7 +233,7 @@ fn searches(home: &str, index: &names::Index, picks: &raiden_core::files::Picks)
     }
     let spotlight = index
         .search("", 0)
-        .map(|lookup| lookup.blocked)
+        .map(|lookup| lookup.blocked.to_vec())
         .unwrap_or_default();
     Searched {
         timed,

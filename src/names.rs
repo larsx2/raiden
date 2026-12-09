@@ -118,7 +118,7 @@ type Hook = Arc<dyn Fn(&Path) + Send + Sync>;
 
 pub struct Lookup {
     pub hits: Vec<Hit>,
-    pub blocked: Vec<String>,
+    pub blocked: Arc<[String]>,
 }
 
 enum Order {
@@ -208,18 +208,29 @@ impl Index {
         let withholding = self.withholding();
         let names = self.names();
         names.as_ref().map(|names| {
-            let mut blocked = names.blocked();
-            for folder in &withholding {
-                let folder = folder.to_string_lossy();
-                if !blocked.iter().any(|known| *known == folder) {
-                    blocked.push(folder.into_owned());
+            let mut blocked = Arc::clone(names.blocked_paths());
+            if !withholding.is_empty() {
+                let mut more = blocked.to_vec();
+                for folder in &withholding {
+                    let folder = folder.to_string_lossy();
+                    if !more.iter().any(|known| *known == folder) {
+                        more.push(folder.into_owned());
+                    }
                 }
+                blocked = more.into();
             }
             Lookup {
                 hits: names.search_readable(query, most, &withholding),
                 blocked,
             }
         })
+    }
+
+    #[cfg(test)]
+    pub fn holding(names: Names) -> Self {
+        let index = Self::default();
+        index.set(Some(names));
+        index
     }
 
     pub fn with<T>(&self, look: impl FnOnce(&Names) -> T) -> Option<T> {
@@ -240,7 +251,8 @@ impl Index {
     }
 
     fn blocked(&self) -> Vec<String> {
-        self.with(Names::blocked).unwrap_or_default()
+        self.with(|names| names.blocked().to_vec())
+            .unwrap_or_default()
     }
 
     fn change<T>(&self, change: impl FnOnce(&mut Names) -> T) -> Option<T> {
@@ -1965,7 +1977,7 @@ mod tests {
         assert!(index.applied_withheld().is_empty());
         let found = index.search("secret-plan", 10).unwrap();
         assert!(found.hits.is_empty());
-        assert_eq!(found.blocked, [documents.to_str().unwrap()]);
+        assert_eq!(*found.blocked, [documents.to_str().unwrap()]);
         assert_eq!(index.withheld(), [documents.as_path()]);
         watch.obey();
         assert_eq!(index.applied_withheld(), [documents.as_path()]);
@@ -2274,7 +2286,7 @@ mod tests {
         }
         let index = Index::default();
         index.set(Some(names));
-        let mut blocked = index.search("anything", 1).unwrap().blocked;
+        let mut blocked = index.search("anything", 1).unwrap().blocked.to_vec();
         blocked.sort();
         assert_eq!(
             blocked,
@@ -2377,7 +2389,7 @@ mod tests {
         let found = index.search("old-secret", 10).unwrap();
         std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(found.hits.is_empty());
-        assert_eq!(found.blocked, [private.to_string_lossy()]);
+        assert_eq!(*found.blocked, [private.to_string_lossy()]);
     }
 
     #[test]
