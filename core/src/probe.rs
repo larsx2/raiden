@@ -70,11 +70,14 @@ pub struct Idle {
     pub over: Duration,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Dates {
     pub took: Duration,
     pub cpu: Duration,
     pub bytes: usize,
+    pub count: usize,
+    pub sampled: usize,
+    pub differing: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -284,17 +287,28 @@ pub fn search_line(searches: &[(String, f64)]) -> (String, bool) {
     (line, passed)
 }
 
-pub fn dates_line(dates: Option<Dates>) -> (String, bool) {
-    let line = match dates {
-        Some(dates) => format!(
-            "dates      read every last-used date in {:.1} s using {:.1} s of CPU, keeping {:.1} MB \
-             (no limit)\n",
-            dates.took.as_secs_f64(),
-            dates.cpu.as_secs_f64(),
-            megabytes(dates.bytes as u64)
-        ),
-        None => "dates      the last-used dates were not all read in time (no limit)\n".to_owned(),
+pub fn dates_line(dates: Option<&Dates>) -> (String, bool) {
+    let Some(dates) = dates else {
+        return (
+            "dates      Spotlight gave no last-used dates, so searches read them as they go (no \
+             limit)\n"
+                .to_owned(),
+            true,
+        );
     };
+    let mut line = format!(
+        "dates      Spotlight gave {} last-used dates in {:.2} s using {:.2} s of CPU, keeping {:.1} \
+         KB; {} of {} sampled match the file's own date within 1 s (no limit)\n",
+        dates.count,
+        dates.took.as_secs_f64(),
+        dates.cpu.as_secs_f64(),
+        dates.bytes as f64 / 1024.0,
+        dates.sampled - dates.differing.len(),
+        dates.sampled
+    );
+    for differing in dates.differing.iter().take(EXAMPLES) {
+        let _ = writeln!(line, "{INDENT}{differing}");
+    }
     (line, true)
 }
 
@@ -434,7 +448,7 @@ pub fn files(measured: &Measured) -> Outcome {
     let lines = [
         build_line(ready),
         search_line(&measured.searches),
-        dates_line(measured.dates),
+        dates_line(measured.dates.as_ref()),
         complete_line(&measured.complete, measured.reordered, &measured.spotlight),
         freshness_line(&measured.changes),
         drift_line(measured.drift.as_ref(), SECOND_LOOK),
@@ -669,9 +683,12 @@ mod tests {
             .collect();
         measured.reordered = 3;
         measured.dates = Some(Dates {
-            took: Duration::from_millis(4200),
-            cpu: Duration::from_millis(3100),
-            bytes: 6 * 1024 * 1024,
+            took: Duration::from_millis(230),
+            cpu: Duration::from_millis(40),
+            bytes: 64 * 1024,
+            count: 897,
+            sampled: 200,
+            differing: vec!["differs by 3600 s: /Users/me/a.pdf".to_owned()],
         });
         let outcome = files(&measured);
         assert_eq!(outcome.code, 0, "{}", outcome.output);
@@ -681,8 +698,9 @@ mod tests {
              within 349.0 ms, slowest 399.0 ms for \"query 99\", over 100 searches that had more, \
              of which 3 reordered the first answer's rows (no limit)\n"
             ) && outcome.output.contains(
-                "dates      read every last-used date in 4.2 s using 3.1 s of CPU, keeping 6.0 MB \
-                 (no limit)\n"
+                "dates      Spotlight gave 897 last-used dates in 0.23 s using 0.04 s of CPU, \
+                 keeping 64.0 KB; 199 of 200 sampled match the file's own date within 1 s (no \
+                 limit)\n           differs by 3600 s: /Users/me/a.pdf\n"
             ),
             "{}",
             outcome.output
@@ -692,7 +710,7 @@ mod tests {
                 .0
                 .contains("every first answer was already whole")
         );
-        assert!(dates_line(None).0.contains("not all read in time"));
+        assert!(dates_line(None).0.contains("searches read them as they go"));
     }
 
     #[test]

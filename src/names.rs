@@ -188,7 +188,12 @@ impl Index {
     }
 
     fn refresh(&self, path: &Path, deep: Option<SystemTime>) -> bool {
-        self.used.forget(path, deep.is_some());
+        let withheld: Vec<String> = self
+            .withheld()
+            .iter()
+            .map(|folder| folder.to_string_lossy().into_owned())
+            .collect();
+        self.used.forget(path, deep.is_some(), &withheld);
         let changes = {
             let names = self.names.read().unwrap_or_else(PoisonError::into_inner);
             match names.as_ref() {

@@ -24,6 +24,8 @@ const SYNCHRONOUS: usize = 1;
 const LONGEST: Duration = Duration::from_secs(2);
 const SLICE: f64 = 0.01;
 const REMEMBERED: usize = 400;
+const LAST_USED_QUERY: &str = "kMDItemLastUsedDate == *";
+const MOST_LAST_USED: usize = 1_000_000;
 const FIRST_ANSWER_READS_UNTIL: Duration = Duration::from_millis(3);
 
 #[link(name = "CoreServices", kind = "framework")]
@@ -155,6 +157,21 @@ fn index_on_now() -> bool {
         &[],
     )
     .is_some_and(|query| query.start(SYNCHRONOUS) && query.count() > 0)
+}
+
+pub fn last_used_dates(folders: &[String]) -> Option<Vec<(String, f64)>> {
+    let values = unsafe { [kMDItemLastUsedDate] };
+    let query = Query::new(LAST_USED_QUERY, folders, MOST_LAST_USED, &values)?;
+    if !query.start(SYNCHRONOUS) {
+        return None;
+    }
+    Some(
+        query
+            .found()
+            .into_iter()
+            .filter_map(|found| Some((found.path, found.used_at?)))
+            .collect(),
+    )
 }
 
 pub fn index_on() -> bool {
@@ -769,7 +786,7 @@ mod tests {
     fn warm_index(home: &str, state: &Path) -> Arc<Index> {
         let index = ready_index(home, state);
         let started = Instant::now();
-        while index.used.warming() {
+        while index.used.busy() {
             assert!(
                 started.elapsed() < Duration::from_secs(60),
                 "the dates were never all read"
@@ -1058,7 +1075,7 @@ mod tests {
     }
 
     #[test]
-    fn once_every_date_is_read_the_first_answer_needs_no_time_for_them() {
+    fn once_spotlight_has_given_the_dates_the_first_answer_needs_no_time_for_them() {
         let (scratch, home) = scratch_home("warm");
         for at in 0..2000 {
             std::fs::write(scratch.0.join(format!("report {at}.txt")), "").unwrap();
@@ -1068,6 +1085,9 @@ mod tests {
         std::fs::write(&deep, "").unwrap();
         mark_used(&deep, 1_800_000_000);
         let index = warm_index(&home, &scratch.0.with_file_name("state"));
+        index
+            .used
+            .seeded_from(&[(deep.to_str().unwrap(), 1_800_000_000.0)]);
         let Ok(gathered) = gather(
             "report",
             &home,
@@ -1254,7 +1274,7 @@ mod tests {
         "zzzqqq",
     ];
 
-    fn huge_home(label: &str) -> (Scratch, String) {
+    fn huge_home(label: &str) -> (Scratch, String, Vec<(String, f64)>) {
         let (scratch, home) = scratch_home(label);
         let names = [
             "report.txt",
@@ -1268,9 +1288,11 @@ mod tests {
             "main.rs",
             "photo.jpg",
         ];
+        let marked = std::sync::Mutex::new(Vec::new());
         std::thread::scope(|scope| {
             for part in 0..8 {
                 let root = &scratch.0;
+                let marked = &marked;
                 scope.spawn(move || {
                     for folder in (part..18_000).step_by(8) {
                         let at = root.join(format!("area-{}/project-{folder}", folder % 300));
@@ -1279,14 +1301,19 @@ mod tests {
                             let file = at.join(name);
                             std::fs::write(&file, "").unwrap();
                             if (folder + place) % 5 == 0 {
-                                mark_used(&file, 1_700_000_000 + (folder * 10 + place) as i64);
+                                let seconds = 1_700_000_000 + (folder * 10 + place) as i64;
+                                mark_used(&file, seconds);
+                                marked.lock().unwrap().push((
+                                    file.to_string_lossy().into_owned(),
+                                    seconds as f64 - 978_307_200.0,
+                                ));
                             }
                         }
                     }
                 });
             }
         });
-        (scratch, home)
+        (scratch, home, marked.into_inner().unwrap())
     }
 
     fn percentile_95(mut took: Vec<Duration>) -> Duration {
@@ -1296,14 +1323,19 @@ mod tests {
 
     #[test]
     #[ignore = "writes 200,000 files; run in release with --ignored --nocapture"]
-    fn first_answers_on_a_warm_home_of_two_hundred_thousand_entries_are_whole_within_8_ms() {
-        let (scratch, home) = huge_home("huge");
+    fn first_answers_on_a_seeded_home_of_two_hundred_thousand_entries_are_whole_within_8_ms() {
+        let (scratch, home, marked) = huge_home("huge");
         let index = ready_index(&home, &scratch.0.with_file_name("state"));
-        let warming = Instant::now();
-        while index.used.warming() {
+        while index.used.busy() {
             std::thread::sleep(Duration::from_millis(10));
         }
-        let warmed = warming.elapsed();
+        let seeding = Instant::now();
+        let marked: Vec<(&str, f64)> = marked
+            .iter()
+            .map(|(path, used)| (path.as_str(), *used))
+            .collect();
+        index.used.seeded_from(&marked);
+        let warmed = seeding.elapsed();
         let entries = index.with(raiden_core::names::Names::len).unwrap_or(0);
         let asked = |text: &str, part: Part| {
             let started = Instant::now();
@@ -1330,8 +1362,9 @@ mod tests {
         }
         let p95 = percentile_95(first.clone());
         eprintln!(
-            "{entries} entries, dates read in {warmed:?}, {} searches: first answers p95 \
+            "{entries} entries, {} dates seeded in {warmed:?}, {} searches: first answers p95 \
              {p95:?}, slowest {:?}; {} had more, whole within {:?}, {changed} with other rows",
+            marked.len(),
             first.len(),
             first.iter().max().unwrap(),
             whole.len(),

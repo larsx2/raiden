@@ -4,7 +4,7 @@ use std::time::{Duration, Instant, SystemTime};
 use raiden_core::names::Names;
 use raiden_core::probe::{self, Idle, Measured, Ready, SECOND_LOOK};
 
-use crate::{files, memory, names};
+use crate::{files, memory, names, used};
 
 const QUERIES: [&str; 12] = [
     "doc",
@@ -24,6 +24,7 @@ const ROUNDS: usize = probe::SEARCHES.div_ceil(QUERIES.len());
 const LONGEST_READY: Duration = Duration::from_secs(15 * 60);
 const LONGEST_CHANGE: Duration = Duration::from_secs(10);
 const LOOK_EVERY: Duration = Duration::from_millis(10);
+const SAMPLED: usize = 200;
 
 pub fn measure(home: &str, state: &Path, quick: bool) -> Measured {
     let started = Instant::now();
@@ -37,7 +38,7 @@ pub fn measure(home: &str, state: &Path, quick: bool) -> Measured {
         Ok(ready) => ready,
         Err(why) => return Measured::not_ready(why),
     };
-    let dates = dates(&index);
+    let dates = dates(&home, &index);
     let picks = files::picks_in(&state.join("usage"), &home);
     let Searched {
         timed: searches,
@@ -103,20 +104,51 @@ struct Searched {
     spotlight: Vec<String>,
 }
 
-fn dates(index: &names::Index) -> Option<probe::Dates> {
+fn dates(home: &str, index: &names::Index) -> Option<probe::Dates> {
     let started = Instant::now();
-    let before = cpu_time();
-    while index.used.warming() {
+    while index.used.busy() {
         if started.elapsed() > LONGEST_READY {
             return None;
         }
         std::thread::sleep(LOOK_EVERY);
     }
+    let seeding = index.used.seeding()?;
+    let count = index.used.seeded()?;
+    let (sampled, differing) = sample(home, index);
     Some(probe::Dates {
-        took: started.elapsed(),
-        cpu: cpu_time().saturating_sub(before),
+        took: seeding.took,
+        cpu: seeding.cpu,
         bytes: index.used.bytes(),
+        count,
+        sampled,
+        differing,
     })
+}
+
+fn sample(home: &str, index: &names::Index) -> (usize, Vec<String>) {
+    let withheld = index.withheld();
+    let roots = [home.to_owned(), raiden_core::files::icloud_drive(home)];
+    let found = objc2::rc::autoreleasepool(|_| files::last_used_dates(&roots)).unwrap_or_default();
+    let readable: Vec<(String, f64)> = found
+        .into_iter()
+        .filter(|(path, _)| {
+            raiden_core::files::kept(path, home)
+                && !withheld
+                    .iter()
+                    .any(|folder| Path::new(path).starts_with(folder))
+        })
+        .collect();
+    let step = (readable.len() / SAMPLED).max(1);
+    let picked: Vec<&(String, f64)> = readable.iter().step_by(step).take(SAMPLED).collect();
+    let differing = picked
+        .iter()
+        .filter_map(|(path, spotlight)| match used::last_used(path) {
+            Some(own) if (own - spotlight).abs() <= 1.0 => None,
+            Some(own) => Some(format!("differs by {:.0} s: {path}", own - spotlight)),
+            None => Some(format!("has no date of its own: {path}")),
+        })
+        .collect();
+    (picked.len(), differing)
 }
 
 fn answered(
