@@ -10,6 +10,26 @@ fn xml(text: &str) -> String {
         .replace('>', "&gt;")
 }
 
+pub const TEMPORARY_NOTE: &str =
+    "Move Raiden to Applications first, so it can open at login from there";
+
+/// ```
+/// use raiden_core::login::{agent_plist, program_in};
+/// let program = "/Users/me/Apps & Tools/Raiden.app/Contents/MacOS/Raiden";
+/// assert_eq!(program_in(&agent_plist(program)).as_deref(), Some(program));
+/// assert_eq!(program_in("<plist></plist>"), None);
+/// ```
+pub fn program_in(plist: &str) -> Option<String> {
+    let after = plist.split_once("<key>ProgramArguments</key>")?.1;
+    let value = after.split_once("<string>")?.1.split_once("</string>")?.0;
+    Some(
+        value
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&"),
+    )
+}
+
 /// ```
 /// let plist = raiden_core::login::agent_plist("/Users/me/Applications/Raiden.app/Contents/MacOS/Raiden");
 /// assert!(plist.contains("<string>com.larsx2.raiden.agent</string>"));
