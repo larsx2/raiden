@@ -168,7 +168,7 @@ fn sample(home: &str, index: &names::Index) -> (usize, Vec<String>) {
             raiden_core::files::kept(path, home)
                 && !withheld
                     .iter()
-                    .any(|folder| Path::new(path).starts_with(folder))
+                    .any(|folder| raiden_core::protected::inside(Path::new(path), folder))
         })
         .collect();
     let step = (readable.len() / SAMPLED).max(1);

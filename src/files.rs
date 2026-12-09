@@ -17,6 +17,7 @@ use tokio::sync::oneshot;
 
 use crate::names::Index;
 use raiden_core::names::Hit;
+use raiden_core::protected;
 
 type MDQueryRef = *const c_void;
 
@@ -237,8 +238,8 @@ fn wait_for(query: &Query, mut newer: impl FnMut() -> Option<()>) -> bool {
 
 fn inside_any(path: &str, folders: &[String]) -> bool {
     folders.iter().any(|folder| {
-        path.strip_prefix(folder.as_str())
-            .is_some_and(|rest| rest.starts_with('/'))
+        let (path, folder) = (Path::new(path), Path::new(folder));
+        protected::inside(path, folder) && !protected::same_place(path, folder)
     })
 }
 
@@ -1217,14 +1218,16 @@ mod tests {
             .iter()
             .map(|path| (path.to_string_lossy().into_owned(), 1.0))
             .collect();
-        let blocked = [desktop.to_string_lossy().into_owned()];
         let reads = raiden_core::reads::Watch::new(&desktop);
-        let picked = picked_but_cut(&lifts, &[], &blocked);
-        assert_eq!(reads.reads(), 0);
-        assert_eq!(
-            picked,
-            [(notes.to_string_lossy().into_owned(), Shape::File)]
-        );
+        for blocked in [&desktop, &scratch.0.join("DESKTOP")] {
+            let blocked = [blocked.to_string_lossy().into_owned()];
+            let picked = picked_but_cut(&lifts, &[], &blocked);
+            assert_eq!(reads.reads(), 0);
+            assert_eq!(
+                picked,
+                [(notes.to_string_lossy().into_owned(), Shape::File)]
+            );
+        }
     }
 
     #[test]

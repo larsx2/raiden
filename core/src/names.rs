@@ -11,7 +11,7 @@ use memchr::memmem;
 
 use crate::files;
 use crate::probe::Drift;
-use unicode_normalization::UnicodeNormalization;
+use crate::protected::{self, loosely, same_place};
 
 const NONE: u32 = u32::MAX;
 const MAGIC: &[u8; 8] = b"RAIDENNM";
@@ -352,7 +352,7 @@ impl Names {
     }
 
     pub fn withhold(&mut self, path: &Path) {
-        if !self.withheld.iter().any(|kept| kept == path) {
+        if !self.holds_back(path) {
             self.withheld.push(path.to_owned());
         }
         let id = self.exactly(path);
@@ -375,7 +375,7 @@ impl Names {
     }
 
     pub fn allow(&mut self, path: &Path) {
-        self.withheld.retain(|kept| kept != path);
+        self.withheld.retain(|kept| !same_place(kept, path));
         let id = self.exactly(path);
         if id != NONE {
             self.flags[id as usize] &= !WITHHELD;
@@ -384,7 +384,7 @@ impl Names {
 
     fn exactly(&self, path: &Path) -> u32 {
         let id = self.locate(path);
-        if id != NONE && Path::new(&self.path(id)) == path {
+        if id != NONE && same_place(Path::new(&self.path(id)), path) {
             id
         } else {
             NONE
@@ -396,7 +396,17 @@ impl Names {
     }
 
     fn holds_back(&self, path: &Path) -> bool {
-        self.withheld.iter().any(|kept| kept == path)
+        withholds(&self.withheld, path)
+    }
+
+    pub fn withheld_as_listed(&self) -> Vec<PathBuf> {
+        self.withheld
+            .iter()
+            .map(|path| match self.exactly(path) {
+                NONE => path.clone(),
+                id => PathBuf::from(self.path(id)),
+            })
+            .collect()
     }
 
     fn drive_name(home: &str) -> String {
@@ -1402,16 +1412,22 @@ impl Drift {
     pub fn confirmed(self, live: &Names) -> Self {
         let on_disk = |path: &String| std::fs::symlink_metadata(path).is_ok();
         let held = |path: &String| live.tracks(Path::new(path));
+        let unreadable = live.blocked();
+        let hidden = |path: &String| {
+            unreadable.iter().any(|folder| {
+                path != folder && protected::inside(Path::new(path), Path::new(folder))
+            })
+        };
         let before = self.missing.len() + self.extra.len();
         let missing: Vec<String> = self
             .missing
             .into_iter()
-            .filter(|path| on_disk(path) && !held(path))
+            .filter(|path| !hidden(path) && on_disk(path) && !held(path))
             .collect();
         let extra: Vec<String> = self
             .extra
             .into_iter()
-            .filter(|path| !on_disk(path) && held(path))
+            .filter(|path| !hidden(path) && !on_disk(path) && held(path))
             .collect();
         Self {
             cleared: self.cleared + before - missing.len() - extra.len(),
@@ -1524,8 +1540,8 @@ fn listing(folder: &Path, at_home: bool, device: u64) -> Option<Vec<(Listed, u64
     Some(listed)
 }
 
-fn loosely(name: &str) -> String {
-    name.nfc().flat_map(char::to_lowercase).collect()
+fn withholds(withheld: &[PathBuf], path: &Path) -> bool {
+    withheld.iter().any(|kept| same_place(kept, path))
 }
 
 fn still_a_folder(path: &str) -> bool {
@@ -1602,7 +1618,7 @@ impl<V: Look> Reader<'_, V> {
             .map(|(listed, changed_at)| {
                 if descends(&listed) && !known.contains(&listed) {
                     let inside = path.join(&listed.name);
-                    if self.withheld.contains(&inside) {
+                    if withholds(self.withheld, &inside) {
                         return Tree::withheld(listed);
                     }
                     Tree {
@@ -1635,7 +1651,7 @@ fn read_tree(folder: &Path, at_home: bool, device: u64, withheld: &[PathBuf]) ->
                 return Tree::empty(listed);
             }
             let inside = folder.join(&listed.name);
-            if withheld.contains(&inside) {
+            if withholds(withheld, &inside) {
                 return Tree::withheld(listed);
             }
             Tree {
@@ -2157,6 +2173,36 @@ mod tests {
         assert!(found(&names, "after-a-swap").is_empty());
         assert_eq!(found(&names, "notes"), ["Code/notes.txt"]);
         assert_eq!(names.blocked(), [documents.to_str().unwrap()]);
+    }
+
+    #[test]
+    fn a_withheld_folder_renamed_in_another_case_is_still_withheld() {
+        let home = Home::new("withheld-case");
+        home.file("Documents/Taxes/secret-return.pdf");
+        home.file("Code/notes.txt");
+        let documents = home.0.join("Documents");
+        let renamed = home.0.join("documents");
+        let mut names = Names::build_withholding(home.path(), std::slice::from_ref(&documents));
+        fs::rename(&documents, &renamed).unwrap();
+        forget_listed();
+        names.refresh(&home.0, None);
+        names.refresh(&renamed.join("Taxes"), None);
+        names.refresh(&home.0, Some(SystemTime::UNIX_EPOCH));
+        names.withhold(&documents);
+        assert_eq!(listed_inside(&renamed), Vec::<PathBuf>::new());
+        assert_eq!(listed_inside(&documents), Vec::<PathBuf>::new());
+        assert!(found(&names, "secret").is_empty());
+        assert_eq!(found(&names, "notes"), ["Code/notes.txt"]);
+        assert_eq!(names.withheld(), std::slice::from_ref(&documents));
+        assert_eq!(names.withheld_as_listed(), std::slice::from_ref(&renamed));
+        assert_eq!(names.readable(&renamed), None);
+        names.allow(&renamed);
+        assert!(names.withheld().is_empty());
+        names.refresh(&renamed, None);
+        assert_eq!(
+            found(&names, "secret"),
+            ["documents/Taxes/secret-return.pdf"]
+        );
     }
 
     #[test]
@@ -2837,6 +2883,27 @@ mod tests {
         assert_eq!(found.extra, [path("gone.txt")]);
         assert_eq!(found.entries, 3);
         assert!(fresh.drift(&fresh).is_clear());
+    }
+
+    #[test]
+    fn a_second_look_ignores_names_inside_a_folder_that_cannot_be_read() {
+        let home = Home::new("second-look-locked");
+        home.file("Locked/inside.txt");
+        let locked = home.0.join("Locked");
+        let mut names = Names::build(home.path());
+        set_mode(&locked, 0o000);
+        names.refresh(&locked, None);
+        let inside = format!("{}/inside.txt", locked.display());
+        let confirmed = Drift {
+            missing: vec![format!("{}/unseen.txt", locked.display())],
+            extra: vec![inside],
+            entries: 2,
+            cleared: 0,
+        }
+        .confirmed(&names);
+        set_mode(&locked, 0o755);
+        assert_eq!(names.blocked(), [locked.to_str().unwrap()]);
+        assert!(confirmed.is_clear(), "{confirmed:?}");
     }
 
     #[test]
