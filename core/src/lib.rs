@@ -8,6 +8,7 @@ pub mod crashes;
 pub mod files;
 pub mod folders;
 pub mod login;
+pub mod moving;
 pub mod probe;
 pub mod search;
 pub mod settings;
