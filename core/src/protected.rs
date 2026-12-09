@@ -109,6 +109,7 @@ pub fn full_disk_access(home: &Path) -> bool {
 }
 
 pub fn readable(folder: &Path) -> bool {
+    crate::reads::listing(folder);
     match std::fs::read_dir(folder) {
         Ok(_) => true,
         Err(error) => error.kind() == std::io::ErrorKind::NotFound,
@@ -184,6 +185,17 @@ impl Asking {
             stopping: false,
             problem: None,
         }
+    }
+
+    pub fn answer_for(&self, folder: &Path) -> Option<bool> {
+        self.rows
+            .iter()
+            .find(|row| Path::new(&row.path) == folder)
+            .and_then(|row| match row.state {
+                State::Allowed => Some(true),
+                State::Declined => Some(false),
+                _ => None,
+            })
     }
 
     pub fn rows(&self) -> &[Row] {

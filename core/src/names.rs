@@ -833,6 +833,11 @@ impl Names {
         }
     }
 
+    pub fn readable(&self, path: &Path) -> Option<bool> {
+        let id = self.exactly(path);
+        (id != NONE && !self.withheld_at(id)).then(|| !self.blocked_at(id))
+    }
+
     pub fn blocked(&self) -> Vec<String> {
         #[cfg(test)]
         EXAMINED.with(|examined| examined.set(examined.get() + self.blocked.len()));

@@ -117,28 +117,36 @@ impl FileAccess {
         })
     }
 
-    fn fresh(&self, allowed: Option<&[Folder]>) -> Asking {
+    fn last_run(&self) -> Asking {
+        self.run
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn fresh(&self, allowed: Option<&[Folder]>, last: &Asking) -> Asking {
         Asking::new(
             &self.home,
             &protected::shown(&self.home),
             allowed,
             self.full_disk,
-            protected::readable,
+            |folder| {
+                self.index
+                    .readable(folder)
+                    .or_else(|| last.answer_for(folder))
+                    .unwrap_or(true)
+            },
         )
     }
 
     pub fn view(&self, allowed: impl FnOnce() -> Option<Vec<Folder>>) -> View {
-        let running = self
-            .run
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        let running = self.last_run();
         let allowed = allowed();
         let allowed = allowed.as_deref();
         let shown = if running.asking() {
             running.clone()
         } else {
-            self.fresh(allowed)
+            self.fresh(allowed, &running)
         };
         View {
             choice: choice_of(allowed, self.full_disk),
@@ -167,7 +175,7 @@ impl FileAccess {
         ask: impl FnMut(&Path) -> bool + Send + 'static,
         save: impl FnMut(&[Folder]) -> Result<(), String> + Send + 'static,
     ) -> Option<JoinHandle<()>> {
-        let mut run = self.fresh(allowed.as_deref());
+        let mut run = self.fresh(allowed.as_deref(), &self.last_run());
         if !run.start() || ASKING.swap(true, Ordering::SeqCst) {
             return None;
         }
@@ -274,15 +282,15 @@ fn bring_back(app: &AppHandle) {
 }
 
 #[tauri::command]
-pub fn file_access(app: AppHandle, access: State<'_, FileAccess>) -> View {
-    access.view(|| crate::settings::file_access(&app))
+pub async fn file_access(app: AppHandle, access: State<'_, FileAccess>) -> Result<View, ()> {
+    Ok(access.view(|| crate::settings::file_access(&app)))
 }
 
 #[tauri::command]
-pub fn allow_file_access(app: AppHandle, access: State<'_, FileAccess>) -> View {
+pub async fn allow_file_access(app: AppHandle, access: State<'_, FileAccess>) -> Result<View, ()> {
     let asked = app.clone();
     let saving = app.clone();
-    access
+    Ok(access
         .allow(
             || crate::settings::file_access(&app),
             move |folder| {
@@ -292,7 +300,7 @@ pub fn allow_file_access(app: AppHandle, access: State<'_, FileAccess>) -> View 
             },
             move |now| crate::settings::set_file_access(&saving, now),
         )
-        .0
+        .0)
 }
 
 #[tauri::command]
@@ -570,6 +578,59 @@ mod tests {
         let not_now = self::access(&fresh, false).view(|| Some(Vec::new()));
         assert_eq!(not_now.choice, Choice::NotNow);
         assert!(!not_now.offer);
+    }
+
+    #[test]
+    fn showing_the_folders_never_lists_one() {
+        let scratch = Scratch::new("never-lists");
+        for folder in ["Desktop", "Documents", "Downloads"] {
+            scratch.file(&format!("{folder}/kept.txt"));
+        }
+        let home = scratch.home();
+        let watches: Vec<raiden_core::reads::Watch> = Folder::ALL
+            .iter()
+            .map(|folder| raiden_core::reads::Watch::new(&folder.path(&home)))
+            .collect();
+        let three = vec![Folder::Desktop, Folder::Documents, Folder::Downloads];
+        for full_disk in [false, true] {
+            let view = access(&scratch, full_disk).view(|| Some(three.clone()));
+            assert_eq!(states(&view), [Shown::Allowed; 3]);
+        }
+        let index = names::start_withholding(&home, &scratch.0.join("state"), Vec::new());
+        eventually(&index, "kept", true);
+        let before: Vec<usize> = watches
+            .iter()
+            .map(raiden_core::reads::Watch::reads)
+            .collect();
+        let access = FileAccess::new(index, &home, &scratch.0.join("state"), false);
+        let view = access.view(|| Some(three.clone()));
+        assert_eq!(states(&view), [Shown::Allowed; 3]);
+        let after: Vec<usize> = watches
+            .iter()
+            .map(raiden_core::reads::Watch::reads)
+            .collect();
+        assert_eq!(before, after, "showing the folders listed one");
+        assert!(watches[..3].iter().all(|watch| watch.reads() > 0));
+    }
+
+    #[test]
+    fn a_folder_macos_keeps_closed_shows_as_declined_from_what_the_index_found() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = Scratch::new("declined-from-index");
+        scratch.file("Desktop/shot.png");
+        scratch.file("Code/kept.txt");
+        let home = scratch.home();
+        let desktop = Folder::Desktop.path(&home);
+        std::fs::set_permissions(&desktop, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let index = names::start_withholding(&home, &scratch.0.join("state"), Vec::new());
+        eventually(&index, "kept", true);
+        std::fs::set_permissions(&desktop, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let access = FileAccess::new(index, &home, &scratch.0.join("state"), false);
+        let view = access.view(|| Some(vec![Folder::Desktop, Folder::Downloads]));
+        assert_eq!(
+            states(&view),
+            [Shown::Declined, Shown::Spotlight, Shown::Allowed]
+        );
     }
 
     #[test]

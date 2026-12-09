@@ -286,6 +286,10 @@ impl Index {
         }
     }
 
+    pub fn readable(&self, folder: &Path) -> Option<bool> {
+        self.with(|names| names.readable(folder)).flatten()
+    }
+
     pub fn withheld(&self) -> Vec<PathBuf> {
         let withholding = self.withholding();
         let mut withheld = self.applied_withheld();
