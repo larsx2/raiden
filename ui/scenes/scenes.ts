@@ -78,15 +78,23 @@ export const FIXTURE_CLIPS: FixtureClip[] = [
   },
 ];
 
-export const FIXTURE_FILES: Array<[path: string, icon: string]> = [
-  ["/Users/me/Code/lantern/docs/notes.md", "file-md"],
-  ["/Users/me/Documents/Release notes.txt", "file-txt"],
-  ["/Users/me/Documents/Meeting notes", "file-folder"],
-  ["/Users/me/Code/lantern/AGENTS.md", "file-md"],
-  ["/Users/me/Downloads/Invoice-2026-11.pdf", "file-pdf"],
-  ["/Users/me/Documents/Studio/Invoice template.pages", "file-pages"],
-  ["/Users/me/Code/billing/invoices", "folder"],
-  ["/Users/me/Desktop/Q3 invoice totals.numbers", "file-numbers"],
+export const FIXTURE_FILES: Array<[path: string, key: string, icon: string]> = [
+  ["/Users/me/Code/lantern/docs/notes.md", ".md", "file-md"],
+  ["/Users/me/Documents/Release notes.txt", "public.plain-text", "file-txt"],
+  ["/Users/me/Documents/Meeting notes", "public.folder", "file-folder"],
+  ["/Users/me/Code/lantern/AGENTS.md", ".md", "file-md"],
+  ["/Users/me/Downloads/Invoice-2026-11.pdf", "com.adobe.pdf", "file-pdf"],
+  [
+    "/Users/me/Documents/Studio/Invoice template.pages",
+    "com.apple.iwork.pages.sffpages",
+    "file-pages",
+  ],
+  ["/Users/me/Code/billing/invoices", "/Users/me/Code/billing/invoices", "folder"],
+  [
+    "/Users/me/Desktop/Q3 invoice totals.numbers",
+    "com.apple.iwork.numbers.sffnumbers",
+    "file-numbers",
+  ],
 ];
 
 export const FIXTURE_FOLDERS: Array<[folder: string, name: string, path: string, icon: string]> = [

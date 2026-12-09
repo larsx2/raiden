@@ -51,6 +51,7 @@ unsafe extern "C" {
     fn MDItemCopyAttribute(item: *const c_void, name: CFStringRef) -> CFTypeRef;
     static kMDItemPath: CFStringRef;
     static kMDItemLastUsedDate: CFStringRef;
+    static kMDItemContentType: CFStringRef;
 }
 
 struct Query(CFType);
@@ -131,9 +132,13 @@ impl Query {
                 let used_at = self
                     .typed::<CFDate>(unsafe { kMDItemLastUsedDate }, index)
                     .map(|used| used.abs_time());
+                let kind = self
+                    .typed::<CFString>(unsafe { kMDItemContentType }, index)
+                    .map(|kind| kind.to_string());
                 Some(Found {
                     path: path.to_string(),
                     used_at,
+                    kind,
                 })
             })
             .collect()
@@ -322,6 +327,7 @@ fn gather<T>(
         .map(|(hit, used_at)| Found {
             path: hit.path,
             used_at,
+            kind: None,
         })
         .collect();
     Ok(Gathered {
@@ -361,14 +367,14 @@ pub fn search<T>(
         Err(next) => return Outcome::Replaced(next),
     };
     let from_index = ask_spotlight.first().is_none_or(|first| first != home);
-    let is_file = |path: &str| files.contains(path) || Path::new(path).is_file();
+    let is_file = |path: &str| files.contains(path);
     if part == Part::First || ask_spotlight.is_empty() {
         return Outcome::Done(Answer {
             more: !dated || !ask_spotlight.is_empty(),
             ..answer(files::ranked(found, text, home, lifts, is_file), false)
         });
     }
-    let values = unsafe { [kMDItemLastUsedDate] };
+    let values = unsafe { [kMDItemLastUsedDate, kMDItemContentType] };
     let Some(query) = Query::new(&spotlight, &ask_spotlight, files::GATHERED, &values) else {
         return Outcome::Done(answer(
             files::ranked(found, text, home, lifts, is_file),
@@ -1144,6 +1150,24 @@ mod tests {
 
     fn files_lift(text: &str) -> f32 {
         raiden_core::search::learned([(text, 0.0)], text)
+    }
+
+    #[test]
+    fn a_picked_file_inside_a_withheld_folder_is_left_to_spotlight_and_never_looked_at() {
+        let (scratch, _home) = scratch_home("picked-withheld");
+        let desktop = scratch.0.join("Desktop");
+        std::fs::create_dir_all(&desktop).unwrap();
+        let shot = desktop.join("shot.png");
+        let notes = scratch.0.join("notes.md");
+        std::fs::write(&shot, "").unwrap();
+        std::fs::write(&notes, "").unwrap();
+        let lifts: HashMap<String, f32> = [&shot, &notes]
+            .iter()
+            .map(|path| (path.to_string_lossy().into_owned(), 1.0))
+            .collect();
+        let blocked = [desktop.to_string_lossy().into_owned()];
+        let picked = picked_but_cut(&lifts, &[], &blocked);
+        assert_eq!(picked, [(notes.to_string_lossy().into_owned(), true)]);
     }
 
     #[test]

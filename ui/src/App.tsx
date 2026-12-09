@@ -2250,10 +2250,7 @@ export function App(props: {
                           >
                             {(file) => (
                               <>
-                                <Show
-                                  when={icon(file().path, file().icon)}
-                                  fallback={<span class="icon" />}
-                                >
+                                <Show when={icon(file().icon)} fallback={<span class="icon" />}>
                                   {(url) => <img class="icon" alt="" src={url()} />}
                                 </Show>
                                 <span class="title">

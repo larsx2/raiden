@@ -42,15 +42,10 @@ const shown = fixture === "empty" ? [] : FIXTURE_APPS;
 const HOME = "/Users/me";
 const fixtureFiles =
   fixture === "files"
-    ? FIXTURE_FILES.map(([path]) => {
+    ? FIXTURE_FILES.map(([path, key]) => {
         const name = path.slice(path.lastIndexOf("/") + 1);
         const folder = path.slice(0, path.lastIndexOf("/")).replace(HOME, "~");
-        return {
-          name,
-          path,
-          folder,
-          icon: name.includes(".") ? name.slice(name.lastIndexOf(".")) : path,
-        };
+        return { name, path, folder, icon: key };
       })
     : [];
 const commands: InstalledApp[] =
@@ -96,7 +91,9 @@ const fixtureTerminals: TerminalRow[] = FIXTURE_TERMINALS.map(([id, name, app]) 
 const iconByPath = new Map([
   ...shown.map(([name, icon]): [string, string] => [`/Applications/${name}.app`, icon]),
   ...fixtureTerminals.flatMap(({ id, app }): Array<[string, string]> => (app ? [[app, id]] : [])),
-  ...(fixture === "files" ? FIXTURE_FILES : []),
+  ...(fixture === "files"
+    ? FIXTURE_FILES.map(([, key, icon]): [string, string] => [key, icon])
+    : []),
   ...FIXTURE_FOLDERS.map(([, , path, icon]): [string, string] => [path, icon]),
   [FIXTURE_STATE_FOLDER, "folder"],
 ]);

@@ -336,9 +336,13 @@ async fn apps(
 }
 
 #[tauri::command]
-async fn icon(path: String) -> Result<Option<String>, ()> {
+async fn icon(
+    access: State<'_, file_access::FileAccess>,
+    path: String,
+) -> Result<Option<String>, ()> {
+    let withheld = access.withheld();
     Ok(
-        tauri::async_runtime::spawn_blocking(move || icons::data_url(&path))
+        tauri::async_runtime::spawn_blocking(move || icons::data_url(&path, &withheld))
             .await
             .ok()
             .flatten(),

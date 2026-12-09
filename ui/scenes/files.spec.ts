@@ -72,6 +72,28 @@ test("files come after apps, with the matched letters in bold", async ({ page })
   await expect(page.locator(".row.selected .title")).toHaveText("Notes");
 });
 
+test("files in Desktop, Documents and Downloads get their icons from their kind, never their path", async ({
+  page,
+}) => {
+  await open(page);
+  await page.keyboard.type("invoice");
+  await expect(page.locator(".row .title")).toHaveText([
+    "Invoice-2026-11.pdf",
+    "Invoice template.pages",
+    "invoices",
+    "Q3 invoice totals.numbers",
+    "Ask AI",
+  ]);
+  await expect(page.locator(".row img.icon").first()).toHaveAttribute(
+    "src",
+    "/scenes/icons/file-pdf.png",
+  );
+  const asked = (await sent(page, "icon")).map((call) => String(call.args?.["path"]));
+  const guarded = ["/Users/me/Desktop/", "/Users/me/Documents/", "/Users/me/Downloads/"];
+  expect(asked).toContain("com.adobe.pdf");
+  expect(asked.filter((path) => guarded.some((folder) => path.startsWith(folder)))).toEqual([]);
+});
+
 test("one or two letters search no files", async ({ page }) => {
   await open(page);
   await page.keyboard.type("no");

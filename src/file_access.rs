@@ -74,6 +74,21 @@ impl FileAccess {
         }
     }
 
+    pub fn withheld(&self) -> Vec<PathBuf> {
+        if self.full_disk {
+            return Vec::new();
+        }
+        self.index.with(|_| ()).map_or_else(
+            || {
+                Folder::ALL
+                    .iter()
+                    .map(|folder| folder.path(&self.home))
+                    .collect()
+            },
+            |()| self.index.withheld(),
+        )
+    }
+
     fn offered(&self) -> u32 {
         std::fs::read_to_string(&self.offers)
             .ok()

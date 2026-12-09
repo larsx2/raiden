@@ -42,6 +42,7 @@ const LEFT_OUT_AT_HOME: [&str; 2] = ["Library", "Applications"];
 pub struct Found {
     pub path: String,
     pub used_at: Option<f64>,
+    pub kind: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -347,7 +348,7 @@ impl Picks {
 /// ```
 /// use std::collections::HashMap;
 /// use raiden_core::files::{ranked, Found};
-/// let found = |path: &str| Found { path: path.into(), used_at: None };
+/// let found = |path: &str| Found { path: path.into(), used_at: None, kind: None };
 /// let rows = ranked(
 ///     vec![found("/Users/me/Code/old-AGENTS.md.bak"), found("/Users/me/Code/lantern/AGENTS.md")],
 ///     "agents.md",
@@ -394,7 +395,9 @@ pub fn ranked(
         .map(|(_, _, item)| FileRow {
             name: name_of(&item.path).to_owned(),
             folder: folder_label(&item.path, home),
-            icon: icon_key(&item.path, is_file(&item.path)),
+            icon: item
+                .kind
+                .unwrap_or_else(|| icon_key(&item.path, is_file(&item.path))),
             path: item.path,
         })
         .collect()
@@ -410,6 +413,7 @@ mod tests {
         Found {
             path: path.to_owned(),
             used_at,
+            kind: None,
         }
     }
 
@@ -635,6 +639,28 @@ mod tests {
         assert_eq!(lifted, ["/Users/me/Résumé final.pdf"]);
         assert!(picks.lifts("x", DAY).is_empty());
         assert!(picks.lifts("  ", DAY).is_empty());
+    }
+
+    #[test]
+    fn a_find_whose_kind_spotlight_gave_is_drawn_from_that_kind_without_asking_the_disk() {
+        let rows = ranked(
+            vec![
+                Found {
+                    kind: Some("public.folder".into()),
+                    ..found("/Users/me/Desktop/Agents", None)
+                },
+                Found {
+                    kind: Some("com.adobe.pdf".into()),
+                    ..found("/Users/me/Desktop/agents.pdf", None)
+                },
+            ],
+            "agents",
+            HOME,
+            &HashMap::new(),
+            |path| panic!("{path} was looked up on disk"),
+        );
+        let icons: Vec<&str> = rows.iter().map(|row| row.icon.as_str()).collect();
+        assert_eq!(icons, ["public.folder", "com.adobe.pdf"]);
     }
 
     #[test]
