@@ -518,6 +518,17 @@ mod tests {
     use tauri::webview::InvokeRequest;
 
     #[test]
+    fn every_extension_is_started() {
+        for (name, _) in raiden_extensions::EXTENSIONS {
+            assert!(
+                include_str!("main.rs")
+                    .contains(&format!(".plugin(raiden_extensions::{name}::init(")),
+                "src/main.rs never starts the {name} extension: add .plugin(raiden_extensions::{name}::init(...)) beside GitHub's"
+            );
+        }
+    }
+
+    #[test]
     fn every_github_command_is_reachable_from_the_main_window_and_not_the_hud() {
         let app = mock_builder()
             .plugin(raiden_extensions::github::init(

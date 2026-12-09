@@ -16,7 +16,7 @@ const PULLS_PER_PAGE = 6;
 const PULL_HEIGHT = 49;
 
 function pullRequests(frame: Frame): Screen {
-  const pulls = createPulls({ call: frame.call });
+  const pulls = createPulls(frame);
   const ready = () => pulls.loaded() && pulls.gate() === null;
 
   const picker = (title: string, noun: string, actions: Action[]) =>
@@ -119,7 +119,7 @@ function pullRequests(frame: Frame): Screen {
   };
 }
 
-export const github: Mode = {
+export const mode: Mode = {
   id: "raiden:pull-requests",
   title: PULLS_TITLE,
   placeholder: PULLS_PLACEHOLDER,

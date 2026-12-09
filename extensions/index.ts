@@ -1,4 +1,7 @@
 import type { Mode } from "./frame";
-import { github } from "./github";
 
-export const MODES: Mode[] = [github];
+export type Hosted = Mode & { plugin: string };
+
+export const MODES: Hosted[] = Object.entries(
+  import.meta.glob<Mode>("./*/index.tsx", { eager: true, import: "mode" }),
+).map(([path, mode]) => ({ ...mode, plugin: path.split("/")[1] ?? "" }));
