@@ -24,7 +24,6 @@ import type {
   Menu,
   Mode,
   Picked,
-  Screen,
   Start,
 } from "../../extensions/frame";
 import { MODES } from "../../extensions";
@@ -59,6 +58,14 @@ import {
   type FileAnswer,
   type FileRow,
 } from "./files";
+import {
+  FILE_SEARCH_KEYS,
+  SET_UP_TITLE,
+  createFileAccess,
+  fromWithheld,
+  offersSetUp,
+} from "./fileAccess";
+import { createFileSearch, fileSearchMode, type LeavingScreen } from "./FileSearch";
 import { createFrameWatcher } from "./frames";
 import { COMPOSING, handleKey, stepsBack, switchesToInsert, type Keystroke } from "./keys";
 import {
@@ -74,7 +81,7 @@ import {
 } from "./list";
 import { plainOf } from "./markdown";
 import { calculate } from "./calculator";
-import { AiIcon, Brand, Check, Glyph, Keys, MenuIcon, NoMatch } from "./parts";
+import { AiIcon, Brand, Check, Glyph, Keys, MenuIcon, NoMatch, Shown } from "./parts";
 import { Reply } from "./Reply";
 import type { Search } from "./search";
 import { SETTINGS_PLACEHOLDER, createSettings, type Pressed } from "./settings";
@@ -113,7 +120,7 @@ export type Opens = (handler: (shown: boolean) => void) => Promise<() => void>;
 export type InstalledApp = { name: string; path: string; under?: string; accessory?: string };
 export type Listing = { apps: InstalledApp[]; catalog: string };
 type MenuShown = Menu & { chooser?: boolean };
-type Entered = { mode: Mode; screen: Screen };
+type Entered = { mode: Mode; screen: LeavingScreen };
 type Press = { where: "row" | "action"; index: number };
 type Extra =
   | { kind: "file"; file: FileRow }
@@ -214,6 +221,7 @@ export function App(props: {
     },
     vimChanged: (on) => setVimOn(on),
     showMenu: (shown) => showMenu(shown),
+    openFileSearch: () => openFileSearch(),
   });
   const clip = createClipboard({ call: props.call });
   const frameFor = (plugin: string): Frame => ({
@@ -283,6 +291,12 @@ export function App(props: {
     }
     return icons[key];
   };
+
+  const access = createFileAccess({ call: props.call });
+  const fileSearchScreen = createFileSearch({ access, icon });
+  const fileSearch: Entered = { mode: fileSearchMode(fileSearchScreen), screen: fileSearchScreen };
+  const showingFileSearch = () => shownMode() === fileSearch;
+  let settingsUnderFileSearch: string | null = null;
 
   const frames = createFrameWatcher(
     (ms) => void props.call("frame", { ms }),
@@ -663,6 +677,8 @@ export function App(props: {
   };
 
   const closeMode = () => {
+    const toSettings = showingFileSearch() ? settingsUnderFileSearch : null;
+    settingsUnderFileSearch = null;
     const back = leaveMode();
     setMenu(null);
     if (answering()) {
@@ -673,6 +689,23 @@ export function App(props: {
     }
     field?.focus();
     catchUpRows();
+    if (toSettings !== null) {
+      openSettings();
+      returnTo = toSettings;
+    }
+  };
+
+  const canSetUp = () => access.view()?.choice !== "fullDisk";
+
+  const openFileSearch = () => {
+    if (!canSetUp() || showingFileSearch()) {
+      return;
+    }
+    if (shownMode()) {
+      closeMode();
+    }
+    settingsUnderFileSearch = prefs.open() ? returnTo : null;
+    void enterMode(fileSearch);
   };
 
   const showMenu = (shown: MenuShown) => {
@@ -847,6 +880,9 @@ export function App(props: {
         hides: true,
         run: () => openInTerminal(file.path),
       },
+      ...(fromWithheld(file.path, access.view()) && canSetUp()
+        ? [{ title: SET_UP_TITLE, keys: FILE_SEARCH_KEYS, hides: false, run: openFileSearch }]
+        : []),
     ];
   };
 
@@ -890,6 +926,8 @@ export function App(props: {
     const extra = extraAt(row);
     return extra?.kind === "file" ? extra.file : undefined;
   };
+
+  const offerShown = () => !answering() && !covered() && offersSetUp(files(), access.view());
 
   const rowActions = (row: number): Action[] | undefined => {
     const app = appAt(row);
@@ -1223,6 +1261,10 @@ export function App(props: {
         size.toggle();
         return true;
       }
+      if (keys === FILE_SEARCH_KEYS && !menu() && !answering() && canSetUp()) {
+        openFileSearch();
+        return true;
+      }
       if (prefs.open() && menu()?.chooser !== true && prefs.shortcut(keys)) {
         closeMenu();
         return true;
@@ -1435,7 +1477,7 @@ export function App(props: {
       setMode("insert");
     });
     if (field) {
-      field.readOnly = false;
+      field.readOnly = showingFileSearch();
     }
   };
 
@@ -1593,6 +1635,9 @@ export function App(props: {
     if (!menu()) {
       enterInsert();
     }
+    if (!access.asking()) {
+      void access.load();
+    }
     const active = menu() ? menuField : field;
     if (document.activeElement !== active) {
       active?.focus();
@@ -1615,6 +1660,10 @@ export function App(props: {
   };
 
   const onBlur = () => {
+    if (access.asking()) {
+      return;
+    }
+    access.forgetOffer();
     pointer = undefined;
     askedFiles = "";
     if (clip.open()) {
@@ -1646,6 +1695,7 @@ export function App(props: {
     document.addEventListener("keydown", onKeyDown);
     window.addEventListener("focus", onFocus);
     field?.focus();
+    void access.load();
     void props
       .listen((event) => asking.receive(event))
       .then((stop) => {
@@ -1793,8 +1843,8 @@ export function App(props: {
       }
       autocomplete="off"
       spellcheck={false}
-      readOnly={normal()}
-      classList={{ dim: normal() }}
+      readOnly={normal() || showingFileSearch()}
+      classList={{ dim: normal(), bare: showingFileSearch() }}
       onMouseDown={() => normal() && enterInsert()}
       aria-label={
         clip.open()
@@ -2262,6 +2312,12 @@ export function App(props: {
                 <span class="why">on your {account().name} subscription</span>
               </Show>
             </Match>
+            <Match when={fileAt(selected()) && offerShown()}>
+              <Shown then={access.noteOffer} />
+              Some of these come from Spotlight
+              <span class="why">Set up</span>
+              <Keys keys={FILE_SEARCH_KEYS} />
+            </Match>
             <Match when={fileAt(selected())}>Files</Match>
             <Match when={extraAt(selected())?.kind === "math"}>Calculator</Match>
             <Match when={extraAt(selected()) || isAiCommand(appAt(selected()))}>
@@ -2319,7 +2375,7 @@ export function App(props: {
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => actions.back()}
               >
-                Not now <Keys keys="esc" />
+                {shownMode()?.screen.leaving?.() ?? "Not now"} <Keys keys="esc" />
               </span>
             </Show>
           </Show>

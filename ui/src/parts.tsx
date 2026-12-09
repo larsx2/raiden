@@ -1,4 +1,4 @@
-import { For, Show, type JSX } from "solid-js";
+import { For, Show, onMount, type JSX } from "solid-js";
 import { BRANDS, SPARKLE } from "./brands";
 
 export type GlyphName =
@@ -132,4 +132,17 @@ export function Check(): JSX.Element {
       <path d="M3.5 8.5l3 3 6-7" />
     </svg>
   );
+}
+
+export function Done(): JSX.Element {
+  return (
+    <svg class="done" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M5 12.5l4.5 4.5L19 7.5" />
+    </svg>
+  );
+}
+
+export function Shown(props: { then: () => void }): JSX.Element {
+  onMount(props.then);
+  return null;
 }
