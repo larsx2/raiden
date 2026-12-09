@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::{CStr, CString};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
@@ -209,7 +209,10 @@ enum Job {
 struct Work {
     home: String,
     waiting: VecDeque<Job>,
+    queued: HashSet<String>,
     reading: bool,
+    #[cfg(test)]
+    reads: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -300,6 +303,9 @@ fn work_through(shared: &Arc<Shared>) {
                 work.reading = false;
                 return;
             };
+            if let Job::Read { folder, .. } = &job {
+                work.queued.remove(folder);
+            }
             (job, work.home.clone())
         };
         match job {
@@ -312,13 +318,14 @@ fn work_through(shared: &Arc<Shared>) {
 fn queue(shared: &Arc<Shared>, job: Job) {
     let mut work = shared.work();
     let waiting = match &job {
-        Job::Read { folder, .. } => work
-            .waiting
-            .iter()
-            .any(|queued| matches!(queued, Job::Read { folder: other, .. } if other == folder)),
+        Job::Read { folder, .. } => !work.queued.insert(folder.clone()),
         Job::Seed(_) => false,
     };
     if !waiting {
+        #[cfg(test)]
+        {
+            work.reads += usize::from(matches!(job, Job::Read { .. }));
+        }
         work.waiting.push_back(job);
     }
     if work.reading {
@@ -384,6 +391,7 @@ impl UsedDates {
         *self.shared.seeding() = None;
         let mut work = self.shared.work();
         work.waiting.clear();
+        work.queued.clear();
         let Some(home) = home else {
             return;
         };
@@ -405,6 +413,11 @@ impl UsedDates {
             .map(|(folder, kept)| folder.len() + kept.names.capacity() * size_of::<(u64, u32)>())
             .sum();
         folders + names
+    }
+
+    #[cfg(test)]
+    pub fn reads_queued(&self) -> usize {
+        self.shared.work().reads
     }
 
     pub fn busy(&self) -> bool {
@@ -789,6 +802,21 @@ mod tests {
         assert_eq!(known(&used, &dated), Some(Some(4.0)));
         assert!(undated.iter().all(|path| known(&used, path) == Some(None)));
         assert_eq!(used.kept().count, 2);
+    }
+
+    #[test]
+    fn queueing_a_folder_takes_the_same_time_however_many_are_waiting() {
+        let used = UsedDates::default();
+        used.shared.work().reading = true;
+        let started = Instant::now();
+        for at in 0..100_000 {
+            used.forget(Path::new(&format!("/nowhere/folder {at}")), false, &[]);
+        }
+        used.forget(Path::new("/nowhere/folder 7"), false, &[]);
+        let took = started.elapsed();
+        assert_eq!(used.shared.work().waiting.len(), 100_000);
+        assert_eq!(used.reads_queued(), 100_000);
+        assert!(took < Duration::from_secs(2), "{took:?}");
     }
 
     #[test]
