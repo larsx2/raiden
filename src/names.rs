@@ -91,6 +91,11 @@ impl Index {
         })
     }
 
+    fn tracks(&self, path: &Path) -> bool {
+        let names = self.0.read().unwrap_or_else(PoisonError::into_inner);
+        names.as_ref().is_some_and(|names| names.tracks(path))
+    }
+
     fn block(&self, path: &Path) {
         let mut names = self.0.write().unwrap_or_else(PoisonError::into_inner);
         if let Some(names) = names.as_mut() {
@@ -266,6 +271,7 @@ struct Watch {
     saved_at: Instant,
     changed: bool,
     swept_at: SystemTime,
+    drive_watched: bool,
 }
 
 impl Root {
@@ -354,11 +360,17 @@ impl Watch {
     }
 
     fn sweep(&mut self) {
-        for root in [self.home.clone(), files::icloud_drive(&self.home)] {
+        let mut roots = vec![self.home.clone()];
+        if self.drive_watched {
+            roots.push(files::icloud_drive(&self.home));
+        }
+        for root in roots {
             let root = Path::new(&root);
             self.changed |= self.index.refresh(root, None);
             for folder in folders_in(root) {
-                self.changed |= self.index.refresh(&folder, Some(SystemTime::UNIX_EPOCH));
+                if self.index.tracks(&folder) {
+                    self.changed |= self.index.refresh(&folder, Some(SystemTime::UNIX_EPOCH));
+                }
             }
         }
         self.swept_at = SystemTime::now();
@@ -496,7 +508,10 @@ fn follow(watch: Watch) {
     }
     if !run(drive_stream) {
         eprintln!("Raiden could not watch iCloud Drive, so Spotlight searches it.");
-        unsafe { (*watch).index.block(Path::new(&drive)) };
+        unsafe {
+            (*watch).drive_watched = false;
+            (*watch).index.block(Path::new(&drive));
+        }
     }
     CFRunLoop::run_current();
 }
@@ -552,6 +567,7 @@ fn keep_current(index: &Arc<Index>, home: &str, saved_to: PathBuf) {
         saved_at: Instant::now(),
         changed: false,
         swept_at,
+        drive_watched: true,
     });
 }
 
@@ -790,10 +806,15 @@ mod tests {
     fn a_saved_index_last_read_in_full_over_a_week_ago_is_read_again() {
         let scratch = Scratch::new("weekly");
         scratch.file("Documents/kept.txt");
-        scratch.file("Elsewhere/only-in-the-saved-index.txt");
+        scratch.file("Elsewhere/Deep/only-in-the-saved-index.txt");
         let home = scratch.home();
         let names = Names::build(&home);
-        std::fs::remove_file(scratch.0.join("home/Elsewhere/only-in-the-saved-index.txt")).unwrap();
+        std::fs::remove_file(
+            scratch
+                .0
+                .join("home/Elsewhere/Deep/only-in-the-saved-index.txt"),
+        )
+        .unwrap();
         std::thread::sleep(Duration::from_secs(1));
         let now = unsafe { FSEventsGetCurrentEventId() };
         let stamp = Stamp {
@@ -823,12 +844,12 @@ mod tests {
     fn a_running_index_reads_everything_again_once_a_week() {
         let scratch = Scratch::new("weekly-running");
         scratch.file("Documents/kept.txt");
-        scratch.file("Elsewhere/missed.txt");
+        scratch.file("Elsewhere/Deep/missed.txt");
         let home = scratch.home();
         let mut watch = watch(&home);
         watch.saved_to = scratch.state().join("names.idx");
         watch.index.set(Some(Names::build(&home)));
-        std::fs::remove_file(scratch.0.join("home/Elsewhere/missed.txt")).unwrap();
+        std::fs::remove_file(scratch.0.join("home/Elsewhere/Deep/missed.txt")).unwrap();
         watch.took_in(Root::Home, &[]);
         assert_eq!(
             watch
@@ -880,6 +901,7 @@ mod tests {
             saved_at: Instant::now(),
             changed: false,
             swept_at: SystemTime::now(),
+            drive_watched: true,
         }
     }
 

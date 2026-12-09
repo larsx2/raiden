@@ -325,6 +325,11 @@ impl Names {
             })
     }
 
+    pub fn tracks(&self, path: &Path) -> bool {
+        let found = self.locate(path);
+        found != NONE && Path::new(&self.path(found)) == path
+    }
+
     fn locate(&self, path: &Path) -> u32 {
         let drive = files::icloud_drive(&self.home);
         let (mut at, rest) = match path.strip_prefix(&drive) {
