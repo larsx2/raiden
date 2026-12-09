@@ -21,6 +21,8 @@ mod probe_files;
 mod settings;
 mod sizes;
 mod spotlight;
+#[cfg(test)]
+mod stress;
 mod terminals;
 mod typeahead;
 mod used;
