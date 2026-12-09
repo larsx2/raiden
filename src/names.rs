@@ -6,20 +6,23 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::mpsc::{Receiver, Sender};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
 use core_foundation::array::{CFArray, CFArrayRef};
-use core_foundation::base::{CFAllocatorRef, CFTypeRef, TCFType};
+use core_foundation::base::{CFAllocatorRef, CFRelease, CFRetain, CFTypeRef, TCFType};
 use core_foundation::date::CFAbsoluteTimeGetCurrent;
 use core_foundation::runloop::{
-    CFRunLoop, CFRunLoopRef, CFRunLoopTimer, CFRunLoopTimerContext, CFRunLoopTimerInvalidate,
-    CFRunLoopTimerRef, CFRunLoopTimerSetNextFireDate, kCFRunLoopDefaultMode,
+    CFRunLoop, CFRunLoopAddSource, CFRunLoopRef, CFRunLoopSourceContext, CFRunLoopSourceCreate,
+    CFRunLoopSourceInvalidate, CFRunLoopSourceRef, CFRunLoopSourceSignal, CFRunLoopTimer,
+    CFRunLoopTimerContext, CFRunLoopTimerInvalidate, CFRunLoopTimerRef,
+    CFRunLoopTimerSetNextFireDate, CFRunLoopWakeUp, kCFRunLoopDefaultMode,
 };
 use core_foundation::string::{CFString, CFStringRef};
 use raiden_core::files;
-use raiden_core::names::{Hit, Names, Stamp};
+use raiden_core::names::{Hit, Look, Names, Stamp};
 use raiden_core::protected::Folder;
 
 use crate::used::UsedDates;
@@ -105,28 +108,122 @@ pub struct Index {
     built: AtomicBool,
     caught_up: AtomicBool,
     pub used: UsedDates,
+    orders: Mutex<Orders>,
+    #[cfg(test)]
+    before_listing: Mutex<Option<Hook>>,
 }
+
+#[cfg(test)]
+type Hook = Arc<dyn Fn(&Path) + Send + Sync>;
 
 pub struct Lookup {
     pub hits: Vec<Hit>,
     pub blocked: Vec<String>,
 }
 
+enum Order {
+    Allow(Vec<PathBuf>, Sender<()>),
+    Withhold(PathBuf),
+}
+
+#[derive(Default)]
+struct Orders {
+    waiting: Vec<Order>,
+    withholding: Vec<PathBuf>,
+    waker: Option<Waker>,
+    closed: bool,
+}
+
+struct Waker {
+    run_loop: CFRunLoop,
+    source: CFRunLoopSourceRef,
+}
+
+unsafe impl Send for Waker {}
+
+impl Waker {
+    fn new(source: CFRunLoopSourceRef) -> Self {
+        unsafe { CFRetain(source.cast()) };
+        Self {
+            run_loop: CFRunLoop::get_current(),
+            source,
+        }
+    }
+
+    fn wake(&self) {
+        unsafe {
+            CFRunLoopSourceSignal(self.source);
+            CFRunLoopWakeUp(self.run_loop.as_concrete_TypeRef());
+        }
+    }
+}
+
+impl Drop for Waker {
+    fn drop(&mut self) {
+        unsafe { CFRelease(self.source.cast()) };
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Dates {
+    Forget,
+    KeepUnlessChanged,
+}
+
+struct Glances<'a>(&'a Index);
+
+impl Look for Glances<'_> {
+    fn look<T>(&self, at: impl FnOnce(&Names) -> T) -> Option<T> {
+        self.0.names().as_ref().map(at)
+    }
+
+    #[cfg(test)]
+    fn listing(&self, folder: &Path) {
+        let hook = self
+            .0
+            .before_listing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(hook) = hook {
+            hook(folder);
+        }
+    }
+}
+
 impl Index {
+    fn names(&self) -> RwLockReadGuard<'_, Option<Names>> {
+        self.names.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn orders(&self) -> MutexGuard<'_, Orders> {
+        self.orders.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn withholding(&self) -> Vec<PathBuf> {
+        self.orders().withholding.clone()
+    }
+
     pub fn search(&self, query: &str, most: usize) -> Option<Lookup> {
-        let names = self.names.read().unwrap_or_else(PoisonError::into_inner);
+        let withholding = self.withholding();
+        let names = self.names();
         names.as_ref().map(|names| {
-            let blocked = names.blocked();
+            let mut blocked = names.blocked();
+            for folder in &withholding {
+                let folder = folder.to_string_lossy();
+                if !blocked.iter().any(|known| *known == folder) {
+                    blocked.push(folder.into_owned());
+                }
+            }
             Lookup {
-                hits: names.search(query, most, &blocked),
+                hits: names.search_readable(query, most, &withholding),
                 blocked: protected_among(names.home(), blocked),
             }
         })
     }
 
     pub fn with<T>(&self, look: impl FnOnce(&Names) -> T) -> Option<T> {
-        let names = self.names.read().unwrap_or_else(PoisonError::into_inner);
-        names.as_ref().map(look)
+        self.names().as_ref().map(look)
     }
 
     pub fn built(&self) -> bool {
@@ -138,47 +235,74 @@ impl Index {
     }
 
     fn folders_in(&self, path: &Path) -> Vec<PathBuf> {
-        let names = self.names.read().unwrap_or_else(PoisonError::into_inner);
-        names
-            .as_ref()
-            .map_or_else(Vec::new, |names| names.folders_in(path))
+        self.with(|names| names.folders_in(path))
+            .unwrap_or_default()
     }
 
     fn blocked(&self) -> Vec<String> {
-        let names = self.names.read().unwrap_or_else(PoisonError::into_inner);
-        names.as_ref().map_or_else(Vec::new, Names::blocked)
+        self.with(Names::blocked).unwrap_or_default()
+    }
+
+    fn change<T>(&self, change: impl FnOnce(&mut Names) -> T) -> Option<T> {
+        let mut names = self.names.write().unwrap_or_else(PoisonError::into_inner);
+        names.as_mut().map(change)
+    }
+
+    fn order(&self, order: Order) {
+        let mut orders = self.orders();
+        if orders.closed {
+            return;
+        }
+        if let Order::Withhold(folder) = &order {
+            orders.withholding.push(folder.clone());
+        }
+        orders.waiting.push(order);
+        if let Some(waker) = &orders.waker {
+            waker.wake();
+        }
     }
 
     pub fn withhold(&self, path: &Path) {
-        let mut names = self.names.write().unwrap_or_else(PoisonError::into_inner);
-        if let Some(names) = names.as_mut() {
-            names.withhold(path);
+        self.order(Order::Withhold(path.to_owned()));
+    }
+
+    fn take_orders(&self) -> Vec<Order> {
+        std::mem::take(&mut self.orders().waiting)
+    }
+
+    fn withheld_now(&self, folder: &Path) {
+        let mut orders = self.orders();
+        if let Some(at) = orders.withholding.iter().position(|kept| kept == folder) {
+            orders.withholding.remove(at);
         }
     }
 
-    pub fn allow(&self, path: &Path) {
-        {
-            let mut names = self.names.write().unwrap_or_else(PoisonError::into_inner);
-            match names.as_mut() {
-                Some(names) => names.allow(path),
-                None => return,
-            }
+    fn listen(&self, waker: Waker) {
+        let mut orders = self.orders();
+        if !orders.closed {
+            waker.wake();
+            orders.waker = Some(waker);
         }
-        self.refresh(path, None);
     }
 
     pub fn withheld(&self) -> Vec<PathBuf> {
-        let names = self.names.read().unwrap_or_else(PoisonError::into_inner);
-        names
-            .as_ref()
-            .map_or_else(Vec::new, |names| names.withheld().to_vec())
+        let withholding = self.withholding();
+        let mut withheld = self.applied_withheld();
+        for folder in withholding {
+            if !withheld.contains(&folder) {
+                withheld.push(folder);
+            }
+        }
+        withheld
+    }
+
+    fn applied_withheld(&self) -> Vec<PathBuf> {
+        self.with(|names| names.withheld().to_vec())
+            .unwrap_or_default()
     }
 
     fn block(&self, path: &Path) {
-        let mut names = self.names.write().unwrap_or_else(PoisonError::into_inner);
-        if let Some(names) = names.as_mut() {
-            names.block(path);
-        }
+        self.change(|names| names.block(path));
     }
 
     fn set(&self, names: Option<Names>) {
@@ -187,26 +311,33 @@ impl Index {
         self.used.start_over(home.as_deref());
     }
 
-    fn refresh(&self, path: &Path, deep: Option<SystemTime>) -> bool {
-        let withheld: Vec<String> = self
-            .withheld()
-            .iter()
-            .map(|folder| folder.to_string_lossy().into_owned())
-            .collect();
-        self.used.forget(path, deep.is_some(), &withheld);
-        let changes = {
-            let names = self.names.read().unwrap_or_else(PoisonError::into_inner);
-            match names.as_ref() {
-                Some(names) => names.changes(path, deep),
-                None => return false,
-            }
-        };
-        let mut names = self.names.write().unwrap_or_else(PoisonError::into_inner);
-        names.as_mut().is_some_and(|names| names.apply(changes))
+    fn off(&self) {
+        self.set(None);
+        let mut orders = self.orders();
+        orders.closed = true;
+        orders.waiting.clear();
+        orders.withholding.clear();
+        orders.waker = None;
+    }
+
+    fn refresh(&self, path: &Path, deep: Option<SystemTime>, dates: Dates) -> bool {
+        let changes = Names::changes_in(&Glances(self), path, deep);
+        let changed = self
+            .change(|names| names.apply(changes))
+            .unwrap_or_default();
+        if deep.is_some() || dates == Dates::Forget || changed {
+            let withheld: Vec<String> = self
+                .applied_withheld()
+                .iter()
+                .map(|folder| folder.to_string_lossy().into_owned())
+                .collect();
+            self.used.forget(path, deep.is_some(), &withheld);
+        }
+        changed
     }
 
     fn snapshot(&self, stamp: &Stamp) -> Option<Vec<u8>> {
-        let names = self.names.read().unwrap_or_else(PoisonError::into_inner);
+        let names = self.names();
         let mut bytes = Vec::new();
         names.as_ref()?.write(stamp, &mut bytes).ok()?;
         Some(bytes)
@@ -406,7 +537,10 @@ struct Watch {
     index: Arc<Index>,
     home: String,
     streams: [StreamRef; 2],
+    retired: Vec<StreamRef>,
+    excluded: Vec<String>,
     timer: CFRunLoopTimerRef,
+    source: CFRunLoopSourceRef,
     saved_to: PathBuf,
     stamp: Stamp,
     heard_at: [SystemTime; 2],
@@ -473,7 +607,10 @@ impl Watch {
             index,
             home: home.to_owned(),
             streams: [std::ptr::null_mut(); 2],
+            retired: Vec::new(),
+            excluded: Vec::new(),
             timer: std::ptr::null_mut(),
+            source: std::ptr::null_mut(),
             saved_to,
             stamp,
             heard_at: [heard_at; 2],
@@ -523,7 +660,7 @@ impl Watch {
         };
         for (path, deep) in merged(events, &self.home, &root_path, lost_since) {
             match deep {
-                None => self.changed |= self.index.refresh(&path, None),
+                None => self.changed |= self.index.refresh(&path, None, Dates::Forget),
                 Some(since) => {
                     let held = self.held[root.at()].entry(path).or_insert(since);
                     *held = (*held).min(since);
@@ -563,7 +700,7 @@ impl Watch {
         }
         self.caught_up_at[root.at()] = Some(Instant::now());
         for (path, since) in std::mem::take(&mut self.held[root.at()]) {
-            self.changed |= self.index.refresh(&path, Some(since));
+            self.changed |= self.index.refresh(&path, Some(since), Dates::Forget);
         }
     }
 
@@ -639,7 +776,7 @@ impl Watch {
         let started = Instant::now();
         while let Some(folder) = pass.waiting.pop() {
             if pass.wants(&folder) {
-                self.changed |= self.index.refresh(&folder, None);
+                self.changed |= self.index.refresh(&folder, None, Dates::KeepUnlessChanged);
             }
             pass.waiting.extend(self.index.folders_in(&folder));
             if started.elapsed() >= self.slice {
@@ -676,13 +813,23 @@ impl Watch {
     }
 
     fn settled_at(&self) -> SystemTime {
+        let now = SystemTime::now();
+        let replayed_from = SystemTime::UNIX_EPOCH + Duration::from_secs(self.stamp.at);
+        let streams = [Root::Home, Root::Drive].map(|root| {
+            if self.replaying[root.at()] {
+                replayed_from
+            } else {
+                now
+            }
+        });
         let held = self.held.iter().flat_map(HashMap::values).copied();
         let checking = match self.pass.as_ref().map(|pass| pass.reading) {
             Some(Reading::ChangedSince(since)) => Some(since),
             _ => None,
         };
         held.chain(checking)
-            .fold(self.heard_at[0].min(self.heard_at[1]), SystemTime::min)
+            .chain(streams)
+            .fold(now, SystemTime::min)
     }
 
     fn save(&mut self, swept: Option<SystemTime>) {
@@ -720,17 +867,145 @@ impl Watch {
         self.stopped = true;
         self.pass = None;
         self.held = [HashMap::new(), HashMap::new()];
-        self.index.set(None);
-        for stream in self.streams {
-            if !stream.is_null() {
-                unsafe {
-                    FSEventStreamStop(stream);
-                    FSEventStreamInvalidate(stream);
+        self.index.off();
+        self.retire(Root::Home);
+        self.retire(Root::Drive);
+        if !self.timer.is_null() {
+            unsafe { CFRunLoopTimerInvalidate(self.timer) };
+        }
+        if !self.source.is_null() {
+            unsafe { CFRunLoopSourceInvalidate(self.source) };
+        }
+    }
+
+    fn info(&mut self) -> *mut c_void {
+        std::ptr::from_mut(self).cast()
+    }
+
+    fn root_path(&self, root: Root) -> String {
+        match root {
+            Root::Home => self.home.clone(),
+            Root::Drive => files::icloud_drive(&self.home),
+        }
+    }
+
+    fn start_stream(&mut self, root: Root, since: u64) -> bool {
+        let left_out = match root {
+            Root::Home => left_out(&self.home, &self.excluded),
+            Root::Drive => Vec::new(),
+        };
+        let started = stream(
+            self.info(),
+            &self.root_path(root),
+            since,
+            &left_out,
+            root.flags(),
+        );
+        if !run(started) {
+            if !started.is_null() {
+                self.retired.push(started);
+                unsafe { FSEventStreamInvalidate(started) };
+            }
+            return false;
+        }
+        self.retire(root);
+        self.streams[root.at()] = started;
+        true
+    }
+
+    fn retire(&mut self, root: Root) {
+        let stream = std::mem::replace(&mut self.streams[root.at()], std::ptr::null_mut());
+        if !stream.is_null() {
+            unsafe {
+                FSEventStreamStop(stream);
+                FSEventStreamInvalidate(stream);
+            }
+            self.retired.push(stream);
+        }
+    }
+
+    fn begin(&mut self) -> bool {
+        let withheld = self.index.applied_withheld();
+        self.excluded = excluded_from_home(&self.home, &withheld);
+        if !self.start_stream(Root::Home, self.stamp.home) {
+            return false;
+        }
+        let drive = PathBuf::from(files::icloud_drive(&self.home));
+        if withheld.contains(&drive) {
+            self.drive_watched = false;
+            self.replaying[Root::Drive.at()] = false;
+        } else if !self.start_stream(Root::Drive, self.stamp.drive) {
+            eprintln!("Raiden could not watch iCloud Drive, so Spotlight searches it.");
+            self.drive_watched = false;
+            self.replaying[Root::Drive.at()] = false;
+            self.index.block(&drive);
+        }
+        true
+    }
+
+    fn obey(&mut self) {
+        for order in self.index.take_orders() {
+            match order {
+                Order::Withhold(folder) => self.withhold(&folder),
+                Order::Allow(folders, done) => {
+                    for folder in folders {
+                        self.allow(&folder);
+                    }
+                    let _ = done.send(());
                 }
             }
         }
-        if !self.timer.is_null() {
-            unsafe { CFRunLoopTimerInvalidate(self.timer) };
+    }
+
+    fn withhold(&mut self, folder: &Path) {
+        self.index.change(|names| names.withhold(folder));
+        self.index.withheld_now(folder);
+        self.changed = true;
+        if folder == Path::new(&files::icloud_drive(&self.home)) {
+            self.retire(Root::Drive);
+            self.drive_watched = false;
+            self.replaying[Root::Drive.at()] = false;
+        }
+        self.leave_out_withheld();
+    }
+
+    fn allow(&mut self, folder: &Path) {
+        if self.index.change(|names| names.allow(folder)).is_none() {
+            return;
+        }
+        self.leave_out_withheld();
+        let drive = files::icloud_drive(&self.home);
+        if folder == Path::new(&drive) && self.streams[Root::Drive.at()].is_null() {
+            let now = unsafe { FSEventsGetCurrentEventId() };
+            if self.start_stream(Root::Drive, now) {
+                self.stamp.drive = now;
+                self.drive_watched = true;
+            } else {
+                eprintln!("Raiden could not watch iCloud Drive, so Spotlight searches it.");
+                self.index.block(folder);
+                return;
+            }
+        }
+        self.changed |= self.index.refresh(folder, None, Dates::Forget);
+    }
+
+    fn leave_out_withheld(&mut self) {
+        let excluded = excluded_from_home(&self.home, &self.index.applied_withheld());
+        if excluded == self.excluded || self.streams[Root::Home.at()].is_null() {
+            return;
+        }
+        let before = std::mem::replace(&mut self.excluded, excluded);
+        if !self.start_stream(Root::Home, self.stamp.home) {
+            eprintln!("Raiden could not change which folders it watches.");
+            self.excluded = before;
+        }
+    }
+
+    fn release(&mut self) {
+        self.retire(Root::Home);
+        self.retire(Root::Drive);
+        for stream in self.retired.drain(..) {
+            unsafe { FSEventStreamRelease(stream) };
         }
     }
 
@@ -739,6 +1014,12 @@ impl Watch {
             let at = unsafe { CFAbsoluteTimeGetCurrent() } + self.wait().as_secs_f64();
             unsafe { CFRunLoopTimerSetNextFireDate(self.timer, at) };
         }
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        self.release();
     }
 }
 
@@ -795,6 +1076,11 @@ extern "C" fn ticked(_: CFRunLoopTimerRef, info: *mut c_void) {
     guarded(watch, Watch::turn);
 }
 
+extern "C" fn told(info: *const c_void) {
+    let watch = unsafe { &mut *info.cast::<Watch>().cast_mut() };
+    guarded(watch, Watch::obey);
+}
+
 fn under(path: &str, folder: &str) -> bool {
     path.strip_prefix(folder)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
@@ -809,8 +1095,19 @@ fn watched(path: &str, home: &str) -> bool {
             .is_some_and(|first| first.is_empty() || files::listed(first, true))
 }
 
-fn left_out(home: &str) -> Vec<String> {
+fn excluded_from_home(home: &str, withheld: &[PathBuf]) -> Vec<String> {
+    let mut excluded: Vec<String> = withheld
+        .iter()
+        .filter(|folder| folder.parent() == Some(Path::new(home)))
+        .map(|folder| folder.to_string_lossy().into_owned())
+        .collect();
+    excluded.sort();
+    excluded
+}
+
+fn left_out(home: &str, withheld: &[String]) -> Vec<String> {
     let mut left_out = vec![format!("{home}/Library")];
+    left_out.extend(withheld.iter().take(MOST_EXCLUDED - 1).cloned());
     let hidden = std::fs::read_dir(home)
         .into_iter()
         .flatten()
@@ -819,7 +1116,7 @@ fn left_out(home: &str) -> Vec<String> {
         .filter_map(|entry| entry.file_name().into_string().ok())
         .filter(|name| !files::listed(name, true) && name != "Library")
         .map(|name| format!("{home}/{name}"));
-    left_out.extend(hidden.take(MOST_EXCLUDED - 1));
+    left_out.extend(hidden.take(MOST_EXCLUDED - left_out.len()));
     left_out
 }
 
@@ -869,21 +1166,8 @@ fn run(stream: StreamRef) -> bool {
 }
 
 fn follow(watch: Watch) {
-    let home = watch.home.clone();
-    let (home_since, drive_since) = (watch.stamp.home, watch.stamp.drive);
     let watch = Box::into_raw(Box::new(watch));
     let info: *mut c_void = watch.cast();
-    let drive = files::icloud_drive(&home);
-    let streams = [
-        stream(
-            info,
-            &home,
-            home_since,
-            &left_out(&home),
-            Root::Home.flags(),
-        ),
-        stream(info, &drive, drive_since, &[], Root::Drive.flags()),
-    ];
     let mut context = CFRunLoopTimerContext {
         version: 0,
         info,
@@ -900,28 +1184,48 @@ fn follow(watch: Watch) {
         ticked,
         &raw mut context,
     );
+    let mut told_context = CFRunLoopSourceContext {
+        version: 0,
+        info,
+        retain: None,
+        release: None,
+        copyDescription: None,
+        equal: None,
+        hash: None,
+        schedule: None,
+        cancel: None,
+        perform: told,
+    };
+    let source = unsafe { CFRunLoopSourceCreate(std::ptr::null(), 0, &raw mut told_context) };
     unsafe {
-        (*watch).streams = streams;
         (*watch).timer = timer.as_concrete_TypeRef();
+        (*watch).source = source;
     }
-    if !run(streams[Root::Home.at()]) {
-        eprintln!("Raiden could not watch the home folder, so file search uses Spotlight.");
-        unsafe { (*watch).index.set(None) };
-        return;
-    }
-    if !run(streams[Root::Drive.at()]) {
-        eprintln!("Raiden could not watch iCloud Drive, so Spotlight searches it.");
-        unsafe {
-            (*watch).drive_watched = false;
-            (*watch).index.block(Path::new(&drive));
+    if unsafe { (*watch).begin() } {
+        let run_loop = CFRunLoop::get_current();
+        run_loop.add_timer(&timer, unsafe { kCFRunLoopDefaultMode });
+        if !source.is_null() {
+            unsafe {
+                CFRunLoopAddSource(
+                    run_loop.as_concrete_TypeRef(),
+                    source,
+                    kCFRunLoopDefaultMode,
+                );
+                (*watch).index.listen(Waker::new(source));
+            }
         }
-    }
-    CFRunLoop::get_current().add_timer(&timer, unsafe { kCFRunLoopDefaultMode });
-    CFRunLoop::run_current();
-    for stream in streams.into_iter().filter(|stream| !stream.is_null()) {
-        unsafe { FSEventStreamRelease(stream) };
+        CFRunLoop::run_current();
+    } else {
+        eprintln!("Raiden could not watch the home folder, so file search uses Spotlight.");
+        unsafe { (*watch).index.off() };
     }
     drop(unsafe { Box::from_raw(watch) });
+    if !source.is_null() {
+        unsafe {
+            CFRunLoopSourceInvalidate(source);
+            CFRelease(source.cast());
+        }
+    }
 }
 
 fn recheck_access(names: &mut Names, home: &str) {
@@ -985,7 +1289,7 @@ fn keep_current(index: &Arc<Index>, home: &str, saved_to: PathBuf, withheld: &[P
 
 fn or_spotlight(index: &Index, work: impl FnOnce()) {
     if catch_unwind(AssertUnwindSafe(work)).is_err() {
-        index.set(None);
+        index.off();
     }
 }
 
@@ -1019,26 +1323,15 @@ pub fn start_withholding(home: &str, state: &Path, withheld: Vec<PathBuf>) -> Ar
         });
     if let Err(error) = started {
         eprintln!("Raiden could not start its file index: {error}");
+        index.off();
     }
     index
 }
 
-pub fn allow_in_background(index: &Arc<Index>, folders: Vec<PathBuf>) {
-    let kept = Arc::clone(index);
-    let started = std::thread::Builder::new()
-        .name(format!("{THREAD} allow"))
-        .spawn(move || {
-            run_in_background();
-            never_download();
-            or_spotlight(&kept, || {
-                for folder in &folders {
-                    kept.allow(folder);
-                }
-            });
-        });
-    if let Err(error) = started {
-        eprintln!("Raiden could not read the folders you allowed: {error}");
-    }
+pub fn allow_in_background(index: &Index, folders: Vec<PathBuf>) -> Receiver<()> {
+    let (done, finished) = std::sync::mpsc::channel();
+    index.order(Order::Allow(folders, done));
+    finished
 }
 
 pub fn keep_from_downloading() {
@@ -1086,7 +1379,7 @@ mod tests {
             std::fs::create_dir_all(home.join(folder)).unwrap();
         }
         let home_text = home.to_str().unwrap();
-        let mut left = left_out(home_text);
+        let mut left = left_out(home_text, &[]);
         left.sort();
         let _ = std::fs::remove_dir_all(&home);
         assert_eq!(
@@ -1423,9 +1716,261 @@ mod tests {
         eventually(&index, "written-later-kept", true);
         std::thread::sleep(Duration::from_millis(1500));
         assert!(index.search("secret", 10).unwrap().hits.is_empty());
-        allow_in_background(&index, vec![documents]);
-        eventually(&index, "written-later-secret", true);
+        let finished = allow_in_background(&index, vec![documents]);
+        assert!(finished.recv_timeout(Duration::from_secs(15)).is_ok());
+        assert_eq!(found_in(&index, "written-later-secret"), 1);
         assert!(index.withheld().is_empty());
+    }
+
+    fn found_in(index: &Index, query: &str) -> usize {
+        index.search(query, 10).map_or(0, |found| found.hits.len())
+    }
+
+    fn pause_listing(index: &Index, folder: PathBuf) -> (Receiver<()>, Sender<()>) {
+        let (entered, entering) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let entered = Mutex::new(entered);
+        let released = Mutex::new(released);
+        *index.before_listing.lock().unwrap() = Some(Arc::new(move |path: &Path| {
+            if path == folder {
+                let _ = entered.lock().unwrap().send(());
+                let _ = released.lock().unwrap().recv();
+            }
+        }));
+        (entering, release)
+    }
+
+    #[test]
+    fn a_folder_allowed_while_a_refresh_reads_the_disk_is_read_after_it_by_the_watcher() {
+        let scratch = Scratch::new("allow-race");
+        let count = 30;
+        scratch.file("Notes/old.md");
+        for at in 0..count {
+            scratch.file(&format!("Documents/doc {at}.txt"));
+        }
+        for at in 0..count + 4 {
+            scratch.file(&format!("Junk/junk {at}.txt"));
+        }
+        let home = scratch.home();
+        let documents = PathBuf::from(format!("{home}/Documents"));
+        let notes = PathBuf::from(format!("{home}/Notes"));
+        let mut watch = watch(&home);
+        let index = Arc::clone(&watch.index);
+        let mut names = Names::build(&home);
+        names.block(&documents);
+        index.set(Some(names));
+        std::fs::remove_dir_all(scratch.0.join("home/Junk")).unwrap();
+        index.refresh(Path::new(&home), None, Dates::Forget);
+        let generation = index.with(Names::generation).unwrap();
+        scratch.file("Notes/new.md");
+        let (entered, release) = pause_listing(&index, notes.clone());
+        let refreshing = {
+            let index = Arc::clone(&index);
+            std::thread::spawn(move || index.refresh(&notes, None, Dates::Forget))
+        };
+        entered.recv_timeout(Duration::from_secs(5)).unwrap();
+        let finished = {
+            let index = Arc::clone(&index);
+            std::thread::spawn(move || allow_in_background(&index, vec![documents]))
+                .join()
+                .unwrap()
+        };
+        std::thread::sleep(Duration::from_millis(200));
+        let before_the_watcher = index.with(Names::generation).unwrap();
+        release.send(()).unwrap();
+        let refreshed = refreshing.join();
+        watch.obey();
+        assert!(refreshed.is_ok_and(|changed| changed));
+        assert_eq!(before_the_watcher, generation);
+        assert!(finished.recv_timeout(Duration::from_secs(5)).is_ok());
+        let new = index.search("new.md", 10).unwrap();
+        let paths: Vec<&str> = new.hits.iter().map(|hit| hit.path.as_str()).collect();
+        assert_eq!(paths, [format!("{home}/Notes/new.md")]);
+        assert_eq!(found_in(&index, "old.md"), 1);
+        assert_eq!(index.search("doc", 100).unwrap().hits.len(), count + 1);
+        assert!(
+            index.with(Names::generation).unwrap() > generation,
+            "the allow did not compact the index"
+        );
+    }
+
+    #[test]
+    fn a_search_never_waits_for_a_refresh_reading_the_disk_or_an_allow_waiting_its_turn() {
+        let scratch = Scratch::new("slow-listing");
+        scratch.file("Notes/old-note.md");
+        scratch.file("Documents/plan.txt");
+        let home = scratch.home();
+        let documents = PathBuf::from(format!("{home}/Documents"));
+        let notes = PathBuf::from(format!("{home}/Notes"));
+        let mut watch = watch(&home);
+        let index = Arc::clone(&watch.index);
+        index.set(Some(Names::build_withholding(
+            &home,
+            std::slice::from_ref(&documents),
+        )));
+        scratch.file("Notes/new-note.md");
+        let (entered, release) = pause_listing(&index, notes.clone());
+        let refreshing = {
+            let index = Arc::clone(&index);
+            std::thread::spawn(move || index.refresh(&notes, None, Dates::Forget))
+        };
+        entered.recv_timeout(Duration::from_secs(5)).unwrap();
+        let unlocked = index.names.try_write().is_ok();
+        let asked = Instant::now();
+        let finished = allow_in_background(&index, vec![documents]);
+        let allow_took = asked.elapsed();
+        std::thread::sleep(Duration::from_millis(100));
+        let (answer, answered) = std::sync::mpsc::channel();
+        {
+            let index = Arc::clone(&index);
+            std::thread::spawn(move || {
+                let _ = answer.send(found_in(&index, "old-note"));
+            });
+        }
+        let searched = answered.recv_timeout(Duration::from_secs(1));
+        release.send(()).unwrap();
+        refreshing.join().unwrap();
+        assert!(
+            unlocked,
+            "the refresh held the index while reading the disk"
+        );
+        assert!(allow_took < Duration::from_millis(100), "{allow_took:?}");
+        assert_eq!(searched, Ok(1), "the search waited");
+        watch.obey();
+        assert!(finished.recv_timeout(Duration::from_secs(5)).is_ok());
+        assert_eq!(found_in(&index, "new-note"), 1);
+        assert_eq!(found_in(&index, "plan.txt"), 1);
+    }
+
+    #[test]
+    fn a_folder_withheld_from_another_thread_leaves_answers_at_once_and_only_the_watcher_drops_it()
+    {
+        let scratch = Scratch::new("withhold-order");
+        scratch.file("Documents/secret-plan.txt");
+        scratch.file("Code/kept.txt");
+        let home = scratch.home();
+        let documents = PathBuf::from(format!("{home}/Documents"));
+        let mut watch = watch(&home);
+        let index = Arc::clone(&watch.index);
+        index.set(Some(Names::build(&home)));
+        {
+            let index = Arc::clone(&index);
+            let documents = documents.clone();
+            std::thread::spawn(move || index.withhold(&documents))
+                .join()
+                .unwrap();
+        }
+        assert!(index.applied_withheld().is_empty());
+        let found = index.search("secret-plan", 10).unwrap();
+        assert!(found.hits.is_empty());
+        assert_eq!(found.blocked, [documents.to_str().unwrap()]);
+        assert_eq!(index.withheld(), [documents.as_path()]);
+        watch.obey();
+        assert_eq!(index.applied_withheld(), [documents.as_path()]);
+        assert!(index.withholding().is_empty());
+        assert_eq!(index.withheld(), [documents]);
+        assert_eq!(found_in(&index, "secret-plan"), 0);
+        assert_eq!(found_in(&index, "kept"), 1);
+    }
+
+    #[test]
+    fn asking_an_index_that_is_off_never_waits() {
+        let index = Index::default();
+        index.set(Some(Names::new("/Users/me")));
+        index.off();
+        let finished = allow_in_background(&index, vec![PathBuf::from("/Users/me/Documents")]);
+        assert_eq!(
+            finished.recv_timeout(Duration::from_secs(1)),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+        );
+        index.withhold(Path::new("/Users/me/Desktop"));
+        assert!(index.withheld().is_empty());
+        assert!(index.take_orders().is_empty());
+    }
+
+    #[test]
+    fn a_full_read_of_unchanged_folders_reads_no_last_used_dates_again() {
+        let scratch = Scratch::new("dates-kept");
+        scratch.file("A/Deep/a.txt");
+        scratch.file("B/b.txt");
+        scratch.file("C/c.txt");
+        let home = scratch.home();
+        let mut watch = watch(&home);
+        watch.saved_to = scratch.state().join("names.idx");
+        watch.index.set(Some(Names::build(&home)));
+        let before = watch.index.used.reads_queued();
+        watch.read_again(Reading::Everything);
+        read_through(&mut watch);
+        assert_eq!(watch.index.used.reads_queued(), before);
+        scratch.file("B/new.txt");
+        watch.read_again(Reading::Everything);
+        read_through(&mut watch);
+        assert_eq!(watch.index.used.reads_queued(), before + 1);
+        assert_eq!(found(&watch, "new.txt"), 1);
+    }
+
+    #[test]
+    fn a_quiet_stream_counts_as_settled_once_its_replay_is_done() {
+        let mut watch = watch("/Users/me");
+        let long_ago = SystemTime::now() - Duration::from_secs(3600);
+        watch.stamp.at = seconds(long_ago);
+        watch.heard_at = [SystemTime::now(), long_ago];
+        let checked = SystemTime::now();
+        assert!(watch.settled_at() >= checked - Duration::from_secs(1));
+        watch.replaying[Root::Drive.at()] = true;
+        assert_eq!(seconds(watch.settled_at()), seconds(long_ago));
+    }
+
+    #[test]
+    fn withheld_folders_are_left_out_before_hidden_ones() {
+        let home = std::env::temp_dir().join(format!("raiden-left-first-{}", std::process::id()));
+        std::fs::create_dir_all(home.join("Library")).unwrap();
+        for at in 0..12 {
+            std::fs::create_dir_all(home.join(format!(".hidden-{at}"))).unwrap();
+        }
+        let home_text = home.to_str().unwrap();
+        let documents = format!("{home_text}/Documents");
+        let left = left_out(home_text, std::slice::from_ref(&documents));
+        let _ = std::fs::remove_dir_all(&home);
+        assert_eq!(left.len(), MOST_EXCLUDED);
+        assert_eq!(left[..2], [format!("{home_text}/Library"), documents]);
+    }
+
+    #[test]
+    fn withheld_folders_are_left_out_of_the_streams_until_they_are_allowed() {
+        let scratch = Scratch::new("streams");
+        let drive_files = "Library/Mobile Documents/com~apple~CloudDocs";
+        scratch.file("Documents/a.txt");
+        scratch.file("Code/b.txt");
+        scratch.file(&format!("{drive_files}/in-the-drive.txt"));
+        let home = scratch.home();
+        let documents = PathBuf::from(format!("{home}/Documents"));
+        let drive = PathBuf::from(files::icloud_drive(&home));
+        let mut watch = watch(&home);
+        watch.index.set(Some(Names::build_withholding(
+            &home,
+            &[documents.clone(), drive.clone()],
+        )));
+        assert!(watch.begin());
+        assert_eq!(watch.excluded, [documents.to_str().unwrap()]);
+        assert!(watch.streams[Root::Drive.at()].is_null());
+        let first = watch.streams[Root::Home.at()];
+        assert!(!first.is_null());
+        let finished = allow_in_background(&watch.index, vec![drive.clone(), documents.clone()]);
+        watch.obey();
+        assert!(finished.recv_timeout(Duration::from_secs(5)).is_ok());
+        assert!(watch.excluded.is_empty());
+        assert_ne!(watch.streams[Root::Home.at()], first);
+        assert!(!watch.streams[Root::Drive.at()].is_null());
+        assert!(watch.drive_watched);
+        assert_eq!(found(&watch, "in-the-drive"), 1);
+        watch.index.withhold(&drive);
+        watch.index.withhold(&documents);
+        watch.obey();
+        assert!(watch.streams[Root::Drive.at()].is_null());
+        assert!(!watch.drive_watched);
+        assert_eq!(watch.excluded, [documents.to_str().unwrap()]);
+        assert_eq!(found(&watch, "in-the-drive"), 0);
     }
 
     fn watch(home: &str) -> Watch {
@@ -1540,7 +2085,7 @@ mod tests {
             std::fs::create_dir_all(home.join(format!(".hidden-{at}"))).unwrap();
         }
         let home_text = home.to_str().unwrap();
-        let left = left_out(home_text);
+        let left = left_out(home_text, &[]);
         let _ = std::fs::remove_dir_all(&home);
         assert_eq!(left.len(), MOST_EXCLUDED);
         assert_eq!(left[0], format!("{home_text}/Library"));
@@ -1704,7 +2249,7 @@ mod tests {
         index.set(Some(Names::build(&home)));
         let private = scratch.0.join("home/Code/private");
         std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o000)).unwrap();
-        index.refresh(&private, None);
+        index.refresh(&private, None, Dates::Forget);
         let found = index.search("old-secret", 10).unwrap();
         std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(found.hits.is_empty());
