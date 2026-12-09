@@ -13,6 +13,7 @@ mod hud;
 mod icons;
 mod login;
 mod memory;
+mod moving;
 mod names;
 mod paste;
 mod picks;
@@ -527,6 +528,7 @@ fn launch(rows: Option<usize>, development: bool) {
         ])
         .setup(move |app| {
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            moving::offer(development);
             login::start(development);
             wake::watch(std::sync::Arc::clone(&app.state::<SpeedLog>().woke));
             if let Err(error) = control::listen(app.handle(), &folders(development).1) {

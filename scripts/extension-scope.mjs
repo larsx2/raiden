@@ -8,6 +8,13 @@ const DEPENDENCIES = [
   "pnpm-lock.yaml",
 ];
 const LIST = /extensions!\(([^)]*)\)/;
+const isPlanted = (path) => {
+  const parts = path.split("/");
+  return (
+    parts[0]?.toLowerCase() === "extensions" &&
+    parts.slice(1).some((part) => part.startsWith(".") || /\.mdc?$/i.test(part))
+  );
+};
 
 const folderOf = (path) => /^extensions\/([^/]+)\/./.exec(path ?? "")?.[1];
 
@@ -85,15 +92,32 @@ export function problems({ files, complete, existing, issues, lib, capabilities 
       "GitHub did not list every changed file, so this check can't see the whole pull request. Split it into smaller ones.",
     ];
   }
+  const planted = [
+    ...new Set(
+      files
+        .filter((file) => file.status !== "removed")
+        .map((file) => file.filename)
+        .filter(isPlanted),
+    ),
+  ];
+  const instructions =
+    planted.length > 0
+      ? [
+          `Hidden files and Markdown don't belong under extensions/: instructions for AI agents belong only at the root of the repository, where review sees them, and docs in CONTRIBUTING.md. Remove: ${planted.join(", ")}.`,
+        ]
+      : [];
   const added = addedExtensions({ files, existing, lib, capabilities });
   if (added.length === 0) {
-    return [];
+    return instructions;
   }
   if (added.length > 1) {
-    return [`Add one extension per pull request. This one adds ${added.join(", ")}.`];
+    return [
+      ...instructions,
+      `Add one extension per pull request. This one adds ${added.join(", ")}.`,
+    ];
   }
   const [name] = added;
-  const found = [];
+  const found = [...instructions];
 
   const outside = pathsOf(files).filter(
     (path) =>
@@ -192,7 +216,11 @@ export async function run({ github, context, core }) {
     ]).then(([base, head]) => ({ base, head }));
   const lib = await read("extensions/lib.rs");
   const capabilities = await read("capabilities/extensions.json");
-  if (complete && addedExtensions({ files, existing, lib, capabilities }).length === 0) {
+  if (
+    complete &&
+    addedExtensions({ files, existing, lib, capabilities }).length === 0 &&
+    problems({ files, complete, existing, issues: [], lib, capabilities }).length === 0
+  ) {
     core.info("This pull request adds no extension.");
     return;
   }
@@ -231,7 +259,7 @@ export async function run({ github, context, core }) {
     core.error(problem);
   }
   if (found.length > 0) {
-    core.setFailed("This pull request adds an extension outside its scope.");
+    core.setFailed("This pull request breaks the rules for extensions in CONTRIBUTING.md.");
     return;
   }
   for (const path of ["src/main.rs", ...DEPENDENCIES]) {

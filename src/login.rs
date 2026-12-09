@@ -122,12 +122,39 @@ fn refuse_text(what: &str) {
     *REFUSAL.lock().unwrap_or_else(PoisonError::into_inner) = Some(what.to_owned());
 }
 
-fn register() -> bool {
-    let Some(program) = std::env::current_exe()
+fn program() -> Option<String> {
+    std::env::current_exe()
         .and_then(std::fs::canonicalize)
         .ok()
         .and_then(|exe| exe.to_str().map(str::to_owned))
-    else {
+}
+
+fn follow() {
+    if !crate::moving::installed() {
+        return;
+    }
+    let (Some(program), Ok(written)) = (program(), std::fs::read_to_string(agent_file())) else {
+        return;
+    };
+    if login::program_in(&written).as_deref() == Some(program.as_str()) {
+        return;
+    }
+    let _ = std::process::Command::new("/bin/launchctl")
+        .args(["bootout", &format!("{}/{}", domain(), login::AGENT_LABEL)])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    if turned_off() {
+        if let Err(error) = std::fs::write(agent_file(), login::agent_plist(&program)) {
+            eprintln!("Raiden could not write {}: {error}", agent_file().display());
+        }
+    } else {
+        register();
+    }
+}
+
+fn register() -> bool {
+    let Some(program) = program() else {
         refuse_text("find its own program to start at login");
         return false;
     };
@@ -159,7 +186,11 @@ fn register() -> bool {
 }
 
 pub fn start(development: bool) {
+    if development || crate::moving::temporary() {
+        return;
+    }
     std::thread::spawn(move || {
+        follow();
         let steps = login::plan(Seen {
             development,
             agent_before: marker(development, login::MARKER).exists(),
@@ -182,12 +213,23 @@ pub fn start(development: bool) {
 }
 
 pub fn at_login(development: bool) -> AtLogin {
-    login::at_login(development, agent_file().exists(), turned_off())
+    let shown = login::at_login(development, agent_file().exists(), turned_off());
+    if !development && crate::moving::temporary() {
+        return AtLogin {
+            can_change: false,
+            note: Some(login::TEMPORARY_NOTE.to_owned()),
+            ..shown
+        };
+    }
+    shown
 }
 
 pub fn set_at_login(development: bool, on: bool) -> Result<AtLogin, String> {
     if development {
         return Err(format!("{}.", login::DEVELOPMENT_NOTE));
+    }
+    if crate::moving::temporary() {
+        return Err(format!("{}.", login::TEMPORARY_NOTE));
     }
     let switched = std::process::Command::new("/bin/launchctl")
         .args(login::switch(unsafe { libc::getuid() }, on))

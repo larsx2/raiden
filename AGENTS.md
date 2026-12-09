@@ -11,6 +11,32 @@ file adds how agents work here, whoever runs them.
 - On a fork, add larsx2/raiden as `upstream` and use `upstream` wherever this file says `origin`,
   except when pushing your branch.
 
+## Building an extension
+
+`CONTRIBUTING.md`'s Extensions section has the full rules, and checks enforce most of them. These
+are the ones no check catches:
+
+- Before writing any code, ask for the approved proposal's issue number and read it with
+  `gh issue view <number>`. Without the `extension-approved` label, stop: the pull request will be
+  refused.
+- The issue sets the scope: the folder's name, the programs the extension runs and what it hands
+  Ask AI. If it needs more, stop and say so, because the proposal has to change first.
+- Copy the layout of `extensions/github/`, not its features. Leave out its cache, tabs, pins and
+  avatar unless the issue asks for them. Tests and a scene are still required.
+- In `src/main.rs`, add only the `.plugin(...)` call and the search row. Any other change to core
+  is its own pull request.
+- Never ask for, read or store a token or key. The user's own tool holds the login, as `gh` does.
+  An extension can't have settings of its own yet.
+- The screen can't reach the network or load remote images. The plugin fetches, and hands the
+  screen data.
+- Start programs as `run` and `download_with` in `extensions/github/plugin.rs` do: no shell, each
+  value as its own argument, no input and a time limit. Cap what you read from a program, as
+  `download_with` does, and give a program that needs no login an empty environment, as it does for
+  `curl`, so no token leaks to it.
+- Write test data by hand with invented names. Never paste what a real account returned.
+- When you finish, say what you didn't try in `mise run dev`. The person tries it and takes the
+  screenshot.
+
 ## Before a pull request
 
 - Start a sub-agent that has not seen your work, and give it only the task and
