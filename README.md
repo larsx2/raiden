@@ -111,9 +111,10 @@ Optional, for the features that use them:
 
 ### Download
 
-Download `Raiden-arm64.dmg` from the [latest release](https://github.com/larsx2/raiden/releases/latest),
-open it and drag Raiden to Applications. It is signed with a Developer ID and notarized by Apple,
-so it opens like any other app.
+Download `Raiden-arm64.dmg` from the
+[latest release](https://github.com/larsx2/raiden/releases/latest), open it, drag Raiden to
+Applications, eject the disk image, and open Raiden from Applications. It is signed with a Developer
+ID and notarized by Apple, so it opens like any other app.
 
 ### Build from source
 

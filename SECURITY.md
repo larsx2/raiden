@@ -8,5 +8,5 @@ Say what the problem is, how to reproduce it, and what someone could do with it.
 answer within a week. Once a fix is out, the advisory is published and credits you, unless you'd
 rather it didn't.
 
-Raiden is in alpha, so fixes go only into the latest release and `main`. Update to the latest
-release, or to the latest `main` if you build from source, to get them.
+Raiden is in alpha, so fixes land on `main` and ship in the next release, never in older ones.
+Update to the newest release, or to the latest `main` if you build from source, to get them.
