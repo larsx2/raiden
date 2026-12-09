@@ -44,6 +44,9 @@ const SWEPT_EVERY: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const SWEPT_AT_NIGHT_AFTER: Duration = Duration::from_secs(6 * 24 * 60 * 60);
 const NIGHT: std::ops::Range<i32> = 2..5;
 const THREAD: &str = "file index";
+const SAVED: &str = "names.idx";
+const UNFINISHED: &str = "writing.";
+const UNFINISHED_AT_MOST: Duration = Duration::from_secs(60 * 60);
 
 const MATERIALIZE_DATALESS_FILES: c_int = 3;
 const THIS_THREAD: c_int = 1;
@@ -388,16 +391,70 @@ fn put(bytes: &[u8], to: &Path) -> std::io::Result<()> {
     if let Some(folder) = to.parent() {
         std::fs::create_dir_all(folder)?;
     }
-    let writing = to.with_extension(format!("writing.{}", std::process::id()));
+    let writing = to.with_extension(format!("{UNFINISHED}{}", std::process::id()));
+    let put = written(bytes, &writing).and_then(|()| std::fs::rename(&writing, to));
+    if put.is_err() {
+        let _ = std::fs::remove_file(&writing);
+    }
+    put
+}
+
+fn written(bytes: &[u8], at: &Path) -> std::io::Result<()> {
     let mut out = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(true)
         .mode(0o600)
-        .open(&writing)?;
+        .open(at)?;
     out.write_all(bytes)?;
-    out.sync_all()?;
-    std::fs::rename(writing, to)
+    out.sync_all()
+}
+
+fn clear_what_a_save_left(saved_to: &Path) {
+    if let Ok(found) = std::fs::symlink_metadata(saved_to)
+        && !found.is_file()
+    {
+        let cleared = if found.is_dir() && saved_to.file_name() == Some(SAVED.as_ref()) {
+            std::fs::remove_dir_all(saved_to)
+        } else {
+            std::fs::remove_file(saved_to)
+        };
+        if let Err(error) = cleared {
+            eprintln!("Raiden could not clear away a damaged file index: {error}");
+        }
+    }
+    let (Some(state), Some(stem)) = (saved_to.parent(), saved_to.file_stem()) else {
+        return;
+    };
+    let unfinished = format!("{}.{UNFINISHED}", stem.to_string_lossy());
+    let Ok(entries) = std::fs::read_dir(state) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(pid) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(&unfinished))
+            .and_then(|pid| pid.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let old = entry
+            .metadata()
+            .and_then(|found| found.modified())
+            .is_ok_and(|at| at.elapsed().unwrap_or_default() >= UNFINISHED_AT_MOST);
+        if pid != std::process::id() && (old || !running(pid)) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+fn running(pid: u32) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    let answered = unsafe { libc::kill(pid, 0) };
+    answered == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
 fn protected(home: &str) -> Vec<String> {
@@ -1302,6 +1359,7 @@ fn follow_choice(names: &mut Names, home: &str, withheld: &[PathBuf]) {
 
 fn keep_current(index: &Arc<Index>, home: &str, saved_to: PathBuf, withheld: &[PathBuf]) {
     run_in_background();
+    clear_what_a_save_left(&saved_to);
     let history = history_of(home);
     let mut swept_at = swept_at(&saved_to);
     let now = unsafe { FSEventsGetCurrentEventId() };
@@ -1370,7 +1428,7 @@ pub fn start_withholding(home: &str, state: &Path, withheld: Vec<PathBuf>) -> Ar
     let index = Arc::new(Index::default());
     let kept = Arc::clone(&index);
     let home = real_home(home);
-    let saved_to = state.join("names.idx");
+    let saved_to = state.join(SAVED);
     let started = reading_thread(THREAD, move || {
         or_spotlight(&kept, || keep_current(&kept, &home, saved_to, &withheld));
     });
@@ -1477,6 +1535,76 @@ mod tests {
         std::fs::write(&saved, b"broken").unwrap();
         assert!(read(&saved, &home_text, "A", u64::MAX).is_none());
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    fn left_in(state: &Path) -> Vec<String> {
+        let mut left: Vec<String> = std::fs::read_dir(state)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        left
+    }
+
+    #[test]
+    fn a_save_that_fails_leaves_nothing_half_written() {
+        let scratch = Scratch::new("failed-save");
+        let state = scratch.state();
+        let saved = state.join(SAVED);
+        std::fs::create_dir_all(saved.join("inside")).unwrap();
+        assert!(put(b"index", &saved).is_err());
+        assert_eq!(left_in(&state), [SAVED]);
+    }
+
+    #[test]
+    fn what_earlier_saves_left_is_cleared_at_launch() {
+        use std::os::unix::fs::symlink;
+        let scratch = Scratch::new("save-leftovers");
+        let state = scratch.state();
+        let saved = state.join(SAVED);
+        std::fs::create_dir_all(saved.join("inside")).unwrap();
+        let own = format!("names.writing.{}", std::process::id());
+        for name in [
+            "names.writing.99999",
+            "names.writing.1",
+            "names.writing.notes",
+            &own,
+        ] {
+            std::fs::write(state.join(name), b"half").unwrap();
+        }
+        clear_what_a_save_left(&saved);
+        let mut kept = vec!["names.writing.1", "names.writing.notes", own.as_str()];
+        kept.sort_unstable();
+        assert_eq!(left_in(&state), kept);
+        let elsewhere = scratch.0.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::write(elsewhere.join("keep.txt"), b"keep").unwrap();
+        symlink(&elsewhere, &saved).unwrap();
+        clear_what_a_save_left(&saved);
+        assert!(std::fs::symlink_metadata(&saved).is_err());
+        assert!(elsewhere.join("keep.txt").exists());
+    }
+
+    #[test]
+    fn a_saved_index_that_is_a_folder_is_replaced_by_a_good_one() {
+        let scratch = Scratch::new("saved-folder");
+        scratch.file("Notes/kept.txt");
+        let saved = scratch.state().join(SAVED);
+        std::fs::create_dir_all(saved.join("inside")).unwrap();
+        let index = start(&scratch.home(), &scratch.state());
+        eventually(&index, "kept", true);
+        let started = Instant::now();
+        while !saved.is_file() && started.elapsed() < Duration::from_secs(15) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        index.stop(Duration::from_secs(5));
+        assert!(
+            Names::read(BufReader::new(File::open(&saved).unwrap())).is_ok(),
+            "{:?}",
+            left_in(&scratch.state())
+        );
+        assert_eq!(left_in(&scratch.state()), [SAVED, "names.swept"]);
     }
 
     #[test]
