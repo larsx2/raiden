@@ -39,7 +39,6 @@ const LOOKED_AT_EVERY: Duration = Duration::from_secs(60 * 60);
 const MOST_EXCLUDED: usize = 8;
 const NO_DEFER: u32 = 0x0000_0002;
 const WATCH_ROOT: u32 = 0x0000_0004;
-const SLACK: Duration = Duration::from_secs(10);
 const SWEPT_EVERY: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const SWEPT_AT_NIGHT_AFTER: Duration = Duration::from_secs(6 * 24 * 60 * 60);
 const NIGHT: std::ops::Range<i32> = 2..5;
@@ -266,11 +265,6 @@ impl Index {
             .unwrap_or_default()
     }
 
-    fn blocked(&self) -> Vec<String> {
-        self.with(|names| names.blocked().to_vec())
-            .unwrap_or_default()
-    }
-
     fn change<T>(&self, change: impl FnOnce(&mut Names) -> T) -> Option<T> {
         let _raised = Raised::now();
         let mut names = self.names.write().unwrap_or_else(PoisonError::into_inner);
@@ -376,8 +370,10 @@ impl Index {
         orders.waker = None;
     }
 
-    fn refresh(&self, path: &Path, deep: Option<SystemTime>, dates: Dates) -> bool {
-        let mut plan = Plan::from(Names::changes_in(&Glances(self), path, deep));
+    fn refresh(&self, path: &Path, deep: bool, dates: Dates) -> bool {
+        let changes = Names::changes_in(&Glances(self), path, deep);
+        let also_read = changes.also_read().to_vec();
+        let mut plan = Plan::from(changes);
         while self.with(|names| names.prepare(&mut plan)) == Some(true) {
             self.change(|names| names.carry_out(&mut plan, self.step()));
             #[cfg(test)]
@@ -385,8 +381,11 @@ impl Index {
         }
         self.compact();
         let changed = plan.changed();
-        if deep.is_some() || dates == Dates::Forget || changed {
-            self.used.forget(path, deep.is_some());
+        if deep || dates == Dates::Forget || changed {
+            self.used.forget(path, deep);
+            for (folder, deep) in &also_read {
+                self.used.forget(folder, *deep);
+            }
         }
         changed
     }
@@ -530,11 +529,7 @@ fn read(from: &Path, home: &str, history: &str, now: u64) -> Option<(Names, Stam
         && stamp.home > 0
         && stamp.drive > 0
         && stamp.home <= now
-        && stamp.drive <= now
-        && stamp.at > 0
-        && SystemTime::UNIX_EPOCH
-            .checked_add(Duration::from_secs(stamp.at))
-            .is_some_and(|at| at <= SystemTime::now() + Duration::from_secs(86_400));
+        && stamp.drive <= now;
     current.then_some((names, stamp))
 }
 
@@ -665,34 +660,8 @@ impl Root {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Reading {
-    Everything,
-    ChangedSince(SystemTime),
-}
-
 struct Pass {
-    reading: Reading,
     waiting: Vec<PathBuf>,
-    blocked: HashSet<PathBuf>,
-}
-
-impl Pass {
-    fn wants(&self, folder: &Path) -> bool {
-        match self.reading {
-            Reading::Everything => true,
-            Reading::ChangedSince(since) => {
-                if self.blocked.contains(folder) {
-                    return true;
-                }
-                raiden_core::reads::item(folder);
-                std::fs::metadata(folder)
-                    .and_then(|found| found.modified())
-                    .ok()
-                    .is_none_or(|modified| modified >= since)
-            }
-        }
-    }
 }
 
 struct Watch {
@@ -705,11 +674,10 @@ struct Watch {
     source: CFRunLoopSourceRef,
     saved_to: PathBuf,
     stamp: Stamp,
-    heard_at: [SystemTime; 2],
     replaying: [bool; 2],
-    held: [HashMap<PathBuf, SystemTime>; 2],
+    held: [HashSet<PathBuf>; 2],
     caught_up_at: [Option<Instant>; 2],
-    launched_from: Option<SystemTime>,
+    from_saved: bool,
     pass: Option<Pass>,
     slice: Duration,
     saved_at: Instant,
@@ -726,13 +694,8 @@ fn seconds(at: SystemTime) -> u64 {
         .map_or(0, |since| since.as_secs())
 }
 
-fn merged(
-    events: &[(String, u32, u64)],
-    home: &str,
-    root: &str,
-    lost_since: SystemTime,
-) -> Vec<(PathBuf, Option<SystemTime>)> {
-    let mut wanted: HashMap<PathBuf, Option<SystemTime>> = HashMap::new();
+fn merged(events: &[(String, u32, u64)], home: &str, root: &str) -> Vec<(PathBuf, bool)> {
+    let mut wanted: HashMap<PathBuf, bool> = HashMap::new();
     for (path, flags, _) in events {
         if flags & HISTORY_DONE != 0 {
             continue;
@@ -740,31 +703,20 @@ fn merged(
         let path = path.trim_end_matches('/');
         let above_root =
             root.starts_with(path) && (path.is_empty() || root[path.len()..].starts_with('/'));
-        let deep = if flags & ROOT_CHANGED != 0 {
-            Some(SystemTime::UNIX_EPOCH)
-        } else {
-            (flags & LOST_TRACK != 0).then_some(lost_since)
-        };
+        let deep = flags & (ROOT_CHANGED | LOST_TRACK) != 0;
         let path = match (above_root, deep) {
-            (true, Some(_)) => PathBuf::from(root),
-            (true, None) => continue,
+            (true, true) => PathBuf::from(root),
+            (true, false) => continue,
             (false, _) if !watched(path, home) => continue,
             (false, _) => PathBuf::from(path),
         };
-        let known = wanted.entry(path).or_insert(deep);
-        *known = match (*known, deep) {
-            (Some(known), Some(new)) => Some(known.min(new)),
-            (known, new) => known.or(new),
-        };
+        *wanted.entry(path).or_default() |= deep;
     }
     wanted.into_iter().collect()
 }
 
 impl Watch {
     fn new(index: Arc<Index>, home: &str, saved_to: PathBuf, stamp: Stamp) -> Self {
-        let heard_at = SystemTime::UNIX_EPOCH
-            .checked_add(Duration::from_secs(stamp.at))
-            .unwrap_or(SystemTime::UNIX_EPOCH);
         Self {
             index,
             home: home.to_owned(),
@@ -775,11 +727,10 @@ impl Watch {
             source: std::ptr::null_mut(),
             saved_to,
             stamp,
-            heard_at: [heard_at; 2],
             replaying: [true; 2],
-            held: [HashMap::new(), HashMap::new()],
+            held: [HashSet::new(), HashSet::new()],
             caught_up_at: [None; 2],
-            launched_from: None,
+            from_saved: false,
             pass: None,
             slice: SLICE,
             saved_at: Instant::now(),
@@ -793,13 +744,6 @@ impl Watch {
     }
 
     fn took_in(&mut self, root: Root, events: &[(String, u32, u64)]) {
-        let heard_at = SystemTime::now();
-        let settled = if self.replaying[root.at()] {
-            SystemTime::UNIX_EPOCH + Duration::from_secs(self.stamp.at)
-        } else {
-            self.heard_at[root.at()]
-        };
-        let lost_since = settled.checked_sub(SLACK).unwrap_or(SystemTime::UNIX_EPOCH);
         let mut replayed = false;
         let mut lost = false;
         for (_, flags, event) in events {
@@ -820,16 +764,14 @@ impl Watch {
             Root::Home => self.home.clone(),
             Root::Drive => files::icloud_drive(&self.home),
         };
-        for (path, deep) in merged(events, &self.home, &root_path, lost_since) {
+        for (path, deep) in merged(events, &self.home, &root_path) {
             if root == Root::Home && path == Path::new(&self.home) {
                 self.look_at_exclusions_soon();
             }
-            match deep {
-                None => self.changed |= self.index.refresh(&path, None, Dates::Forget),
-                Some(since) => {
-                    let held = self.held[root.at()].entry(path).or_insert(since);
-                    *held = (*held).min(since);
-                }
+            if deep {
+                self.held[root.at()].insert(path);
+            } else {
+                self.changed |= self.index.refresh(&path, false, Dates::Forget);
             }
         }
         self.catch_up(root);
@@ -839,7 +781,6 @@ impl Watch {
         if replayed && root == Root::Home {
             self.launched();
         }
-        self.heard_at[root.at()] = heard_at;
         self.look_around();
         if !self.replaying[Root::Home.at()]
             && (!self.replaying[Root::Drive.at()] || !self.drive_watched)
@@ -864,8 +805,8 @@ impl Watch {
             return;
         }
         self.caught_up_at[root.at()] = Some(Instant::now());
-        for (path, since) in std::mem::take(&mut self.held[root.at()]) {
-            self.changed |= self.index.refresh(&path, Some(since), Dates::Forget);
+        for path in std::mem::take(&mut self.held[root.at()]) {
+            self.changed |= self.index.refresh(&path, true, Dates::Forget);
         }
     }
 
@@ -885,53 +826,27 @@ impl Watch {
     }
 
     fn launched(&mut self) {
-        let Some(saved_at) = self.launched_from.take() else {
-            return;
-        };
-        if self.pass.is_some() {
-            return;
+        if std::mem::take(&mut self.from_saved) && self.pass.is_none() {
+            self.read_again();
         }
-        let reading = if self.due() {
-            Reading::Everything
-        } else {
-            Reading::ChangedSince(
-                saved_at
-                    .checked_sub(SLACK)
-                    .unwrap_or(SystemTime::UNIX_EPOCH),
-            )
-        };
-        self.read_again(reading);
     }
 
     fn look_around(&mut self) {
         if self.pass.is_none() && !self.replaying[Root::Home.at()] && self.due() {
-            self.read_again(Reading::Everything);
+            self.read_again();
         }
         if self.changed && self.saved_at.elapsed() >= SAVED_AT_MOST_EVERY {
             self.save(None);
         }
     }
 
-    fn read_again(&mut self, reading: Reading) {
+    fn read_again(&mut self) {
         let mut waiting = Vec::new();
         if self.drive_watched {
             waiting.push(PathBuf::from(files::icloud_drive(&self.home)));
         }
         waiting.push(PathBuf::from(&self.home));
-        let blocked = match reading {
-            Reading::Everything => HashSet::new(),
-            Reading::ChangedSince(_) => self
-                .index
-                .blocked()
-                .into_iter()
-                .map(PathBuf::from)
-                .collect(),
-        };
-        self.pass = Some(Pass {
-            reading,
-            waiting,
-            blocked,
-        });
+        self.pass = Some(Pass { waiting });
     }
 
     fn read_a_slice(&mut self) {
@@ -940,9 +855,7 @@ impl Watch {
         };
         let started = Instant::now();
         while let Some(folder) = pass.waiting.pop() {
-            if pass.wants(&folder) {
-                self.changed |= self.index.refresh(&folder, None, Dates::KeepUnlessChanged);
-            }
+            self.changed |= self.index.refresh(&folder, false, Dates::KeepUnlessChanged);
             pass.waiting.extend(self.index.folders_in(&folder));
             if started.elapsed() >= self.slice {
                 break;
@@ -951,15 +864,9 @@ impl Watch {
         if !pass.waiting.is_empty() {
             return;
         }
-        let reading = pass.reading;
         self.pass = None;
-        match reading {
-            Reading::Everything => {
-                self.swept_at = SystemTime::now();
-                self.save(Some(self.swept_at));
-            }
-            Reading::ChangedSince(_) => self.save(None),
-        }
+        self.swept_at = SystemTime::now();
+        self.save(Some(self.swept_at));
     }
 
     fn wait(&self) -> Duration {
@@ -977,28 +884,7 @@ impl Watch {
             .fold(LOOKED_AT_EVERY, Duration::min)
     }
 
-    fn settled_at(&self) -> SystemTime {
-        let now = SystemTime::now();
-        let replayed_from = SystemTime::UNIX_EPOCH + Duration::from_secs(self.stamp.at);
-        let streams = [Root::Home, Root::Drive].map(|root| {
-            if self.replaying[root.at()] {
-                replayed_from
-            } else {
-                now
-            }
-        });
-        let held = self.held.iter().flat_map(HashMap::values).copied();
-        let checking = match self.pass.as_ref().map(|pass| pass.reading) {
-            Some(Reading::ChangedSince(since)) => Some(since),
-            _ => None,
-        };
-        held.chain(checking)
-            .chain(streams)
-            .fold(now, SystemTime::min)
-    }
-
     fn save(&mut self, swept: Option<SystemTime>) {
-        self.stamp.at = seconds(self.settled_at());
         self.saved_at = Instant::now();
         self.changed = false;
         let Some(bytes) = self.index.snapshot(&self.stamp) else {
@@ -1030,7 +916,7 @@ impl Watch {
         self.saved();
         self.stopped = true;
         self.pass = None;
-        self.held = [HashMap::new(), HashMap::new()];
+        self.held = [HashSet::new(), HashSet::new()];
         self.index.off();
         self.retire(Root::Home);
         self.retire(Root::Drive);
@@ -1157,7 +1043,7 @@ impl Watch {
                 .retain(|waiting| !protected::inside(waiting, folder));
         }
         for held in &mut self.held {
-            held.retain(|waiting, _| !protected::inside(waiting, folder));
+            held.retain(|waiting| !protected::inside(waiting, folder));
         }
         self.index.used.withhold(folder);
         self.index.change(|names| names.withhold(folder));
@@ -1189,7 +1075,7 @@ impl Watch {
                 return;
             }
         }
-        self.changed |= self.index.refresh(folder, None, Dates::Forget);
+        self.changed |= self.index.refresh(folder, false, Dates::Forget);
     }
 
     fn look_at_exclusions_soon(&self) {
@@ -1459,13 +1345,12 @@ fn keep_current(index: &Arc<Index>, home: &str, saved_to: PathBuf, withheld: &[P
     let history = history_of(home);
     let mut swept_at = swept_at(&saved_to);
     let now = unsafe { FSEventsGetCurrentEventId() };
-    let (stamp, launched_from) = match read(&saved_to, home, &history, now) {
+    let (stamp, from_saved) = match read(&saved_to, home, &history, now) {
         Some((mut names, stamp)) => {
             follow_choice(&mut names, home, withheld);
             recheck_access(&mut names, home);
             index.set(Some(names));
-            let saved_at = SystemTime::UNIX_EPOCH + Duration::from_secs(stamp.at);
-            (stamp, Some(saved_at))
+            (stamp, true)
         }
         None => {
             let since = unsafe { FSEventsGetCurrentEventId() };
@@ -1479,19 +1364,18 @@ fn keep_current(index: &Arc<Index>, home: &str, saved_to: PathBuf, withheld: &[P
             let stamp = Stamp {
                 home: since,
                 drive: since,
-                at: seconds(started),
                 history,
             };
             swept_at = SystemTime::now();
             if index.save(&stamp, &saved_to) {
                 mark_swept(&saved_to, swept_at);
             }
-            (stamp, None)
+            (stamp, false)
         }
     };
     let mut watch = Watch::new(Arc::clone(index), home, saved_to, stamp);
     watch.swept_at = swept_at;
-    watch.launched_from = launched_from;
+    watch.from_saved = from_saved;
     run_promptly();
     follow(watch);
 }
@@ -1621,7 +1505,6 @@ mod tests {
         let stamp = Stamp {
             home: 42,
             drive: 40,
-            at: 1_790_000_000,
             history: "A".to_owned(),
         };
         write(&Names::build(&home_text), &stamp, &saved).unwrap();
@@ -1794,7 +1677,6 @@ mod tests {
         let stamp = Stamp {
             home: now,
             drive: now,
-            at: seconds(SystemTime::now()),
             history: history_of(&home),
         };
         let saved = scratch.state().join("names.idx");
@@ -1809,10 +1691,9 @@ mod tests {
         eventually(&index, "before", true);
         eventually(&index, "while-closed", true);
         eventually(&index, "doomed", false);
+        eventually(&index, "only-in-the-saved", false);
         assert!(
-            index
-                .search("only-in-the-saved", 10)
-                .is_some_and(|found| found.hits.len() == 1),
+            !index.built(),
             "the saved index was rebuilt instead of caught up"
         );
     }
@@ -1865,7 +1746,6 @@ mod tests {
         let stamp = Stamp {
             home: now,
             drive: now,
-            at: seconds(SystemTime::now()),
             history: history_of(&home),
         };
         let saved = scratch.state().join("names.idx");
@@ -1958,10 +1838,10 @@ mod tests {
         );
         watch.caught_up_at = [None; 2];
         watch.catch_up(Root::Home);
-        watch.launched_from = Some(SystemTime::UNIX_EPOCH);
+        watch.from_saved = true;
         watch.launched();
         read_through(&mut watch);
-        watch.read_again(Reading::Everything);
+        watch.read_again();
         read_through(&mut watch);
         recheck_access(watch.index.names.write().unwrap().as_mut().unwrap(), &home);
         assert_eq!(found(&watch, "secret"), 0);
@@ -1980,7 +1860,6 @@ mod tests {
         let stamp = Stamp {
             home: now,
             drive: now,
-            at: seconds(SystemTime::now()),
             history: history_of(&home),
         };
         let saved = scratch.state().join("names.idx");
@@ -2111,7 +1990,7 @@ mod tests {
                 seen.lock().unwrap().push(found);
             }));
         }
-        assert!(index.refresh(&PathBuf::from(format!("{home}/Big")), None, Dates::Forget));
+        assert!(index.refresh(&PathBuf::from(format!("{home}/Big")), false, Dates::Forget));
         let seen = seen.lock().unwrap().clone();
         assert!(
             seen.iter().any(|(_, new)| (1..300).contains(new)),
@@ -2150,7 +2029,7 @@ mod tests {
                 let _ = answered.lock().unwrap().send(searched);
             }));
         }
-        index.refresh(Path::new(&home), None, Dates::Forget);
+        index.refresh(Path::new(&home), false, Dates::Forget);
         assert_eq!(
             answers.recv_timeout(Duration::from_secs(5)),
             Ok(Ok(1)),
@@ -2195,13 +2074,13 @@ mod tests {
         names.block(&documents);
         index.set(Some(names));
         std::fs::remove_dir_all(scratch.0.join("home/Junk")).unwrap();
-        index.refresh(Path::new(&home), None, Dates::Forget);
+        index.refresh(Path::new(&home), false, Dates::Forget);
         let generation = index.with(Names::generation).unwrap();
         scratch.file("Notes/new.md");
         let (entered, release) = pause_listing(&index, notes.clone());
         let refreshing = {
             let index = Arc::clone(&index);
-            std::thread::spawn(move || index.refresh(&notes, None, Dates::Forget))
+            std::thread::spawn(move || index.refresh(&notes, false, Dates::Forget))
         };
         entered.recv_timeout(Duration::from_secs(5)).unwrap();
         let finished = {
@@ -2247,7 +2126,7 @@ mod tests {
         let (entered, release) = pause_listing(&index, notes.clone());
         let refreshing = {
             let index = Arc::clone(&index);
-            std::thread::spawn(move || index.refresh(&notes, None, Dates::Forget))
+            std::thread::spawn(move || index.refresh(&notes, false, Dates::Forget))
         };
         entered.recv_timeout(Duration::from_secs(5)).unwrap();
         let unlocked = index.names.try_write().is_ok();
@@ -2290,7 +2169,7 @@ mod tests {
         watch.drive_watched = false;
         watch.index.set(Some(Names::build(&home)));
         watch.slice = Duration::ZERO;
-        watch.read_again(Reading::ChangedSince(SystemTime::UNIX_EPOCH));
+        watch.read_again();
         while !watch.pass.as_ref().is_some_and(|pass| {
             pass.waiting
                 .iter()
@@ -2298,7 +2177,7 @@ mod tests {
         }) {
             watch.read_a_slice();
         }
-        watch.held[Root::Home.at()].insert(documents.join("A"), SystemTime::UNIX_EPOCH);
+        watch.held[Root::Home.at()].insert(documents.join("A"));
         let reads = raiden_core::reads::Watch::new(&documents);
         watch.index.withhold(&documents);
         watch.obey();
@@ -2438,26 +2317,29 @@ mod tests {
         watch.saved_to = scratch.state().join("names.idx");
         watch.index.set(Some(Names::build(&home)));
         let before = watch.index.used.reads_queued();
-        watch.read_again(Reading::Everything);
+        watch.read_again();
         read_through(&mut watch);
         assert_eq!(watch.index.used.reads_queued(), before);
         scratch.file("B/new.txt");
-        watch.read_again(Reading::Everything);
+        watch.read_again();
         read_through(&mut watch);
         assert_eq!(watch.index.used.reads_queued(), before + 1);
         assert_eq!(found(&watch, "new.txt"), 1);
     }
 
     #[test]
-    fn a_quiet_stream_counts_as_settled_once_its_replay_is_done() {
-        let mut watch = watch("/Users/me");
-        let long_ago = SystemTime::now() - Duration::from_secs(3600);
-        watch.stamp.at = seconds(long_ago);
-        watch.heard_at = [SystemTime::now(), long_ago];
-        let checked = SystemTime::now();
-        assert!(watch.settled_at() >= checked - Duration::from_secs(1));
-        watch.replaying[Root::Drive.at()] = true;
-        assert_eq!(seconds(watch.settled_at()), seconds(long_ago));
+    fn last_used_dates_are_read_in_every_folder_read_beside_the_one_reported() {
+        let scratch = Scratch::new("dates-beside");
+        scratch.file("A/Inner/old.txt");
+        let home = scratch.home();
+        let mut watch = watch(&home);
+        watch.index.set(Some(Names::build(&home)));
+        let before = watch.index.used.reads_queued();
+        scratch.file("A/new-beside.txt");
+        scratch.file("A/Inner/new-inside.txt");
+        watch.took_in(Root::Home, &[(format!("{home}/A"), 0, 10)]);
+        assert_eq!(found(&watch, "new-inside"), 1);
+        assert_eq!(watch.index.used.reads_queued(), before + 2);
     }
 
     #[test]
@@ -2516,7 +2398,6 @@ mod tests {
         let stamp = Stamp {
             home: 100,
             drive: 100,
-            at: 1,
             history: String::new(),
         };
         let mut watch = Watch::new(
@@ -2525,7 +2406,6 @@ mod tests {
             PathBuf::from("/nonexistent/names.idx"),
             stamp,
         );
-        watch.heard_at = [SystemTime::now(); 2];
         watch.replaying = [false; 2];
         watch.hour_of = |_| 12;
         watch
@@ -2561,7 +2441,6 @@ mod tests {
 
     #[test]
     fn a_batch_refreshes_each_folder_once_and_keeps_folders_reported_beside_a_deep_check() {
-        let lost = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
         let events = [
             ("/Users/me/Downloads".to_owned(), 0, 1),
             ("/Users/me/Downloads/".to_owned(), 0, 2),
@@ -2571,15 +2450,15 @@ mod tests {
             ("/Users/me/.cache/x".to_owned(), MUST_SCAN_SUBDIRS, 6),
             (String::new(), HISTORY_DONE, 0),
         ];
-        let mut wanted = merged(&events, "/Users/me", "/Users/me", lost);
+        let mut wanted = merged(&events, "/Users/me", "/Users/me");
         wanted.sort();
         assert_eq!(
             wanted,
             [
-                (PathBuf::from("/Users/me/Code"), Some(lost)),
-                (PathBuf::from("/Users/me/Code/app"), None),
-                (PathBuf::from("/Users/me/Code/app/src"), None),
-                (PathBuf::from("/Users/me/Downloads"), None),
+                (PathBuf::from("/Users/me/Code"), true),
+                (PathBuf::from("/Users/me/Code/app"), false),
+                (PathBuf::from("/Users/me/Code/app/src"), false),
+                (PathBuf::from("/Users/me/Downloads"), false),
             ]
         );
     }
@@ -2587,16 +2466,8 @@ mod tests {
     #[test]
     fn a_changed_icloud_root_is_read_again_whole() {
         let drive = files::icloud_drive("/Users/me");
-        let wanted = merged(
-            &[(drive.clone(), ROOT_CHANGED, 0)],
-            "/Users/me",
-            &drive,
-            SystemTime::now(),
-        );
-        assert_eq!(
-            wanted,
-            [(PathBuf::from(&drive), Some(SystemTime::UNIX_EPOCH))]
-        );
+        let wanted = merged(&[(drive.clone(), ROOT_CHANGED, 0)], "/Users/me", &drive);
+        assert_eq!(wanted, [(PathBuf::from(&drive), true)]);
         let mut watch = watch("/Users/me");
         watch.took_in(Root::Drive, &[(drive, ROOT_CHANGED, 0)]);
         assert_eq!(watch.stamp.drive, 100);
@@ -2639,7 +2510,6 @@ mod tests {
         let stamp = Stamp {
             home: 1,
             drive: 1,
-            at: 1,
             history: "A".to_owned(),
         };
         write(&Names::build(&home), &stamp, &saved).unwrap();
@@ -2663,8 +2533,6 @@ mod tests {
         let mut watch = watch(&home);
         watch.index.set(Some(Names::build(&home)));
         scratch.file("Code/app/src/added-while-closed.rs");
-        watch.stamp.at = seconds(SystemTime::now()) - 3600;
-        watch.heard_at = [SystemTime::now() + Duration::from_secs(3600); 2];
         watch.replaying = [true; 2];
         let code = format!("{home}/Code");
         watch.took_in(Root::Home, &[(code, MUST_SCAN_SUBDIRS, 500)]);
@@ -2688,7 +2556,6 @@ mod tests {
         let stamp = Stamp {
             home: 1,
             drive: 1,
-            at: 1,
             history: String::new(),
         };
         write(&Names::build(&home), &stamp, &saved).unwrap();
@@ -2706,7 +2573,7 @@ mod tests {
         for folder in ["Documents/Taxes", "Code/pgdata"] {
             let path = scratch.0.join("home").join(folder);
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
-            names.refresh(&path, None);
+            names.refresh(&path, false);
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         let index = Index::default();
@@ -2724,31 +2591,27 @@ mod tests {
 
     #[test]
     fn dropped_events_reported_above_a_stream_read_its_whole_root_again() {
-        let lost = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
         let drive = files::icloud_drive("/Users/me");
         for above in ["/", "/Users", "/Users/me/Library"] {
             let wanted = merged(
                 &[(above.to_owned(), KERNEL_DROPPED | MUST_SCAN_SUBDIRS, 9)],
                 "/Users/me",
                 &drive,
-                lost,
             );
-            assert_eq!(wanted, [(PathBuf::from(&drive), Some(lost))], "{above}");
+            assert_eq!(wanted, [(PathBuf::from(&drive), true)], "{above}");
         }
         let home = merged(
             &[("/".to_owned(), USER_DROPPED, 9)],
             "/Users/me",
             "/Users/me",
-            lost,
         );
-        assert_eq!(home, [(PathBuf::from("/Users/me"), Some(lost))]);
-        assert!(merged(&[("/".to_owned(), 0, 9)], "/Users/me", "/Users/me", lost).is_empty());
+        assert_eq!(home, [(PathBuf::from("/Users/me"), true)]);
+        assert!(merged(&[("/".to_owned(), 0, 9)], "/Users/me", "/Users/me").is_empty());
         assert!(
             merged(
                 &[("/Users/meg".to_owned(), MUST_SCAN_SUBDIRS, 9)],
                 "/Users/me",
                 "/Users/me",
-                lost
             )
             .is_empty()
         );
@@ -2760,7 +2623,7 @@ mod tests {
             .map(|at| (format!("/Users/me/Code/app/node/{}/{at}", at % 50), 0, at))
             .collect();
         let started = Instant::now();
-        let wanted = merged(&events, "/Users/me", "/Users/me", SystemTime::now());
+        let wanted = merged(&events, "/Users/me", "/Users/me");
         assert_eq!(wanted.len(), 20_000);
         assert!(
             started.elapsed() < Duration::from_secs(1),
@@ -2777,7 +2640,6 @@ mod tests {
         let stamp = Stamp {
             home: 1,
             drive: 1,
-            at: 1,
             history: "A".to_owned(),
         };
         write(&Names::build(&scratch.home()), &stamp, &saved).unwrap();
@@ -2810,11 +2672,30 @@ mod tests {
         index.set(Some(Names::build(&home)));
         let private = scratch.0.join("home/Code/private");
         std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o000)).unwrap();
-        index.refresh(&private, None, Dates::Forget);
+        index.refresh(&private, false, Dates::Forget);
         let found = index.search("old-secret", 10).unwrap();
         std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(found.hits.is_empty());
         assert_eq!(*found.blocked, [private.to_string_lossy()]);
+    }
+
+    #[test]
+    fn a_lost_track_catch_up_reads_folders_changed_long_before_it_was_heard() {
+        let scratch = Scratch::new("lost-long-ago");
+        scratch.file("Code/app/src/old.rs");
+        let home = scratch.home();
+        let mut watch = watch(&home);
+        watch.index.set(Some(Names::build(&home)));
+        scratch.file("Code/app/src/written-before-the-backlog.rs");
+        File::open(scratch.0.join("home/Code/app/src"))
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(3600))
+            .unwrap();
+        watch.took_in(
+            Root::Home,
+            &[(format!("{home}/Code"), MUST_SCAN_SUBDIRS, 10)],
+        );
+        assert_eq!(found(&watch, "written-before-the-backlog"), 1);
     }
 
     #[test]
@@ -2837,21 +2718,6 @@ mod tests {
         );
         let found = watch.index.search("restored", 10).unwrap();
         assert_eq!(found.hits.len(), 1);
-    }
-
-    #[test]
-    fn a_saved_index_dated_in_the_far_future_is_never_used() {
-        let scratch = Scratch::new("future");
-        let home = scratch.home();
-        let saved = scratch.state().join("names.idx");
-        let stamp = Stamp {
-            home: 1,
-            drive: 1,
-            at: u64::MAX,
-            history: "A".to_owned(),
-        };
-        write(&Names::build(&home), &stamp, &saved).unwrap();
-        assert!(read(&saved, &home, "A", u64::MAX).is_none());
     }
 
     unsafe extern "C" {
@@ -2929,11 +2795,9 @@ mod tests {
     }
 
     #[test]
-    fn held_catch_ups_keep_the_earliest_time_and_every_folder() {
+    fn held_catch_ups_keep_every_folder() {
         let mut watch = watch("/Users/me");
         watch.caught_up_at = [Some(Instant::now()); 2];
-        let long_ago = SystemTime::now() - Duration::from_secs(100);
-        watch.heard_at = [long_ago; 2];
         watch.took_in(
             Root::Home,
             &[("/Users/me/Code".to_owned(), MUST_SCAN_SUBDIRS, 10)],
@@ -2945,12 +2809,10 @@ mod tests {
                 ("/Users/me/Notes".to_owned(), USER_DROPPED, 12),
             ],
         );
-        let held = &watch.held[Root::Home.at()];
-        assert_eq!(held.len(), 2);
-        assert_eq!(held[Path::new("/Users/me/Code")], long_ago - SLACK);
-        assert!(held[Path::new("/Users/me/Notes")] > long_ago);
+        let mut held: Vec<&PathBuf> = watch.held[Root::Home.at()].iter().collect();
+        held.sort();
+        assert_eq!(held, ["/Users/me/Code", "/Users/me/Notes"]);
         assert!(watch.held[Root::Drive.at()].is_empty());
-        assert_eq!(watch.settled_at(), long_ago - SLACK);
     }
 
     #[test]
@@ -3054,7 +2916,7 @@ mod tests {
     }
 
     #[test]
-    fn after_its_replay_a_saved_index_rereads_folders_changed_since_it_was_saved() {
+    fn after_its_replay_a_saved_index_rereads_every_folder_whose_change_time_moved() {
         let scratch = Scratch::new("launch-check");
         scratch.file("Documents/old.txt");
         scratch.file("Elsewhere/Deep/stale.txt");
@@ -3067,34 +2929,18 @@ mod tests {
             .unwrap()
             .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000))
             .unwrap();
-        let saved_at = SystemTime::now() - Duration::from_secs(60);
         scratch.file("Documents/missed-by-events.txt");
-        watch.launched_from = Some(saved_at);
+        watch.from_saved = true;
         watch.replaying = [true; 2];
         watch.took_in(Root::Drive, &[(String::new(), HISTORY_DONE, 0)]);
         assert!(watch.pass.is_none());
         watch.took_in(Root::Home, &[(String::new(), HISTORY_DONE, 0)]);
-        assert_eq!(
-            watch.pass.as_ref().map(|pass| pass.reading),
-            Some(Reading::ChangedSince(saved_at - SLACK))
-        );
+        assert!(watch.pass.is_some());
         read_through(&mut watch);
         assert_eq!(found(&watch, "missed-by-events"), 1);
-        assert_eq!(found(&watch, "stale"), 1);
+        assert_eq!(found(&watch, "stale"), 0);
         assert!(watch.saved_to.exists());
-    }
-
-    #[test]
-    fn after_its_replay_a_saved_index_a_week_old_is_read_whole() {
-        let mut watch = watch("/Users/me");
-        watch.launched_from = Some(SystemTime::now() - SWEPT_EVERY);
-        watch.swept_at = SystemTime::now() - SWEPT_EVERY;
-        watch.replaying = [true; 2];
-        watch.took_in(Root::Home, &[(String::new(), HISTORY_DONE, 0)]);
-        assert_eq!(
-            watch.pass.as_ref().map(|pass| pass.reading),
-            Some(Reading::Everything)
-        );
+        assert!(!due(swept_at(&watch.saved_to), SystemTime::now(), 12));
     }
 
     #[test]
@@ -3105,7 +2951,6 @@ mod tests {
         let stamp = Stamp {
             home: 42,
             drive: 40,
-            at: 1,
             history: "A".to_owned(),
         };
         write(&Names::build(&home), &stamp, &saved).unwrap();
@@ -3129,10 +2974,7 @@ mod tests {
         assert!(watch.pass.is_none());
         watch.hour_of = |_| 3;
         watch.took_in(Root::Home, &[]);
-        assert_eq!(
-            watch.pass.as_ref().map(|pass| pass.reading),
-            Some(Reading::Everything)
-        );
+        assert!(watch.pass.is_some());
     }
 
     #[test]
