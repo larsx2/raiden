@@ -11,10 +11,10 @@
 </p>
 
 <p align="center">
-  <picture>
+  <a href="assets/screenshots/search-dark.jpg"><picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/search-dark.jpg">
-    <img src="assets/screenshots/search-light.jpg" alt="Raiden searching for “notes”: the Notes app, two files, a folder and Ask AI" width="720">
-  </picture>
+    <img src="assets/screenshots/search-light.jpg" alt="Raiden searching for “notes”: the Notes app, two files, a folder and Ask AI" width="100%">
+  </picture></a>
 </p>
 
 ---
@@ -43,29 +43,6 @@ in front of you, all without leaving the keyboard.
 
 ## What it does
 
-<table>
-  <tr>
-    <td><picture>
-        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/ask-dark.jpg">
-        <img src="assets/screenshots/ask-light.jpg" alt="An AI answer with a code block, ready to paste into Zed">
-      </picture></td>
-    <td><picture>
-        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/clipboard-dark.jpg">
-        <img src="assets/screenshots/clipboard-light.jpg" alt="Clipboard history with text, a link, an image and a file">
-      </picture></td>
-  </tr>
-  <tr>
-    <td><picture>
-        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/pulls-dark.jpg">
-        <img src="assets/screenshots/pulls-light.jpg" alt="Open pull requests with their checks">
-      </picture></td>
-    <td><picture>
-        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/settings-dark.jpg">
-        <img src="assets/screenshots/settings-light.jpg" alt="Settings: hotkeys, open at login, terminal, Vim keys and where answers come from">
-      </picture></td>
-  </tr>
-</table>
-
 - **Search.** Apps, settings, Raiden's own commands and, from 3 letters on, files in your home
   folder through Spotlight's index. Results learn from what you pick.
 - **Ask AI.** Press <kbd>Tab</kbd> to turn what you typed into a question. Raiden answers as a chat,
@@ -82,6 +59,34 @@ in front of you, all without leaving the keyboard.
 - **Vim keys**, if you want them: <kbd>j</kbd>/<kbd>k</kbd>, <kbd>gg</kbd>/<kbd>G</kbd>,
   <kbd>⌃D</kbd>/<kbd>⌃U</kbd>, <kbd>gt</kbd>/<kbd>gT</kbd>.
 - **Two sizes.** <kbd>⌘⇧E</kbd> switches between compact and expanded, and Raiden remembers it.
+
+<p align="center">
+  <a href="assets/screenshots/ask-dark.jpg"><picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/ask-dark.jpg">
+    <img src="assets/screenshots/ask-light.jpg" alt="An AI answer with a code block, ready to paste into Zed" width="100%">
+  </picture></a>
+</p>
+
+<p align="center">
+  <a href="assets/screenshots/clipboard-dark.jpg"><picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/clipboard-dark.jpg">
+    <img src="assets/screenshots/clipboard-light.jpg" alt="Clipboard history with text, a link, an image and a file" width="100%">
+  </picture></a>
+</p>
+
+<p align="center">
+  <a href="assets/screenshots/pulls-dark.jpg"><picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/pulls-dark.jpg">
+    <img src="assets/screenshots/pulls-light.jpg" alt="Open pull requests with their checks" width="100%">
+  </picture></a>
+</p>
+
+<p align="center">
+  <a href="assets/screenshots/settings-dark.jpg"><picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/settings-dark.jpg">
+    <img src="assets/screenshots/settings-light.jpg" alt="Settings: hotkeys, open at login, terminal, Vim keys and where answers come from" width="100%">
+  </picture></a>
+</p>
 
 ## Requirements
 
