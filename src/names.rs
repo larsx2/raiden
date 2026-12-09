@@ -124,6 +124,7 @@ pub struct Lookup {
 enum Order {
     Allow(Vec<PathBuf>, Sender<()>),
     Withhold(PathBuf),
+    Stop(Sender<()>),
 }
 
 #[derive(Default)]
@@ -277,6 +278,12 @@ impl Index {
     pub fn withhold(&self, path: &Path) {
         self.used.withhold(path);
         self.order(Order::Withhold(path.to_owned()));
+    }
+
+    pub fn stop(&self, within: Duration) {
+        let (done, stopped) = std::sync::mpsc::channel();
+        self.order(Order::Stop(done));
+        let _ = stopped.recv_timeout(within);
     }
 
     fn take_orders(&self) -> Vec<Order> {
@@ -869,6 +876,7 @@ impl Watch {
     }
 
     fn stop(&mut self) {
+        self.saved();
         self.stopped = true;
         self.pass = None;
         self.held = [HashMap::new(), HashMap::new()];
@@ -951,6 +959,7 @@ impl Watch {
     fn obey(&mut self) {
         let mut wanted: Vec<(PathBuf, bool)> = Vec::new();
         let mut done = Vec::new();
+        let mut stops = Vec::new();
         for order in self.index.take_orders() {
             match order {
                 Order::Withhold(folder) => wanted.push((folder, false)),
@@ -958,7 +967,16 @@ impl Watch {
                     wanted.extend(folders.into_iter().map(|folder| (folder, true)));
                     done.push(finished);
                 }
+                Order::Stop(stopped) => stops.push(stopped),
             }
+        }
+        if !stops.is_empty() {
+            self.stop();
+            CFRunLoop::get_current().stop();
+            for stopped in stops {
+                let _ = stopped.send(());
+            }
+            return;
         }
         let mut last = HashMap::new();
         for (at, (folder, _)) in wanted.iter().enumerate() {
@@ -1925,6 +1943,45 @@ mod tests {
         assert_eq!(reads.reads(), 0, "something inside Documents was read");
         assert_eq!(found(&watch, "secret"), 0);
         assert_eq!(found(&watch, "kept"), 1);
+    }
+
+    #[test]
+    fn stopping_the_index_waits_for_the_save_in_flight() {
+        let scratch = Scratch::new("stop-saving");
+        scratch.file("Notes/a.md");
+        let home = scratch.home();
+        let mut watch = watch(&home);
+        watch.saved_to = scratch.state().join("names.idx");
+        watch.index.set(Some(Names::build(&home)));
+        watch.save(None);
+        assert!(watch.saving.is_some());
+        let stopping = {
+            let index = Arc::clone(&watch.index);
+            std::thread::spawn(move || index.stop(Duration::from_secs(5)))
+        };
+        while watch.index.orders().waiting.is_empty() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        watch.obey();
+        stopping.join().unwrap();
+        assert!(watch.saving.is_none(), "the save was still running");
+        assert!(watch.saved_to.exists());
+        assert!(watch.index.search("a.md", 10).is_none());
+        let started = Instant::now();
+        watch.index.stop(Duration::from_secs(5));
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn a_running_index_stops_when_asked() {
+        let scratch = Scratch::new("stop-running");
+        scratch.file("Notes/a.md");
+        let index = start(&scratch.home(), &scratch.state());
+        eventually(&index, "a.md", true);
+        let started = Instant::now();
+        index.stop(Duration::from_secs(10));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(index.search("a.md", 10).is_none());
     }
 
     #[test]

@@ -11,6 +11,7 @@ const LONGEST_READY: Duration = Duration::from_secs(15 * 60);
 const LONGEST_CHANGE: Duration = Duration::from_secs(10);
 const LOOK_EVERY: Duration = Duration::from_millis(10);
 const SAMPLED: usize = 200;
+const LONGEST_STOP: Duration = Duration::from_secs(30);
 
 const SAVED: [&str; 2] = ["names.idx", "names.swept"];
 
@@ -60,24 +61,28 @@ fn measure_here(home: &str, state: &Path, quick: bool) -> Measured {
             ));
         }
     };
-    let index = names::start_withholding(home, &own.0, withheld);
+    let probed = Probed {
+        index: names::start_withholding(home, &own.0, withheld),
+        _own: own,
+    };
+    let index = &probed.index;
     let home = names::real_home(home);
-    let ready = match ready(&index, started) {
+    let ready = match ready(index, started) {
         Ok(ready) => ready,
         Err(why) => return Measured::not_ready(why),
     };
-    let dates = dates(&home, &index);
+    let dates = dates(&home, index);
     let picks = files::picks_in(&state.join("usage"), &home);
     let Searched {
         timed: searches,
         complete,
         reordered,
         spotlight,
-    } = searches(&home, &index, &picks);
-    let changes = freshness(&home, &index);
+    } = searches(&home, index, &picks);
+    let changes = freshness(&home, index);
     let index_bytes = index.with(Names::bytes).unwrap_or(0);
     let footprint = memory::own_footprint();
-    let drift = drift(&home, &index);
+    let drift = drift(&home, index);
     let idle = (!quick).then(idle);
     Measured {
         ready: Ok(ready),
@@ -244,6 +249,17 @@ fn searches(home: &str, index: &names::Index, picks: &raiden_core::files::Picks)
 }
 
 struct Scratch(PathBuf);
+
+struct Probed {
+    index: std::sync::Arc<names::Index>,
+    _own: Scratch,
+}
+
+impl Drop for Probed {
+    fn drop(&mut self) {
+        self.index.stop(LONGEST_STOP);
+    }
+}
 
 impl Drop for Scratch {
     fn drop(&mut self) {
