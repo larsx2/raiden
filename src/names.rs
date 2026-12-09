@@ -4,6 +4,7 @@ use std::fs::File;
 use std::io::{BufReader, BufWriter, Write as _};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -72,7 +73,11 @@ unsafe extern "C" {
 }
 
 #[derive(Default)]
-pub struct Index(RwLock<Option<Names>>);
+pub struct Index {
+    names: RwLock<Option<Names>>,
+    built: AtomicBool,
+    caught_up: AtomicBool,
+}
 
 pub struct Lookup {
     pub hits: Vec<Hit>,
@@ -81,7 +86,7 @@ pub struct Lookup {
 
 impl Index {
     pub fn search(&self, query: &str, most: usize) -> Option<Lookup> {
-        let names = self.0.read().unwrap_or_else(PoisonError::into_inner);
+        let names = self.names.read().unwrap_or_else(PoisonError::into_inner);
         names.as_ref().map(|names| {
             let blocked = names.blocked();
             Lookup {
@@ -91,36 +96,49 @@ impl Index {
         })
     }
 
+    pub fn with<T>(&self, look: impl FnOnce(&Names) -> T) -> Option<T> {
+        let names = self.names.read().unwrap_or_else(PoisonError::into_inner);
+        names.as_ref().map(look)
+    }
+
+    pub fn built(&self) -> bool {
+        self.built.load(Ordering::Relaxed)
+    }
+
+    pub fn caught_up(&self) -> bool {
+        self.caught_up.load(Ordering::Relaxed)
+    }
+
     fn tracks(&self, path: &Path) -> bool {
-        let names = self.0.read().unwrap_or_else(PoisonError::into_inner);
+        let names = self.names.read().unwrap_or_else(PoisonError::into_inner);
         names.as_ref().is_some_and(|names| names.tracks(path))
     }
 
     fn block(&self, path: &Path) {
-        let mut names = self.0.write().unwrap_or_else(PoisonError::into_inner);
+        let mut names = self.names.write().unwrap_or_else(PoisonError::into_inner);
         if let Some(names) = names.as_mut() {
             names.block(path);
         }
     }
 
     fn set(&self, names: Option<Names>) {
-        *self.0.write().unwrap_or_else(PoisonError::into_inner) = names;
+        *self.names.write().unwrap_or_else(PoisonError::into_inner) = names;
     }
 
     fn refresh(&self, path: &Path, deep: Option<SystemTime>) -> bool {
         let changes = {
-            let names = self.0.read().unwrap_or_else(PoisonError::into_inner);
+            let names = self.names.read().unwrap_or_else(PoisonError::into_inner);
             match names.as_ref() {
                 Some(names) => names.changes(path, deep),
                 None => return false,
             }
         };
-        let mut names = self.0.write().unwrap_or_else(PoisonError::into_inner);
+        let mut names = self.names.write().unwrap_or_else(PoisonError::into_inner);
         names.as_mut().is_some_and(|names| names.apply(changes))
     }
 
     fn save(&self, stamp: &Stamp, to: &Path) -> bool {
-        let names = self.0.read().unwrap_or_else(PoisonError::into_inner);
+        let names = self.names.read().unwrap_or_else(PoisonError::into_inner);
         let Some(names) = names.as_ref() else {
             return false;
         };
@@ -357,6 +375,11 @@ impl Watch {
         if self.changed && self.saved_at.elapsed() >= SAVED_AT_MOST_EVERY {
             self.save();
         }
+        if !self.replaying[Root::Home.at()]
+            && (!self.replaying[Root::Drive.at()] || !self.drive_watched)
+        {
+            self.index.caught_up.store(true, Ordering::Relaxed);
+        }
     }
 
     fn sweep(&mut self) {
@@ -536,6 +559,7 @@ fn keep_current(index: &Arc<Index>, home: &str, saved_to: PathBuf) {
             let since = unsafe { FSEventsGetCurrentEventId() };
             let started = SystemTime::now();
             index.set(Some(Names::build(home)));
+            index.built.store(true, Ordering::Relaxed);
             eprintln!(
                 "Raiden indexed the home folder in {:?}.",
                 started.elapsed().unwrap_or_default()

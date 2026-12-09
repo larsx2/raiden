@@ -15,6 +15,7 @@ mod memory;
 mod names;
 mod paste;
 mod picks;
+mod probe_files;
 mod settings;
 mod sizes;
 mod spotlight;
@@ -372,15 +373,18 @@ fn folders(development: bool) -> (PathBuf, PathBuf) {
 
 fn probe(args: &[String], development: bool) -> i32 {
     let (logs, state) = folders(development);
-    let hidden_for = control::ask_hidden_for(state);
+    let hidden_for = control::ask_hidden_for(state.clone());
     let app_name = if development { "raiden" } else { "Raiden" };
     let idle = || memory::idle(app_name);
+    let home = std::env::var("HOME").unwrap_or_default();
+    let files = |quick| probe_files::measure(&home, &state, quick);
     let outcome = raiden_core::probe::run(
         args,
         &logs,
         &raiden_core::probe::Host {
             hidden_for: &hidden_for,
             memory: &idle,
+            files: &files,
         },
     );
     print!("{}", outcome.output);

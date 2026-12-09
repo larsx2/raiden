@@ -1,4 +1,6 @@
 use std::collections::HashSet;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirEntryExt, MetadataExt};
 use std::path::{Component, Path};
@@ -7,6 +9,7 @@ use std::time::SystemTime;
 use memchr::memmem;
 
 use crate::files;
+use crate::probe::Drift;
 use unicode_normalization::UnicodeNormalization;
 
 const NONE: u32 = u32::MAX;
@@ -696,6 +699,35 @@ impl Names {
             .collect()
     }
 
+    pub fn paths(&self) -> impl Iterator<Item = String> + '_ {
+        (0..offset(self.parent.len()))
+            .filter(|id| self.alive(*id) && self.kind(*id) != Kind::Root)
+            .map(|id| self.path(id))
+    }
+
+    pub fn drift(&self, fresh: &Self) -> Drift {
+        let held: HashSet<u64> = self.paths().map(|path| hashed(&path)).collect();
+        let mut on_disk = HashSet::with_capacity(fresh.len());
+        let missing = fresh
+            .paths()
+            .filter(|path| {
+                let hash = hashed(path);
+                on_disk.insert(hash);
+                !held.contains(&hash)
+            })
+            .collect();
+        let extra = self
+            .paths()
+            .filter(|path| !on_disk.contains(&hashed(path)))
+            .collect();
+        Drift {
+            missing,
+            extra,
+            entries: held.len(),
+            cleared: 0,
+        }
+    }
+
     pub fn search(&self, query: &str, most: usize, leave_out: &[String]) -> Vec<Hit> {
         let left_out: Vec<u32> = leave_out
             .iter()
@@ -940,6 +972,36 @@ impl Names {
         }
         names.shrink();
         Ok((names, stamp))
+    }
+}
+
+fn hashed(path: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    path.hash(&mut hasher);
+    hasher.finish()
+}
+
+impl Drift {
+    pub fn confirmed(self, live: &Names) -> Self {
+        let on_disk = |path: &String| std::fs::symlink_metadata(path).is_ok();
+        let held = |path: &String| live.tracks(Path::new(path));
+        let before = self.missing.len() + self.extra.len();
+        let missing: Vec<String> = self
+            .missing
+            .into_iter()
+            .filter(|path| on_disk(path) && !held(path))
+            .collect();
+        let extra: Vec<String> = self
+            .extra
+            .into_iter()
+            .filter(|path| !on_disk(path) && held(path))
+            .collect();
+        Self {
+            cleared: self.cleared + before - missing.len() - extra.len(),
+            missing,
+            extra,
+            entries: self.entries,
+        }
     }
 }
 
@@ -1970,5 +2032,46 @@ mod tests {
                 started.elapsed()
             );
         }
+    }
+
+    #[test]
+    fn drift_lists_what_the_live_index_lacks_and_what_it_holds_in_excess() {
+        let home = Home::new("drift");
+        home.file("Notes/kept.txt");
+        home.file("Notes/gone.txt");
+        let live = Names::build(home.path());
+        fs::remove_file(home.0.join("Notes/gone.txt")).unwrap();
+        home.file("Notes/new.txt");
+        let fresh = Names::build(home.path());
+        let found = live.drift(&fresh);
+        let path = |name: &str| format!("{}/Notes/{name}", home.path());
+        assert_eq!(found.missing, [path("new.txt")]);
+        assert_eq!(found.extra, [path("gone.txt")]);
+        assert_eq!(found.entries, 3);
+        assert!(fresh.drift(&fresh).is_clear());
+    }
+
+    #[test]
+    fn a_second_look_clears_differences_the_disk_no_longer_shows() {
+        let home = Home::new("second-look");
+        home.file("Notes/brief.txt");
+        let live = Names::build(home.path());
+        let path = |name: &str| format!("{}/Notes/{name}", home.path());
+        let doubted = Drift {
+            missing: vec![path("brief.txt"), path("never-there.txt")],
+            extra: vec![path("brief.txt"), path("ghost.txt")],
+            entries: 2,
+            cleared: 0,
+        };
+        let confirmed = doubted.confirmed(&live);
+        assert!(confirmed.is_clear(), "{confirmed:?}");
+        assert_eq!(confirmed.cleared, 4);
+        fs::remove_file(home.0.join("Notes/brief.txt")).unwrap();
+        let stale = Drift {
+            extra: vec![path("brief.txt")],
+            ..Drift::default()
+        }
+        .confirmed(&live);
+        assert_eq!(stale.extra, [path("brief.txt")]);
     }
 }
