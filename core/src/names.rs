@@ -1,5 +1,5 @@
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirEntryExt, MetadataExt};
@@ -93,6 +93,65 @@ pub struct Hit {
 
 #[derive(Debug, Default)]
 pub struct Changes(Vec<Compared>, u64);
+
+#[derive(Debug, Default)]
+pub struct Plan {
+    generation: u64,
+    waiting: Vec<Compared>,
+    edit: Option<Edit>,
+    changed: bool,
+}
+
+#[derive(Debug)]
+struct Edit {
+    folder: u32,
+    changed_at: u64,
+    readable: bool,
+    foreign: bool,
+    local: bool,
+    begun: bool,
+    kept: Vec<u32>,
+    doomed: Vec<u32>,
+    grafts: Vec<Graft>,
+    grafted: usize,
+    first: u32,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Parent {
+    Known(u32),
+    Grafted(usize),
+}
+
+#[derive(Debug)]
+struct Graft {
+    parent: Parent,
+    kind: Kind,
+    inode: u64,
+    name: String,
+    folded: String,
+    flags: u8,
+    changed_at: u64,
+}
+
+#[derive(PartialEq, Eq, Hash)]
+struct Key<'a> {
+    name: &'a str,
+    kind: Kind,
+    inode: u64,
+    foreign: bool,
+}
+
+impl<'a> Key<'a> {
+    fn of(listed: &'a Listed) -> Self {
+        Self {
+            name: &listed.name,
+            kind: listed.kind,
+            inode: listed.inode,
+            foreign: listed.foreign,
+        }
+    }
+}
 
 pub trait Look {
     fn look<T>(&self, at: impl FnOnce(&Names) -> T) -> Option<T>;
@@ -392,6 +451,22 @@ impl Names {
     }
 
     fn push(&mut self, parent: u32, kind: Kind, name: &str, inode: u64) -> u32 {
+        let folded = if kind == Kind::Root {
+            String::new()
+        } else {
+            fold(name)
+        };
+        self.push_folded(parent, kind, name, &folded, inode)
+    }
+
+    fn push_folded(
+        &mut self,
+        parent: u32,
+        kind: Kind,
+        name: &str,
+        folded: &str,
+        inode: u64,
+    ) -> u32 {
         let id = offset(self.parent.len());
         self.parent.push(parent);
         self.inode.push(inode);
@@ -400,9 +475,7 @@ impl Names {
         self.name_at.push(offset(self.names.len()));
         self.folded_at.push(offset(self.folded.len()));
         self.names.extend_from_slice(name.as_bytes());
-        if kind != Kind::Root {
-            self.folded.extend_from_slice(fold(name).as_bytes());
-        }
+        self.folded.extend_from_slice(folded.as_bytes());
         self.folded.push(SEPARATOR);
         if matches!(kind, Kind::Root | Kind::Folder) {
             self.folders.push(id);
@@ -525,45 +598,25 @@ impl Names {
     }
 
     fn graft(&mut self, folder: u32, trees: Vec<Tree>) {
-        let mut waiting = vec![(folder, trees)];
-        while let Some((folder, trees)) = waiting.pop() {
-            for tree in trees {
-                let Listed {
-                    name,
-                    kind,
-                    inode,
-                    foreign,
-                } = tree.listed;
-                let child = self.push(folder, kind, &name, inode);
-                if foreign {
-                    self.mark(child, FOREIGN);
-                }
-                if tree.withheld {
-                    self.mark(child, WITHHELD | BLOCKED);
-                    continue;
-                }
-                match tree.inside {
-                    Some(inside) => {
-                        self.note_changed(child, tree.changed_at);
-                        waiting.push((child, inside));
-                    }
-                    None => self.mark(child, BLOCKED),
-                }
-            }
-        }
+        let first = offset(self.parent.len());
+        each_graft(folder, trees, |graft| self.put(&graft, first));
     }
 
     fn kill_below(&mut self, id: u32) {
         let mut waiting = vec![id];
         while let Some(at) = waiting.pop() {
-            if self.alive(at) {
-                self.flags[at as usize] &= !ALIVE;
-                if self.blocked.remove(&at) {
-                    self.blocked_paths.take();
-                }
-                self.dead += 1;
-            }
+            self.kill(at);
             waiting.extend(self.children(at));
+        }
+    }
+
+    fn kill(&mut self, id: u32) {
+        if self.alive(id) {
+            self.flags[id as usize] &= !ALIVE;
+            if self.blocked.remove(&id) {
+                self.blocked_paths.take();
+            }
+            self.dead += 1;
         }
     }
 
@@ -766,70 +819,183 @@ impl Names {
     }
 
     pub fn apply(&mut self, changes: Changes) -> bool {
-        if changes.1 != self.generation {
-            return false;
+        let mut plan = Plan::from(changes);
+        while self.prepare(&mut plan) {
+            self.carry_out(&mut plan, usize::MAX);
         }
-        let mut changed = false;
-        for Compared {
+        if self.wants_compacting() {
+            *self = self.compacted();
+        }
+        plan.changed()
+    }
+
+    pub fn prepare(&self, plan: &mut Plan) -> bool {
+        loop {
+            if plan.edit.as_ref().is_some_and(|edit| !edit.done()) {
+                return true;
+            }
+            plan.edit = None;
+            if plan.generation != self.generation {
+                plan.waiting.clear();
+                return false;
+            }
+            let Some(compared) = plan.waiting.pop() else {
+                return false;
+            };
+            if self.alive(compared.folder) && !self.withheld_at(compared.folder) {
+                plan.edit = Some(self.edit(compared));
+            }
+        }
+    }
+
+    fn edit(&self, compared: Compared) -> Edit {
+        let Compared {
             folder,
             changed_at,
             on_disk,
             anew,
             foreign,
             local,
-        } in changes.0
-        {
-            if !self.alive(folder) || self.withheld_at(folder) {
-                continue;
-            }
-            if foreign {
-                changed |= self.flags[folder as usize] & FOREIGN == 0;
-                self.flags[folder as usize] |= FOREIGN;
-            }
-            if local {
-                self.flags[folder as usize] &= !FOREIGN;
-                changed = true;
-            }
-            self.note_changed(folder, if on_disk.is_some() { changed_at } else { 0 });
-            match on_disk {
-                Some(on_disk) => {
-                    changed |= self.blocked_at(folder);
-                    self.unblock(folder);
-                    changed |= self.replace_children(folder, on_disk, anew);
-                }
-                None => {
-                    changed |= !self.blocked_at(folder);
-                    self.mark(folder, BLOCKED);
-                }
+        } = compared;
+        let readable = on_disk.is_some();
+        let (kept, doomed, grafts) = match on_disk {
+            Some(on_disk) => self.sort_out(folder, on_disk, anew),
+            None => (Vec::new(), Vec::new(), Vec::new()),
+        };
+        Edit {
+            folder,
+            changed_at,
+            readable,
+            foreign,
+            local,
+            begun: false,
+            kept,
+            doomed,
+            grafts,
+            grafted: 0,
+            first: NONE,
+        }
+    }
+
+    fn sort_out(
+        &self,
+        folder: u32,
+        on_disk: Vec<Tree>,
+        anew: bool,
+    ) -> (Vec<u32>, Vec<u32>, Vec<Graft>) {
+        let present: HashMap<Key, usize> = if anew {
+            HashMap::new()
+        } else {
+            on_disk
+                .iter()
+                .enumerate()
+                .map(|(at, tree)| (Key::of(&tree.listed), at))
+                .collect()
+        };
+        let mut matched = vec![false; on_disk.len()];
+        let mut kept = Vec::new();
+        let mut gone = Vec::new();
+        for child in self.children(folder) {
+            if self.kind(child) == Kind::Root {
+                kept.push(child);
+            } else if let Some(&at) = present.get(&self.key(child)) {
+                matched[at] = true;
+                kept.push(child);
+            } else {
+                gone.push(child);
             }
         }
-        if self.dead > self.parent.len() / 2 {
-            *self = self.compacted();
+        let mut doomed = Vec::new();
+        while let Some(at) = gone.pop() {
+            doomed.push(at);
+            gone.extend(self.children(at));
+        }
+        let added = on_disk
+            .into_iter()
+            .zip(matched)
+            .filter(|(_, matched)| !matched)
+            .map(|(tree, _)| tree)
+            .collect();
+        (kept, doomed, grafts(folder, added))
+    }
+
+    fn key(&self, id: u32) -> Key<'_> {
+        Key {
+            name: self.name(id),
+            kind: self.kind(id),
+            inode: self.inode[id as usize],
+            foreign: self.flags[id as usize] & FOREIGN != 0,
+        }
+    }
+
+    pub fn carry_out(&mut self, plan: &mut Plan, most: usize) {
+        let Some(edit) = plan.edit.as_mut() else {
+            return;
+        };
+        if !edit.begun {
+            plan.changed |= self.begin(edit);
+        }
+        let mut left = most;
+        while left > 0
+            && let Some(id) = edit.doomed.pop()
+        {
+            self.kill(id);
+            left -= 1;
+        }
+        while left > 0 && edit.doomed.is_empty() && edit.grafted < edit.grafts.len() {
+            self.put(&edit.grafts[edit.grafted], edit.first);
+            edit.grafted += 1;
+            left -= 1;
+        }
+    }
+
+    fn begin(&mut self, edit: &mut Edit) -> bool {
+        edit.begun = true;
+        edit.first = offset(self.parent.len());
+        let folder = edit.folder;
+        let mut changed = false;
+        if edit.foreign {
+            changed |= self.flags[folder as usize] & FOREIGN == 0;
+            self.flags[folder as usize] |= FOREIGN;
+        }
+        if edit.local {
+            self.flags[folder as usize] &= !FOREIGN;
+            changed = true;
+        }
+        if !edit.readable {
+            self.note_changed(folder, 0);
+            changed |= !self.blocked_at(folder);
+            self.mark(folder, BLOCKED);
+            return changed;
+        }
+        self.note_changed(folder, edit.changed_at);
+        changed |= self.blocked_at(folder);
+        self.unblock(folder);
+        changed |= !edit.doomed.is_empty() || !edit.grafts.is_empty();
+        self.first_child[folder as usize] = NONE;
+        for child in std::mem::take(&mut edit.kept).into_iter().rev() {
+            self.next_sibling[child as usize] = self.first_child[folder as usize];
+            self.first_child[folder as usize] = child;
         }
         changed
     }
 
-    fn replace_children(&mut self, folder: u32, on_disk: Vec<Tree>, anew: bool) -> bool {
-        let present: HashSet<&Listed> = on_disk.iter().map(|tree| &tree.listed).collect();
-        let (kept, gone): (Vec<u32>, Vec<u32>) = self.children(folder).partition(|child| {
-            self.kind(*child) == Kind::Root || (!anew && present.contains(&self.listed(*child)))
-        });
-        let known: HashSet<Listed> = kept.iter().map(|child| self.listed(*child)).collect();
-        let added: Vec<Tree> = on_disk
-            .into_iter()
-            .filter(|tree| !known.contains(&tree.listed))
-            .collect();
-        let changed = !gone.is_empty() || !added.is_empty();
-        for child in gone {
-            self.kill_below(child);
+    fn put(&mut self, graft: &Graft, first: u32) {
+        let parent = match graft.parent {
+            Parent::Known(id) => id,
+            Parent::Grafted(at) => first + offset(at),
+        };
+        let child = self.push_folded(parent, graft.kind, &graft.name, &graft.folded, graft.inode);
+        if graft.flags != 0 {
+            self.mark(child, graft.flags);
         }
-        self.first_child[folder as usize] = NONE;
-        for child in kept.into_iter().rev() {
-            self.next_sibling[child as usize] = self.first_child[folder as usize];
-            self.first_child[folder as usize] = child;
+        if graft.changed_at != 0 {
+            self.note_changed(child, graft.changed_at);
         }
-        self.graft(folder, added);
-        changed
+    }
+
+    pub fn wants_compacting(&self) -> bool {
+        self.dead > self.parent.len() / 2
     }
 
     pub fn block(&mut self, path: &Path) {
@@ -1037,7 +1203,7 @@ impl Names {
         (order, renumbered)
     }
 
-    fn compacted(&self) -> Self {
+    pub fn compacted(&self) -> Self {
         let mut fresh = Self {
             home: self.home.clone(),
             device: self.device,
@@ -1155,6 +1321,74 @@ impl Names {
             .collect();
         names.shrink();
         Ok((names, stamp))
+    }
+}
+
+impl From<Changes> for Plan {
+    fn from(Changes(mut waiting, generation): Changes) -> Self {
+        waiting.reverse();
+        Self {
+            generation,
+            waiting,
+            edit: None,
+            changed: false,
+        }
+    }
+}
+
+impl Plan {
+    pub fn changed(&self) -> bool {
+        self.changed
+    }
+}
+
+impl Edit {
+    fn done(&self) -> bool {
+        self.begun && self.doomed.is_empty() && self.grafted == self.grafts.len()
+    }
+}
+
+fn grafts(folder: u32, trees: Vec<Tree>) -> Vec<Graft> {
+    let mut grafts = Vec::new();
+    each_graft(folder, trees, |graft| grafts.push(graft));
+    grafts
+}
+
+fn each_graft(folder: u32, trees: Vec<Tree>, mut each: impl FnMut(Graft)) {
+    let mut count = 0;
+    let mut waiting = vec![(Parent::Known(folder), trees)];
+    while let Some((parent, trees)) = waiting.pop() {
+        for tree in trees {
+            let Listed {
+                name,
+                kind,
+                inode,
+                foreign,
+            } = tree.listed;
+            let mut flags = if foreign { FOREIGN } else { 0 };
+            let mut changed_at = 0;
+            if tree.withheld {
+                flags |= WITHHELD | BLOCKED;
+            } else {
+                match tree.inside {
+                    Some(inside) => {
+                        changed_at = tree.changed_at;
+                        waiting.push((Parent::Grafted(count), inside));
+                    }
+                    None => flags |= BLOCKED,
+                }
+            }
+            count += 1;
+            each(Graft {
+                parent,
+                kind,
+                inode,
+                folded: fold(&name),
+                name,
+                flags,
+                changed_at,
+            });
+        }
     }
 }
 
@@ -2231,6 +2465,46 @@ mod tests {
         assert_eq!(names.dead, 0);
         assert_eq!(found(&names, "kept"), ["Keep/kept.txt"]);
         assert!(found(&names, "file").is_empty());
+    }
+
+    fn whole(names: &Names) -> bool {
+        (0..offset(names.parent.len()))
+            .filter(|id| names.alive(*id))
+            .all(|id| {
+                let parent = names.parent[id as usize];
+                parent == NONE || names.alive(parent)
+            })
+    }
+
+    #[test]
+    fn a_big_change_carried_out_in_small_steps_keeps_the_tree_whole_at_every_step() {
+        let home = Home::new("steps");
+        for at in 0..60 {
+            home.file(&format!("Big/old {at}/inside.txt"));
+        }
+        let mut names = Names::build(home.path());
+        for at in 0..30 {
+            fs::remove_dir_all(home.0.join(format!("Big/old {at}"))).unwrap();
+        }
+        for at in 0..60 {
+            home.file(&format!("Big/new {at}/inside.txt"));
+        }
+        let mut plan = Plan::from(names.changes(&home.0.join("Big"), None));
+        let mut steps = 0;
+        while names.prepare(&mut plan) {
+            names.carry_out(&mut plan, 7);
+            steps += 1;
+            assert!(
+                whole(&names),
+                "step {steps} left a name inside a removed folder"
+            );
+        }
+        assert!(steps > 10, "{steps} steps");
+        assert!(plan.changed());
+        assert_eq!(found(&names, "old").len(), 30);
+        assert_eq!(found(&names, "new").len(), 60);
+        assert_eq!(found(&names, "inside").len(), 90);
+        assert!(names.drift(&Names::build(home.path())).is_clear());
     }
 
     #[test]

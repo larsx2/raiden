@@ -22,7 +22,7 @@ use core_foundation::runloop::{
 };
 use core_foundation::string::{CFString, CFStringRef};
 use raiden_core::files;
-use raiden_core::names::{Hit, Look, Names, Stamp};
+use raiden_core::names::{Hit, Look, Names, Plan, Stamp};
 use raiden_core::protected::Folder;
 
 use crate::used::UsedDates;
@@ -44,6 +44,7 @@ const SWEPT_EVERY: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const SWEPT_AT_NIGHT_AFTER: Duration = Duration::from_secs(6 * 24 * 60 * 60);
 const NIGHT: std::ops::Range<i32> = 2..5;
 const THREAD: &str = "file index";
+const STEP: usize = 16_384;
 
 const MATERIALIZE_DATALESS_FILES: c_int = 3;
 const THIS_THREAD: c_int = 1;
@@ -111,10 +112,19 @@ pub struct Index {
     orders: Mutex<Orders>,
     #[cfg(test)]
     before_listing: Mutex<Option<Hook>>,
+    #[cfg(test)]
+    step: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    between_steps: Mutex<Option<Step>>,
+    #[cfg(test)]
+    while_compacting: Mutex<Option<Step>>,
 }
 
 #[cfg(test)]
 type Hook = Arc<dyn Fn(&Path) + Send + Sync>;
+
+#[cfg(test)]
+type Step = Arc<dyn Fn() + Send + Sync>;
 
 pub struct Lookup {
     pub hits: Vec<Hit>,
@@ -257,6 +267,7 @@ impl Index {
     }
 
     fn change<T>(&self, change: impl FnOnce(&mut Names) -> T) -> Option<T> {
+        let _raised = Raised::now();
         let mut names = self.names.write().unwrap_or_else(PoisonError::into_inner);
         names.as_mut().map(change)
     }
@@ -335,7 +346,12 @@ impl Index {
             .as_ref()
             .map(|names| names.withheld().to_vec())
             .unwrap_or_default();
-        *self.names.write().unwrap_or_else(PoisonError::into_inner) = names;
+        let before = {
+            let _raised = Raised::now();
+            let mut held = self.names.write().unwrap_or_else(PoisonError::into_inner);
+            std::mem::replace(&mut *held, names)
+        };
+        drop(before);
         self.used.start_over(home.as_deref());
         for folder in withheld {
             self.used.withhold(&folder);
@@ -352,14 +368,42 @@ impl Index {
     }
 
     fn refresh(&self, path: &Path, deep: Option<SystemTime>, dates: Dates) -> bool {
-        let changes = Names::changes_in(&Glances(self), path, deep);
-        let changed = self
-            .change(|names| names.apply(changes))
-            .unwrap_or_default();
+        let mut plan = Plan::from(Names::changes_in(&Glances(self), path, deep));
+        while self.with(|names| names.prepare(&mut plan)) == Some(true) {
+            self.change(|names| names.carry_out(&mut plan, self.step()));
+            #[cfg(test)]
+            hooked(&self.between_steps);
+        }
+        self.compact();
+        let changed = plan.changed();
         if deep.is_some() || dates == Dates::Forget || changed {
             self.used.forget(path, deep.is_some());
         }
         changed
+    }
+
+    fn step(&self) -> usize {
+        #[cfg(test)]
+        if let smaller @ 1.. = self.step.load(Ordering::Relaxed) {
+            return smaller;
+        }
+        STEP
+    }
+
+    fn compact(&self) {
+        let fresh = self.with(|names| {
+            if !names.wants_compacting() {
+                return None;
+            }
+            #[cfg(test)]
+            hooked(&self.while_compacting);
+            Some(names.compacted())
+        });
+        let Some(Some(fresh)) = fresh else {
+            return;
+        };
+        let before = self.change(|names| std::mem::replace(names, fresh));
+        drop(before);
     }
 
     fn snapshot(&self, stamp: &Stamp) -> Option<Vec<u8>> {
@@ -371,6 +415,14 @@ impl Index {
 
     fn save(&self, stamp: &Stamp, to: &Path) -> bool {
         self.snapshot(stamp).is_some_and(|bytes| stored(&bytes, to))
+    }
+}
+
+#[cfg(test)]
+fn hooked(hook: &Mutex<Option<Step>>) {
+    let hook = hook.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    if let Some(hook) = hook {
+        hook();
     }
 }
 
@@ -482,6 +534,33 @@ fn local_hour(at: SystemTime) -> i32 {
 fn run_in_background() {
     unsafe {
         libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_BACKGROUND, 0);
+    }
+}
+
+struct Raised(Option<(libc::qos_class_t, c_int)>);
+
+impl Raised {
+    fn now() -> Self {
+        let mut class = libc::qos_class_t::QOS_CLASS_UNSPECIFIED;
+        let mut relative = 0;
+        let read = unsafe {
+            libc::pthread_get_qos_class_np(libc::pthread_self(), &raw mut class, &raw mut relative)
+        };
+        let raised = libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE;
+        let unspecified = libc::qos_class_t::QOS_CLASS_UNSPECIFIED as u32;
+        if read != 0 || class as u32 == unspecified || class as u32 >= raised as u32 {
+            return Self(None);
+        }
+        unsafe { libc::pthread_set_qos_class_self_np(raised, 0) };
+        Self(Some((class, relative)))
+    }
+}
+
+impl Drop for Raised {
+    fn drop(&mut self) {
+        if let Some((class, relative)) = self.0 {
+            unsafe { libc::pthread_set_qos_class_self_np(class, relative) };
+        }
     }
 }
 
@@ -1827,6 +1906,114 @@ mod tests {
         scratch.file("Notes/new.md");
         let class = priority.recv_timeout(Duration::from_secs(10)).unwrap();
         assert_eq!(class, libc::qos_class_t::QOS_CLASS_UTILITY as u32);
+    }
+
+    fn quality_of_service() -> u32 {
+        let mut class = libc::qos_class_t::QOS_CLASS_UNSPECIFIED;
+        let mut relative = 0;
+        unsafe {
+            libc::pthread_get_qos_class_np(libc::pthread_self(), &raw mut class, &raw mut relative);
+        }
+        class as u32
+    }
+
+    #[test]
+    fn the_index_is_changed_at_the_highest_priority_and_then_drops_back() {
+        let scratch = Scratch::new("raised");
+        let index = Arc::new(Index::holding(Names::new(&scratch.home())));
+        let (during, after) = std::thread::spawn(move || {
+            run_promptly();
+            let during = index.change(|_| quality_of_service());
+            (during, quality_of_service())
+        })
+        .join()
+        .unwrap();
+        assert_eq!(
+            during,
+            Some(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE as u32)
+        );
+        assert_eq!(after, libc::qos_class_t::QOS_CLASS_UTILITY as u32);
+    }
+
+    fn found_all(index: &Index, query: &str) -> usize {
+        index
+            .search(query, 5000)
+            .map_or(0, |found| found.hits.len())
+    }
+
+    #[test]
+    fn a_search_during_a_big_change_finds_part_of_it_without_waiting_for_the_rest() {
+        let scratch = Scratch::new("steps");
+        for at in 0..200 {
+            scratch.file(&format!("Big/old-{at:03}.txt"));
+        }
+        let home = scratch.home();
+        let index = Arc::new(Index::holding(Names::build(&home)));
+        for at in 0..100 {
+            std::fs::remove_file(format!("{home}/Big/old-{at:03}.txt")).unwrap();
+        }
+        for at in 0..300 {
+            scratch.file(&format!("Big/new-{at:03}.txt"));
+        }
+        index.step.store(64, Ordering::Relaxed);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        {
+            let seen = Arc::clone(&seen);
+            let looking = Arc::downgrade(&index);
+            *index.between_steps.lock().unwrap() = Some(Arc::new(move || {
+                let index = looking.upgrade().unwrap();
+                let found = (found_all(&index, "old-"), found_all(&index, "new-"));
+                seen.lock().unwrap().push(found);
+            }));
+        }
+        assert!(index.refresh(&PathBuf::from(format!("{home}/Big")), None, Dates::Forget));
+        let seen = seen.lock().unwrap().clone();
+        assert!(
+            seen.iter().any(|(_, new)| (1..300).contains(new)),
+            "no search ran while the change was half done: {seen:?}"
+        );
+        assert!(
+            seen.iter().all(|(old, new)| *new == 0 || *old == 100),
+            "a step showed new names beside ones already gone: {seen:?}"
+        );
+        assert_eq!(found_all(&index, "old-"), 100);
+        assert_eq!(found_all(&index, "new-"), 300);
+    }
+
+    #[test]
+    fn a_compaction_is_built_while_searches_go_on() {
+        let scratch = Scratch::new("compacting");
+        for at in 0..40 {
+            scratch.file(&format!("Temp/file {at}.txt"));
+        }
+        scratch.file("Keep/kept.txt");
+        let home = scratch.home();
+        let index = Arc::new(Index::holding(Names::build(&home)));
+        let generation = index.with(Names::generation).unwrap();
+        std::fs::remove_dir_all(format!("{home}/Temp")).unwrap();
+        let (answered, answers) = std::sync::mpsc::channel();
+        {
+            let looking = Arc::downgrade(&index);
+            let answered = Mutex::new(answered);
+            *index.while_compacting.lock().unwrap() = Some(Arc::new(move || {
+                let index = looking.upgrade().unwrap();
+                let (found, finding) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let _ = found.send(found_in(&index, "kept"));
+                });
+                let searched = finding.recv_timeout(Duration::from_secs(1));
+                let _ = answered.lock().unwrap().send(searched);
+            }));
+        }
+        index.refresh(Path::new(&home), None, Dates::Forget);
+        assert_eq!(
+            answers.recv_timeout(Duration::from_secs(5)),
+            Ok(Ok(1)),
+            "the search waited for the compaction"
+        );
+        assert!(index.with(Names::generation).unwrap() > generation);
+        assert_eq!(found_in(&index, "kept"), 1);
+        assert_eq!(found_in(&index, "file"), 0);
     }
 
     fn pause_listing(index: &Index, folder: PathBuf) -> (Receiver<()>, Sender<()>) {
