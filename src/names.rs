@@ -22,6 +22,7 @@ const SAVED_AT_MOST_EVERY: Duration = Duration::from_secs(10 * 60);
 const MOST_EXCLUDED: usize = 8;
 const WATCH_ROOT: u32 = 0x0000_0004;
 const SLACK: Duration = Duration::from_secs(10);
+const SWEPT_EVERY: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const PROTECTED: [&str; 3] = ["Desktop", "Documents", "Downloads"];
 
 const MUST_SCAN_SUBDIRS: u32 = 0x0000_0001;
@@ -201,6 +202,29 @@ fn history_of(folder: &str) -> String {
     unsafe { CFString::wrap_under_create_rule(text) }.to_string()
 }
 
+fn swept_marker(saved_to: &Path) -> PathBuf {
+    saved_to.with_extension("swept")
+}
+
+fn swept_at(saved_to: &Path) -> SystemTime {
+    std::fs::metadata(swept_marker(saved_to))
+        .and_then(|found| found.modified())
+        .unwrap_or(SystemTime::UNIX_EPOCH)
+}
+
+fn mark_swept(saved_to: &Path) -> SystemTime {
+    let now = SystemTime::now();
+    let marked = File::create(swept_marker(saved_to)).and_then(|marker| marker.set_modified(now));
+    if let Err(error) = marked {
+        eprintln!("Raiden could not note its last full file index read: {error}");
+    }
+    now
+}
+
+fn due(swept_at: SystemTime) -> bool {
+    swept_at.elapsed().is_ok_and(|since| since >= SWEPT_EVERY)
+}
+
 fn run_in_background() {
     unsafe {
         libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_BACKGROUND, 0);
@@ -223,6 +247,7 @@ struct Watch {
     replaying: [bool; 2],
     saved_at: Instant,
     changed: bool,
+    swept_at: SystemTime,
 }
 
 impl Root {
@@ -301,10 +326,22 @@ impl Watch {
         for (path, deep) in merged(events, &self.home, &root_path, lost_since) {
             self.changed |= self.index.refresh(&path, deep);
         }
+        if self.replaying == [false; 2] && due(self.swept_at) {
+            self.sweep();
+        }
         self.heard_at[root.at()] = heard_at;
         if self.changed && self.saved_at.elapsed() >= SAVED_AT_MOST_EVERY {
             self.save();
         }
+    }
+
+    fn sweep(&mut self) {
+        for root in [self.home.clone(), files::icloud_drive(&self.home)] {
+            self.changed |= self
+                .index
+                .refresh(Path::new(&root), Some(SystemTime::UNIX_EPOCH));
+        }
+        self.swept_at = mark_swept(&self.saved_to);
     }
 
     fn save(&mut self) {
@@ -449,6 +486,7 @@ fn recheck_access(names: &mut Names, home: &str) {
 fn keep_current(index: &Arc<Index>, home: &str, saved_to: PathBuf) {
     run_in_background();
     let history = history_of(home);
+    let mut swept_at = swept_at(&saved_to);
     let stamp = match read(&saved_to, home, &history) {
         Some((mut names, stamp)) => {
             recheck_access(&mut names, home);
@@ -470,6 +508,7 @@ fn keep_current(index: &Arc<Index>, home: &str, saved_to: PathBuf) {
                 history,
             };
             index.save(&stamp, &saved_to);
+            swept_at = mark_swept(&saved_to);
             stamp
         }
     };
@@ -486,6 +525,7 @@ fn keep_current(index: &Arc<Index>, home: &str, saved_to: PathBuf) {
         replaying: [true; 2],
         saved_at: Instant::now(),
         changed: false,
+        swept_at,
     });
 }
 
@@ -672,6 +712,7 @@ mod tests {
         };
         let saved = scratch.state().join("names.idx");
         write(&names, &stamp, &saved).unwrap();
+        mark_swept(&saved);
         scratch.file("Documents/while-closed.txt");
         std::fs::remove_file(scratch.0.join("home/Documents/doomed.txt")).unwrap();
         scratch.file("Unrelated/after.txt");
@@ -719,6 +760,69 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_saved_index_last_read_in_full_over_a_week_ago_is_read_again() {
+        let scratch = Scratch::new("weekly");
+        scratch.file("Documents/kept.txt");
+        scratch.file("Elsewhere/only-in-the-saved-index.txt");
+        let home = scratch.home();
+        let names = Names::build(&home);
+        std::fs::remove_file(scratch.0.join("home/Elsewhere/only-in-the-saved-index.txt")).unwrap();
+        let now = unsafe { FSEventsGetCurrentEventId() };
+        let stamp = Stamp {
+            home: now,
+            drive: now,
+            at: seconds(SystemTime::now()),
+            history: history_of(&home),
+        };
+        let saved = scratch.state().join("names.idx");
+        write(&names, &stamp, &saved).unwrap();
+        mark_swept(&saved);
+        File::open(swept_marker(&saved))
+            .unwrap()
+            .set_modified(SystemTime::now() - SWEPT_EVERY - Duration::from_secs(60))
+            .unwrap();
+        assert!(due(swept_at(&saved)));
+        let index = start(&home, &scratch.state());
+        eventually(&index, "kept", true);
+        eventually(&index, "only-in-the-saved", false);
+        let started = Instant::now();
+        while due(swept_at(&saved)) && started.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!due(swept_at(&saved)));
+    }
+
+    #[test]
+    fn a_running_index_reads_everything_again_once_a_week() {
+        let scratch = Scratch::new("weekly-running");
+        scratch.file("Documents/kept.txt");
+        scratch.file("Elsewhere/missed.txt");
+        let home = scratch.home();
+        let mut watch = watch(&home);
+        watch.saved_to = scratch.state().join("names.idx");
+        watch.index.set(Some(Names::build(&home)));
+        std::fs::remove_file(scratch.0.join("home/Elsewhere/missed.txt")).unwrap();
+        watch.took_in(Root::Home, &[]);
+        assert_eq!(
+            watch
+                .index
+                .search("missed", 10)
+                .map(|found| found.hits.len()),
+            Some(1)
+        );
+        watch.swept_at = SystemTime::now() - SWEPT_EVERY;
+        watch.took_in(Root::Home, &[]);
+        assert_eq!(
+            watch
+                .index
+                .search("missed", 10)
+                .map(|found| found.hits.len()),
+            Some(0)
+        );
+        assert!(!due(watch.swept_at));
+    }
+
     fn watch(home: &str) -> Watch {
         Watch {
             index: Arc::default(),
@@ -735,6 +839,7 @@ mod tests {
             replaying: [false; 2],
             saved_at: Instant::now(),
             changed: false,
+            swept_at: SystemTime::now(),
         }
     }
 
