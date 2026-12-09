@@ -154,21 +154,21 @@ pub fn kept(path: &str, home: &str) -> bool {
         return false;
     };
     let in_icloud = rest.strip_prefix(ICLOUD_DRIVE);
-    let parts: Vec<&str> = in_icloud.unwrap_or(rest).split('/').collect();
+    let mut parts = in_icloud.unwrap_or(rest).split('/').peekable();
     if in_icloud.is_none()
         && parts
-            .first()
+            .peek()
             .is_some_and(|first| LEFT_OUT_AT_HOME.contains(first))
     {
         return false;
     }
-    let Some((_, folders)) = parts.split_last() else {
-        return false;
-    };
-    parts
-        .iter()
-        .all(|part| !part.is_empty() && !part.starts_with('.') && *part != "..")
-        && folders.iter().all(|folder| opened(folder))
+    while let Some(part) = parts.next() {
+        let folder = parts.peek().is_some();
+        if part.is_empty() || part.starts_with('.') || (folder && !opened(part)) {
+            return false;
+        }
+    }
+    true
 }
 
 fn name_of(path: &str) -> &str {
