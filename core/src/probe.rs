@@ -70,11 +70,20 @@ pub struct Idle {
     pub over: Duration,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Dates {
+    pub took: Duration,
+    pub cpu: Duration,
+    pub bytes: usize,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Measured {
     pub ready: Result<Ready, String>,
     pub searches: Vec<(String, f64)>,
     pub complete: Vec<(String, f64)>,
+    pub reordered: usize,
+    pub dates: Option<Dates>,
     pub spotlight: Vec<String>,
     pub changes: Vec<(String, Result<Duration, String>)>,
     pub drift: Option<Drift>,
@@ -89,6 +98,8 @@ impl Measured {
             ready: Err(why),
             searches: Vec::new(),
             complete: Vec::new(),
+            reordered: 0,
+            dates: None,
             spotlight: Vec::new(),
             changes: Vec::new(),
             drift: None,
@@ -273,7 +284,25 @@ pub fn search_line(searches: &[(String, f64)]) -> (String, bool) {
     (line, passed)
 }
 
-pub fn complete_line(complete: &[(String, f64)], spotlight: &[String]) -> (String, bool) {
+pub fn dates_line(dates: Option<Dates>) -> (String, bool) {
+    let line = match dates {
+        Some(dates) => format!(
+            "dates      read every last-used date in {:.1} s using {:.1} s of CPU, keeping {:.1} MB \
+             (no limit)\n",
+            dates.took.as_secs_f64(),
+            dates.cpu.as_secs_f64(),
+            megabytes(dates.bytes as u64)
+        ),
+        None => "dates      the last-used dates were not all read in time (no limit)\n".to_owned(),
+    };
+    (line, true)
+}
+
+pub fn complete_line(
+    complete: &[(String, f64)],
+    reordered: usize,
+    spotlight: &[String],
+) -> (String, bool) {
     let timings: Vec<f64> = complete.iter().map(|(_, ms)| *ms).collect();
     let mut line = match (
         speed::percentile(&timings, 50),
@@ -281,7 +310,8 @@ pub fn complete_line(complete: &[(String, f64)], spotlight: &[String]) -> (Strin
     ) {
         (Some(p50), Some(p95)) => format!(
             "complete   whole answers, Spotlight's part included, came 95% within {p95:.1} ms, \
-             half within {p50:.1} ms, slowest {}, over {} searches that had more (no limit)\n",
+             half within {p50:.1} ms, slowest {}, over {} searches that had more, of which \
+             {reordered} reordered the first answer's rows (no limit)\n",
             slowest(complete),
             complete.len()
         ),
@@ -404,7 +434,8 @@ pub fn files(measured: &Measured) -> Outcome {
     let lines = [
         build_line(ready),
         search_line(&measured.searches),
-        complete_line(&measured.complete, &measured.spotlight),
+        dates_line(measured.dates),
+        complete_line(&measured.complete, measured.reordered, &measured.spotlight),
         freshness_line(&measured.changes),
         drift_line(measured.drift.as_ref(), SECOND_LOOK),
         idle_line(measured.idle),
@@ -467,6 +498,8 @@ mod tests {
                 .map(|at| (format!("query {at}"), 1.0 + at as f64 / 100.0))
                 .collect(),
             complete: Vec::new(),
+            reordered: 0,
+            dates: None,
             spotlight: Vec::new(),
             changes: ["new file", "rename", "delete", "new folder"]
                 .into_iter()
@@ -622,7 +655,7 @@ mod tests {
 
     #[test]
     fn folders_spotlight_searched_are_named() {
-        let (line, _) = complete_line(&[], &["/Users/me/Desktop".to_owned()]);
+        let (line, _) = complete_line(&[], 0, &["/Users/me/Desktop".to_owned()]);
         assert!(
             line.contains("Spotlight searched what this process can't read: /Users/me/Desktop")
         );
@@ -634,22 +667,32 @@ mod tests {
         measured.complete = (0..SEARCHES)
             .map(|at| (format!("query {at}"), 300.0 + at as f64))
             .collect();
+        measured.reordered = 3;
+        measured.dates = Some(Dates {
+            took: Duration::from_millis(4200),
+            cpu: Duration::from_millis(3100),
+            bytes: 6 * 1024 * 1024,
+        });
         let outcome = files(&measured);
         assert_eq!(outcome.code, 0, "{}", outcome.output);
         assert!(
             outcome.output.contains(
             "complete   whole answers, Spotlight's part included, came 95% within 394.0 ms, half \
-             within 349.0 ms, slowest 399.0 ms for \"query 99\", over 100 searches that had more \
-             (no limit)\n"
+             within 349.0 ms, slowest 399.0 ms for \"query 99\", over 100 searches that had more, \
+             of which 3 reordered the first answer's rows (no limit)\n"
+            ) && outcome.output.contains(
+                "dates      read every last-used date in 4.2 s using 3.1 s of CPU, keeping 6.0 MB \
+                 (no limit)\n"
             ),
             "{}",
             outcome.output
         );
         assert!(
-            complete_line(&[], &[])
+            complete_line(&[], 0, &[])
                 .0
                 .contains("every first answer was already whole")
         );
+        assert!(dates_line(None).0.contains("not all read in time"));
     }
 
     #[test]

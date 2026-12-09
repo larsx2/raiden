@@ -184,6 +184,16 @@ pub enum Part {
     Whole,
 }
 
+pub fn reordered(first: &Answer, whole: &Answer) -> bool {
+    let in_both = |rows: &[FileRow], other: &[FileRow]| -> Vec<String> {
+        rows.iter()
+            .filter(|row| other.iter().any(|kept| kept.path == row.path))
+            .map(|row| row.path.clone())
+            .collect()
+    };
+    in_both(&first.files, &whole.files) != in_both(&whole.files, &first.files)
+}
+
 pub enum Outcome<T> {
     Done(Answer),
     Replaced(T),
@@ -676,6 +686,27 @@ mod tests {
     }
 
     #[test]
+    fn rows_added_or_pushed_out_by_spotlight_are_not_a_reordering() {
+        let answer = |paths: &[&str]| Answer {
+            query: String::new(),
+            files: paths
+                .iter()
+                .map(|path| FileRow {
+                    name: String::new(),
+                    path: (*path).to_owned(),
+                    folder: String::new(),
+                    icon: String::new(),
+                })
+                .collect(),
+            index_off: false,
+            more: false,
+        };
+        let first = answer(&["/a", "/b", "/c"]);
+        assert!(!reordered(&first, &answer(&["/x", "/a", "/b"])));
+        assert!(reordered(&first, &answer(&["/x", "/a", "/c", "/b"])));
+    }
+
+    #[test]
     fn found_paths_are_remembered_for_opening() {
         let shown = Shown::default();
         let row = |path: &str| FileRow {
@@ -733,6 +764,25 @@ mod tests {
         let scratch = Scratch(folder.join("home").canonicalize().unwrap());
         let home = scratch.0.to_str().unwrap().to_owned();
         (scratch, home)
+    }
+
+    fn warm_index(home: &str, state: &Path) -> Arc<Index> {
+        let index = ready_index(home, state);
+        let started = Instant::now();
+        while index.used.warming() {
+            assert!(
+                started.elapsed() < Duration::from_secs(60),
+                "the dates were never all read"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        index
+    }
+
+    fn cold_index(home: &str, state: &Path) -> Arc<Index> {
+        let index = warm_index(home, state);
+        index.used.start_over(None);
+        index
     }
 
     fn ready_index(home: &str, state: &Path) -> Arc<Index> {
@@ -997,7 +1047,7 @@ mod tests {
         for at in 0..400 {
             std::fs::write(scratch.0.join(format!("draft {at}.txt")), "").unwrap();
         }
-        let index = ready_index(&home, &scratch.0.with_file_name("state"));
+        let index = cold_index(&home, &scratch.0.with_file_name("state"));
         let mut asked = 0;
         let outcome = gather("draft", &home, &index, &HashMap::new(), None, &mut || {
             asked += 1;
@@ -1005,6 +1055,36 @@ mod tests {
         });
         assert!(matches!(outcome, Err("draft 3")));
         assert_eq!(asked, 1);
+    }
+
+    #[test]
+    fn once_every_date_is_read_the_first_answer_needs_no_time_for_them() {
+        let (scratch, home) = scratch_home("warm");
+        for at in 0..2000 {
+            std::fs::write(scratch.0.join(format!("report {at}.txt")), "").unwrap();
+        }
+        let deep = scratch.0.join("work/clients/acme/report final.txt");
+        std::fs::create_dir_all(deep.parent().unwrap()).unwrap();
+        std::fs::write(&deep, "").unwrap();
+        mark_used(&deep, 1_800_000_000);
+        let index = warm_index(&home, &scratch.0.with_file_name("state"));
+        let Ok(gathered) = gather(
+            "report",
+            &home,
+            &index,
+            &HashMap::new(),
+            Some(Instant::now()),
+            &mut || None::<()>,
+        ) else {
+            panic!("nothing newer was asked");
+        };
+        assert!(gathered.dated);
+        let found = gathered
+            .found
+            .iter()
+            .find(|found| Path::new(&found.path) == deep)
+            .unwrap();
+        assert!(found.used_at.is_some());
     }
 
     #[test]
@@ -1017,7 +1097,7 @@ mod tests {
         std::fs::create_dir_all(deep.parent().unwrap()).unwrap();
         std::fs::write(&deep, "").unwrap();
         mark_used(&deep, 1_800_000_000);
-        let index = ready_index(&home, &scratch.0.with_file_name("state"));
+        let index = cold_index(&home, &scratch.0.with_file_name("state"));
         let lifts = lifted(&deep, "draft");
         let Ok(gathered) = gather(
             "draft",
@@ -1216,9 +1296,14 @@ mod tests {
 
     #[test]
     #[ignore = "writes 200,000 files; run in release with --ignored --nocapture"]
-    fn first_answers_on_a_home_of_two_hundred_thousand_entries_come_within_8_ms() {
+    fn first_answers_on_a_warm_home_of_two_hundred_thousand_entries_are_whole_within_8_ms() {
         let (scratch, home) = huge_home("huge");
         let index = ready_index(&home, &scratch.0.with_file_name("state"));
+        let warming = Instant::now();
+        while index.used.warming() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let warmed = warming.elapsed();
         let entries = index.with(raiden_core::names::Names::len).unwrap_or(0);
         let asked = |text: &str, part: Part| {
             let started = Instant::now();
@@ -1228,11 +1313,13 @@ mod tests {
         let mut first = Vec::new();
         let mut whole = Vec::new();
         let mut changed = 0;
+        let mut more = 0;
         for _ in 0..3 {
             for word in TYPED {
                 for end in 3..=word.len() {
                     let (quick, took) = asked(&word[..end], Part::First);
                     first.push(took);
+                    more += usize::from(quick.more);
                     if quick.more {
                         let (all, rest) = asked(&word[..end], Part::Whole);
                         whole.push(took + rest);
@@ -1243,13 +1330,14 @@ mod tests {
         }
         let p95 = percentile_95(first.clone());
         eprintln!(
-            "{entries} entries, {} searches: first answers p95 {p95:?}, slowest {:?}; {} had \
-             more, whole within {:?}, {changed} with other rows",
+            "{entries} entries, dates read in {warmed:?}, {} searches: first answers p95 \
+             {p95:?}, slowest {:?}; {} had more, whole within {:?}, {changed} with other rows",
             first.len(),
             first.iter().max().unwrap(),
             whole.len(),
             whole.iter().max()
         );
         assert!(p95 < Duration::from_millis(8), "p95 {p95:?}");
+        assert_eq!(more, 0);
     }
 }

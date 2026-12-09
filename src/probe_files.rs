@@ -33,8 +33,14 @@ pub fn measure(home: &str, state: &Path, quick: bool) -> Measured {
         Ok(ready) => ready,
         Err(why) => return Measured::not_ready(why),
     };
+    let dates = dates(&index);
     let picks = files::picks_in(&state.join("usage"), &home);
-    let (searches, complete, spotlight) = searches(&home, &index, &picks);
+    let Searched {
+        timed: searches,
+        complete,
+        reordered,
+        spotlight,
+    } = searches(&home, &index, &picks);
     let changes = freshness(&home, &index);
     let index_bytes = index.with(Names::bytes).unwrap_or(0);
     let footprint = memory::own_footprint();
@@ -44,6 +50,8 @@ pub fn measure(home: &str, state: &Path, quick: bool) -> Measured {
         ready: Ok(ready),
         searches,
         complete,
+        reordered,
+        dates,
         spotlight,
         changes,
         drift,
@@ -84,36 +92,63 @@ fn ready(index: &names::Index, started: Instant) -> Result<Ready, String> {
 
 type Timed = Vec<(String, f64)>;
 
+struct Searched {
+    timed: Timed,
+    complete: Timed,
+    reordered: usize,
+    spotlight: Vec<String>,
+}
+
+fn dates(index: &names::Index) -> Option<probe::Dates> {
+    let started = Instant::now();
+    let before = cpu_time();
+    while index.used.warming() {
+        if started.elapsed() > LONGEST_READY {
+            return None;
+        }
+        std::thread::sleep(LOOK_EVERY);
+    }
+    Some(probe::Dates {
+        took: started.elapsed(),
+        cpu: cpu_time().saturating_sub(before),
+        bytes: index.used.bytes(),
+    })
+}
+
 fn answered(
     query: &str,
     home: &str,
     index: &names::Index,
     picks: &raiden_core::files::Picks,
     part: files::Part,
-) -> bool {
+) -> Option<files::Answer> {
     let lifts = picks.lifts(query, crate::picks::now());
     let outcome = objc2::rc::autoreleasepool(|_| {
         files::search(query, home, index, &lifts, part, || None::<()>)
     });
-    matches!(outcome, files::Outcome::Done(answer) if answer.more)
+    match outcome {
+        files::Outcome::Done(answer) => Some(answer),
+        files::Outcome::Replaced(()) => None,
+    }
 }
 
-fn searches(
-    home: &str,
-    index: &names::Index,
-    picks: &raiden_core::files::Picks,
-) -> (Timed, Timed, Vec<String>) {
+fn searches(home: &str, index: &names::Index, picks: &raiden_core::files::Picks) -> Searched {
     let mut timed = Vec::with_capacity(ROUNDS * QUERIES.len());
     let mut complete = Vec::new();
+    let mut reordered = 0;
     let ms = |started: Instant| started.elapsed().as_secs_f64() * 1000.0;
     for _ in 0..ROUNDS {
         for query in QUERIES {
             let started = Instant::now();
-            let more = answered(query, home, index, picks, files::Part::First);
+            let first = answered(query, home, index, picks, files::Part::First);
             timed.push((query.to_owned(), ms(started)));
-            if more {
-                answered(query, home, index, picks, files::Part::Whole);
-                complete.push((query.to_owned(), ms(started)));
+            let Some(first) = first.filter(|first| first.more) else {
+                continue;
+            };
+            let whole = answered(query, home, index, picks, files::Part::Whole);
+            complete.push((query.to_owned(), ms(started)));
+            if let Some(whole) = whole {
+                reordered += usize::from(files::reordered(&first, &whole));
             }
         }
     }
@@ -121,7 +156,12 @@ fn searches(
         .search("", 0)
         .map(|lookup| lookup.blocked)
         .unwrap_or_default();
-    (timed, complete, spotlight)
+    Searched {
+        timed,
+        complete,
+        reordered,
+        spotlight,
+    }
 }
 
 struct Scratch(PathBuf);

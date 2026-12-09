@@ -125,8 +125,9 @@ impl Index {
     }
 
     fn set(&self, names: Option<Names>) {
-        self.used.clear();
+        let home = names.as_ref().map(|names| names.home().to_owned());
         *self.names.write().unwrap_or_else(PoisonError::into_inner) = names;
+        self.used.start_over(home.as_deref());
     }
 
     fn refresh(&self, path: &Path, deep: Option<SystemTime>) -> bool {

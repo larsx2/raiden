@@ -1,13 +1,19 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::{CStr, CString};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
+
+use raiden_core::files;
 
 pub const LAST_USED: &CStr = c"com.apple.lastuseddate#PS";
 const SECONDS_FROM_1970_TO_2001: f64 = 978_307_200.0;
-const MOST_KEPT: usize = 100_000;
+const MOST_KEPT: usize = 2_000_000;
+const NO_DATE: u32 = 0;
+const MOST_DEPTH: usize = 512;
 const READERS: usize = 4;
 const READS_PER_READER: usize = 32;
 const READS_BETWEEN_LOOKS: usize = 16;
@@ -37,45 +43,233 @@ fn split(path: &str) -> (&str, &str) {
     path.rsplit_once('/').unwrap_or(("", path))
 }
 
+fn named(name: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    name.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn stored(used: Option<f64>) -> u32 {
+    used.map_or(NO_DATE, |seconds| {
+        seconds.round().clamp(1.0, f64::from(u32::MAX)) as u32
+    })
+}
+
+fn date(stored: u32) -> Option<f64> {
+    (stored != NO_DATE).then(|| f64::from(stored))
+}
+
+struct Folder {
+    parent: u64,
+    whole: bool,
+    names: Vec<(u64, u32)>,
+}
+
 #[derive(Default)]
 struct Kept {
-    by_folder: HashMap<String, HashMap<String, Option<f64>>>,
+    by_folder: HashMap<u64, Folder>,
     count: usize,
 }
 
 impl Kept {
     fn get(&self, path: &str) -> Option<Option<f64>> {
         let (folder, name) = split(path);
-        self.by_folder.get(folder)?.get(name).copied()
+        let kept = self.by_folder.get(&named(folder))?;
+        match kept
+            .names
+            .binary_search_by_key(&named(name), |(name, _)| *name)
+        {
+            Ok(at) => Some(date(kept.names[at].1)),
+            Err(_) => kept.whole.then_some(None),
+        }
+    }
+
+    fn make_room(&mut self, more: usize) {
+        if self.count + more > MOST_KEPT {
+            *self = Self::default();
+        }
     }
 
     fn put(&mut self, path: &str, used: Option<f64>) {
-        if self.count >= MOST_KEPT {
-            *self = Self::default();
-        }
+        self.make_room(2);
         let (folder, name) = split(path);
-        let names = self.by_folder.entry(folder.to_owned()).or_default();
-        if names.insert(name.to_owned(), used).is_none() {
-            self.count += 1;
+        let count = &mut self.count;
+        let kept = self.by_folder.entry(named(folder)).or_insert_with(|| {
+            *count += 1;
+            Folder {
+                parent: named(split(folder).0),
+                whole: false,
+                names: Vec::new(),
+            }
+        });
+        let name = named(name);
+        match kept.names.binary_search_by_key(&name, |(name, _)| *name) {
+            Ok(at) => kept.names[at].1 = stored(used),
+            Err(at) => {
+                kept.names.insert(at, (name, stored(used)));
+                *count += 1;
+            }
         }
     }
 
-    fn forget(&mut self, folder: &str, deep: bool) {
-        if let Some(names) = self.by_folder.remove(folder) {
-            self.count -= names.len();
+    fn fill(&mut self, folder: &str, mut names: Vec<(u64, u32)>) {
+        names.sort_unstable();
+        names.dedup_by_key(|(name, _)| *name);
+        names.shrink_to_fit();
+        self.make_room(names.len() + 1);
+        self.count += names.len() + 1;
+        let whole = Folder {
+            parent: named(split(folder).0),
+            whole: true,
+            names,
+        };
+        if let Some(old) = self.by_folder.insert(named(folder), whole) {
+            self.count -= old.names.len() + 1;
         }
-        if deep {
-            let count = &mut self.count;
-            self.by_folder.retain(|kept, names| {
-                let inside = kept
-                    .strip_prefix(folder)
-                    .is_some_and(|rest| rest.starts_with('/'));
-                if inside {
-                    *count -= names.len();
-                }
-                !inside
-            });
+    }
+
+    fn whole(&self, folder: &str) -> bool {
+        self.by_folder
+            .get(&named(folder))
+            .is_some_and(|kept| kept.whole)
+    }
+
+    fn inside(&self, folder: u64, root: u64) -> bool {
+        let mut at = folder;
+        for _ in 0..MOST_DEPTH {
+            let Some(kept) = self.by_folder.get(&at) else {
+                return false;
+            };
+            if kept.parent == root {
+                return true;
+            }
+            at = kept.parent;
         }
+        false
+    }
+
+    fn forget(&mut self, folder: &str, deep: bool) -> bool {
+        let root = named(folder);
+        let mut again = false;
+        if let Some(kept) = self.by_folder.get_mut(&root) {
+            again = kept.whole;
+            self.count -= kept.names.len();
+            kept.whole = false;
+            kept.names = Vec::new();
+        }
+        if !deep {
+            return again;
+        }
+        let gone: Vec<u64> = self
+            .by_folder
+            .iter()
+            .filter(|(id, kept)| !kept.whole || **id == root || self.inside(**id, root))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in gone {
+            if let Some(kept) = self.by_folder.remove(&id) {
+                self.count -= kept.names.len() + 1;
+                again |= kept.whole;
+            }
+        }
+        again
+    }
+}
+
+#[derive(Default)]
+struct Warming {
+    home: String,
+    waiting: VecDeque<String>,
+    pending: HashSet<String>,
+    readers: usize,
+}
+
+#[derive(Default)]
+struct Shared {
+    kept: Mutex<Kept>,
+    warming: Mutex<Warming>,
+}
+
+impl Shared {
+    fn kept(&self) -> MutexGuard<'_, Kept> {
+        self.kept.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn warming(&self) -> MutexGuard<'_, Warming> {
+        self.warming.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+fn run_in_background() {
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_BACKGROUND, 0);
+    }
+}
+
+fn read_folder(shared: &Arc<Shared>, folder: &str, home: &str) {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return;
+    };
+    let device = std::fs::metadata(folder).map(|found| found.dev()).ok();
+    let mut names = Vec::new();
+    let mut inside = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if !files::listed(&name, folder == home) {
+            continue;
+        }
+        let path = format!("{folder}/{name}");
+        if let Some(used) = last_used(&path) {
+            names.push((named(&name), stored(Some(used))));
+        }
+        let opens = entry.file_type().is_ok_and(|kind| kind.is_dir())
+            && files::opened(&name)
+            && entry.metadata().ok().map(|found| found.dev()) == device;
+        if opens {
+            inside.push(path);
+        }
+    }
+    let mut kept = shared.kept();
+    kept.fill(folder, names);
+    inside.retain(|path| !kept.whole(path));
+    drop(kept);
+    queue(shared, inside);
+}
+
+fn read_waiting(shared: &Arc<Shared>) {
+    run_in_background();
+    loop {
+        let (folder, home) = {
+            let mut warming = shared.warming();
+            let Some(folder) = warming.waiting.pop_front() else {
+                warming.readers -= 1;
+                return;
+            };
+            warming.pending.remove(&folder);
+            (folder, warming.home.clone())
+        };
+        read_folder(shared, &folder, &home);
+    }
+}
+
+fn queue(shared: &Arc<Shared>, folders: Vec<String>) {
+    let mut warming = shared.warming();
+    for folder in folders {
+        if warming.pending.insert(folder.clone()) {
+            warming.waiting.push_back(folder);
+        }
+    }
+    while warming.readers < READERS.min(warming.waiting.len()) {
+        let reading = Arc::clone(shared);
+        let started = std::thread::Builder::new()
+            .name("last used dates".to_owned())
+            .spawn(move || read_waiting(&reading));
+        if started.is_err() {
+            break;
+        }
+        warming.readers += 1;
     }
 }
 
@@ -86,22 +280,54 @@ pub struct Dated {
 
 #[derive(Default)]
 pub struct UsedDates {
-    kept: Mutex<Kept>,
+    shared: Arc<Shared>,
 }
 
 impl UsedDates {
     fn kept(&self) -> MutexGuard<'_, Kept> {
-        self.kept.lock().unwrap_or_else(PoisonError::into_inner)
+        self.shared.kept()
     }
 
     pub fn forget(&self, folder: &Path, deep: bool) {
         if let Some(folder) = folder.to_str() {
-            self.kept().forget(folder.trim_end_matches('/'), deep);
+            let folder = folder.trim_end_matches('/');
+            if self.kept().forget(folder, deep) {
+                queue(&self.shared, vec![folder.to_owned()]);
+            }
         }
     }
 
-    pub fn clear(&self) {
+    pub fn start_over(&self, home: Option<&str>) {
         *self.kept() = Kept::default();
+        let mut warming = self.shared.warming();
+        warming.waiting.clear();
+        warming.pending.clear();
+        let Some(home) = home else {
+            return;
+        };
+        let home = home.trim_end_matches('/');
+        home.clone_into(&mut warming.home);
+        drop(warming);
+        queue(
+            &self.shared,
+            vec![home.to_owned(), files::icloud_drive(home)],
+        );
+    }
+
+    pub fn bytes(&self) -> usize {
+        let kept = self.kept();
+        let folders = kept.by_folder.capacity() * (size_of::<(u64, Folder)>() + 1);
+        let names: usize = kept
+            .by_folder
+            .values()
+            .map(|kept| kept.names.capacity() * size_of::<(u64, u32)>())
+            .sum();
+        folders + names
+    }
+
+    pub fn warming(&self) -> bool {
+        let warming = self.shared.warming();
+        warming.readers > 0 || !warming.waiting.is_empty()
     }
 
     pub fn of<T>(
@@ -127,7 +353,7 @@ impl UsedDates {
         let mut kept = self.kept();
         for (at, used) in read {
             kept.put(wanted[at], used);
-            dates[missing[at]] = used;
+            dates[missing[at]] = date(stored(used));
         }
         match replaced {
             Some(next) => Err(next),
@@ -272,15 +498,17 @@ mod tests {
         let scratch = Scratch::new("deep");
         let inside = scratch.file("a/b/c/notes.md", Some(EPOCH + 1));
         let beside = scratch.file("a/bc/notes.md", Some(EPOCH + 1));
-        let used = UsedDates::default();
-        dates(&used, &[&inside, &beside]);
+        let used = warmed(&scratch.0);
         for path in [&inside, &beside] {
             mark_used(Path::new(path), EPOCH + 2);
         }
         used.forget(&scratch.0.join("a/b"), false);
-        assert_eq!(dates(&used, &[&inside, &beside]), [Some(1.0), Some(1.0)]);
+        settled(&used);
+        assert_eq!(known(&used, &inside), Some(Some(1.0)));
         used.forget(&scratch.0.join("a/b/"), true);
-        assert_eq!(dates(&used, &[&inside, &beside]), [Some(2.0), Some(1.0)]);
+        settled(&used);
+        assert_eq!(known(&used, &inside), Some(Some(2.0)));
+        assert_eq!(known(&used, &beside), Some(Some(1.0)));
     }
 
     #[test]
@@ -300,7 +528,7 @@ mod tests {
             .collect();
         let used = UsedDates::default();
         assert_eq!(dates(&used, &paths), wanted);
-        assert_eq!(used.kept().count, 2000);
+        assert_eq!(used.kept().count, 2000 + 40);
         assert_eq!(dates(&used, &paths), wanted);
     }
 
@@ -337,20 +565,91 @@ mod tests {
         assert!(!first.complete);
         let read = first.dates.iter().filter(|date| date.is_some()).count();
         assert!(read >= READS_BETWEEN_LOOKS && read < paths.len(), "{read}");
-        assert_eq!(used.kept().count, read);
+        assert!(
+            paths
+                .iter()
+                .filter(|path| used.kept().get(path).is_some())
+                .count()
+                >= read
+        );
         assert_eq!(dates(&used, &paths)[9_999], Some(9_999.0));
     }
 
     #[test]
     fn the_kept_dates_start_over_once_they_reach_their_bound() {
         let mut kept = Kept::default();
-        for at in 0..MOST_KEPT {
-            kept.put(&format!("/f{}/{at}", at % 100), None);
-        }
-        assert_eq!(kept.count, MOST_KEPT);
+        kept.put("/old/one", None);
+        assert_eq!(kept.count, 2);
+        kept.count = MOST_KEPT - 1;
         kept.put("/new/one", Some(1.0));
-        assert_eq!(kept.count, 1);
+        assert_eq!(kept.count, 2);
         assert_eq!(kept.get("/new/one"), Some(Some(1.0)));
-        assert_eq!(kept.get("/f0/0"), None);
+        assert_eq!(kept.get("/old/one"), None);
+    }
+
+    fn warmed(home: &Path) -> UsedDates {
+        let used = UsedDates::default();
+        used.start_over(home.to_str());
+        settled(&used);
+        used
+    }
+
+    fn settled(used: &UsedDates) {
+        let started = Instant::now();
+        while used.warming() {
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(20),
+                "the dates were never all read"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    fn known(used: &UsedDates, path: &str) -> Option<Option<f64>> {
+        used.kept().get(path)
+    }
+
+    #[test]
+    fn warming_up_reads_every_listed_name_and_leaves_hidden_and_noise_folders_out() {
+        let scratch = Scratch::new("warm");
+        let report = scratch.file("a/report.txt", Some(EPOCH + 10));
+        let deeper = scratch.file("a/b/notes.md", Some(EPOCH + 20));
+        let plain = scratch.file("a/plain.txt", None);
+        let drive = scratch.file(
+            "Library/Mobile Documents/com~apple~CloudDocs/Work/plan.key",
+            Some(EPOCH + 30),
+        );
+        let hidden = scratch.file(".cache/x.txt", Some(EPOCH + 1));
+        let noise = scratch.file("a/node_modules/x/index.js", Some(EPOCH + 1));
+        let library = scratch.file("Library/Caches/x.txt", Some(EPOCH + 1));
+        let used = warmed(&scratch.0);
+        assert_eq!(known(&used, &report), Some(Some(10.0)));
+        assert_eq!(known(&used, &deeper), Some(Some(20.0)));
+        assert_eq!(known(&used, &plain), Some(None));
+        assert_eq!(known(&used, &drive), Some(Some(30.0)));
+        for left_out in [&hidden, &noise, &library] {
+            assert_eq!(known(&used, left_out), None, "{left_out}");
+        }
+    }
+
+    #[test]
+    fn a_forgotten_folder_is_read_again_in_the_background() {
+        let scratch = Scratch::new("again");
+        let report = scratch.file("a/report.txt", Some(EPOCH + 10));
+        let deeper = scratch.file("a/b/notes.md", Some(EPOCH + 20));
+        let noise = scratch.file("a/node_modules/x.js", Some(EPOCH + 1));
+        let used = warmed(&scratch.0);
+        mark_used(Path::new(&report), EPOCH + 15);
+        assert_eq!(known(&used, &report), Some(Some(10.0)));
+        used.forget(&scratch.0.join("a"), false);
+        settled(&used);
+        assert_eq!(known(&used, &report), Some(Some(15.0)));
+        mark_used(Path::new(&deeper), EPOCH + 25);
+        used.forget(&scratch.0.join("a"), true);
+        settled(&used);
+        assert_eq!(known(&used, &deeper), Some(Some(25.0)));
+        used.forget(&scratch.0.join("a/node_modules"), false);
+        assert!(!used.warming());
+        assert_eq!(known(&used, &noise), None);
     }
 }
