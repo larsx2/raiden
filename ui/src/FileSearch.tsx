@@ -38,7 +38,7 @@ export function FileSearchView(props: { access: FileAccess; icon: Icon }): JSX.E
       </Show>
       <div class="lead">{FILE_SEARCH_HEADLINE}</div>
       <div class="tell">
-        {`Spotlight can lag or miss files in ${folderNames(view())}. Let Raiden search them itself.`}
+        {`Raiden can't search files in ${folderNames(view())} until you allow it.`}
       </div>
       <div class="folders" role="list">
         <For each={view()?.folders ?? []}>

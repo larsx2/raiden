@@ -1,6 +1,5 @@
 import { createSignal } from "solid-js";
 import type { Action } from "../../extensions/frame";
-import type { FileRow } from "./files";
 
 export type FolderState = "spotlight" | "waiting" | "asking" | "allowed" | "declined";
 export type FolderRow = {
@@ -51,14 +50,24 @@ export function fromWithheld(path: string, view: AccessView | null): boolean {
   return withheld(view).some((folder) => inside(path, folder));
 }
 
-export function offersSetUp(files: FileRow[], view: AccessView | null): boolean {
-  return view?.offer === true && files.some((file) => fromWithheld(file.path, view));
+export function offersSetUp(view: AccessView | null): boolean {
+  return view?.offer === true && withheld(view).length > 0;
+}
+
+export function unsearched(view: AccessView | null): string {
+  const paths = new Set(withheld(view));
+  const names = (view?.folders ?? []).filter((row) => paths.has(row.path)).map((row) => row.name);
+  if (names.length === 0) {
+    return "";
+  }
+  const verb = names.length === 1 ? "isn't" : "aren't";
+  return `${namesOf(names)} ${verb} searched yet. Press ${FILE_SEARCH_KEYS} to set up file search.`;
 }
 
 export function stateLabel(state: FolderState): string {
   switch (state) {
     case "spotlight":
-      return "Spotlight for now";
+      return "Not searched yet";
     case "waiting":
       return "Waiting";
     case "asking":
@@ -87,7 +96,7 @@ export function summaryOf(view: AccessView): {
     return { text: "Allowed", allowed: true };
   }
   if (allowed === 0) {
-    return { text: "Spotlight", allowed: false };
+    return { text: "Not searched", allowed: false };
   }
   return { text: `${allowed} of ${all}`, allowed: false };
 }
@@ -98,19 +107,19 @@ export function hintOf(view: AccessView): { text: string; warn: boolean } {
   if (declined.length > 0) {
     const one = declined.length === 1;
     return {
-      text: `${namesOf(declined)} still ${one ? "uses" : "use"} Spotlight. Turn ${one ? "it" : "them"} on in System Settings`,
+      text: `${namesOf(declined)} ${one ? "isn't" : "aren't"} searched. Turn ${one ? "it" : "them"} on in System Settings`,
       warn: true,
     };
   }
   if (left.length === view.folders.length) {
     return {
-      text: "Spotlight searches these until you allow access",
+      text: "Raiden can't search these until you allow access",
       warn: false,
     };
   }
   if (left.length > 0) {
     return {
-      text: `${namesOf(left)} still ${left.length === 1 ? "uses" : "use"} Spotlight until you allow access`,
+      text: `${namesOf(left)} ${left.length === 1 ? "isn't" : "aren't"} searched until you allow access`,
       warn: false,
     };
   }

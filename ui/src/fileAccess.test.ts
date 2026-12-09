@@ -5,6 +5,7 @@ import {
   hintOf,
   namesOf,
   offersSetUp,
+  unsearched,
   summaryOf,
   type AccessView,
   type FolderState,
@@ -32,13 +33,6 @@ const viewOf = (states: FolderState[], extra: Partial<AccessView> = {}): AccessV
   ...extra,
 });
 
-const file = (path: string) => ({
-  name: path.split("/").at(-1) ?? "",
-  path,
-  folder: "",
-  icon: "",
-});
-
 describe("naming folders", () => {
   it("joins two or more with and", () => {
     expect(namesOf(["Downloads"])).toBe("Downloads");
@@ -52,15 +46,20 @@ describe("naming folders", () => {
 describe("the offer", () => {
   const spotlight = viewOf(["spotlight", "spotlight", "spotlight"]);
 
-  it("shows only when a result sits inside a folder Raiden doesn't read yet", () => {
-    expect(offersSetUp([file("/Users/me/Downloads/Invoice.pdf")], spotlight)).toBe(true);
-    expect(offersSetUp([file("/Users/me/Code/invoices")], spotlight)).toBe(false);
-    expect(offersSetUp([file("/Users/me/DownloadsOld/Invoice.pdf")], spotlight)).toBe(false);
+  it("shows while a folder is still closed to Raiden", () => {
+    expect(offersSetUp(spotlight)).toBe(true);
+    expect(offersSetUp(viewOf(["allowed", "allowed", "declined"]))).toBe(false);
   });
 
   it("stays away once the backend stops offering it", () => {
-    const tired = { ...spotlight, offer: false };
-    expect(offersSetUp([file("/Users/me/Downloads/Invoice.pdf")], tired)).toBe(false);
+    expect(offersSetUp({ ...spotlight, offer: false })).toBe(false);
+  });
+
+  it("names the folders a search can't reach and how to open them", () => {
+    expect(unsearched(viewOf(["allowed", "spotlight", "spotlight"]))).toBe(
+      "Documents and Downloads aren't searched yet. Press ⌘ ⇧ F to set up file search.",
+    );
+    expect(unsearched(viewOf(["allowed", "allowed", "declined"]))).toBe("");
   });
 
   it("treats an allowed or declined folder as no longer withheld", () => {
@@ -72,9 +71,9 @@ describe("the offer", () => {
 });
 
 describe("the Settings row", () => {
-  it("says Spotlight, Allowed or how many are allowed", () => {
+  it("says Not searched, Allowed or how many are allowed", () => {
     expect(summaryOf(viewOf(["spotlight", "spotlight", "spotlight"]))).toEqual({
-      text: "Spotlight",
+      text: "Not searched",
       allowed: false,
     });
     expect(summaryOf(viewOf(["allowed", "allowed", "allowed"]))).toEqual({
@@ -86,17 +85,17 @@ describe("the Settings row", () => {
 
   it("names every folder macOS declined and points to System Settings", () => {
     expect(hintOf(viewOf(["allowed", "allowed", "declined"]))).toEqual({
-      text: "Downloads still uses Spotlight. Turn it on in System Settings",
+      text: "Downloads isn't searched. Turn it on in System Settings",
       warn: true,
     });
     expect(hintOf(viewOf(["declined", "allowed", "declined"])).text).toBe(
-      "Desktop and Downloads still use Spotlight. Turn them on in System Settings",
+      "Desktop and Downloads aren't searched. Turn them on in System Settings",
     );
   });
 
   it("names the folders left after asking was stopped", () => {
     expect(hintOf(viewOf(["allowed", "spotlight", "spotlight"]))).toEqual({
-      text: "Documents and Downloads still use Spotlight until you allow access",
+      text: "Documents and Downloads aren't searched until you allow access",
       warn: false,
     });
   });

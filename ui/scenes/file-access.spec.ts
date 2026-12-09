@@ -24,25 +24,36 @@ const openScreen = async (page: Page, params = "&access=notasked") => {
 };
 
 test.describe("the offer in file results", () => {
-  test("shows when a result comes from Desktop, Documents or Downloads, and counts once", async ({
-    page,
-  }) => {
+  test("shows on a file result while a folder is closed, and counts once", async ({ page }) => {
     await search(page, "&access=notasked");
     await expect(page.locator(".row.selected .title")).toHaveText("Invoice-2026-11.pdf");
-    await expect(page.locator("#ctx")).toContainText("Some of these come from Spotlight");
+    await expect(page.locator("#ctx")).toContainText("Some folders aren't searched yet");
     await expect(page.locator("#ctx .why")).toHaveText("Set up");
     await expect(page.locator("#ctx kbd")).toHaveText(["⌘", "⇧", "F"]);
     await page.keyboard.press("ArrowDown");
     await page.keyboard.type(" t");
     await expect(page.locator(".row.selected .title")).toHaveText("Invoice template.pages");
-    await expect(page.locator("#ctx")).toContainText("Some of these come from Spotlight");
+    await expect(page.locator("#ctx")).toContainText("Some folders aren't searched yet");
     expect(await sent(page, "count_file_offer")).toEqual([{ command: "count_file_offer" }]);
   });
 
-  test("stays away when every result comes from elsewhere", async ({ page }) => {
+  test("shows on results from anywhere, since a closed folder hides its files from Spotlight too", async ({
+    page,
+  }) => {
     await search(page, "&access=notasked", "agents");
-    await expect(page.locator("#ctx")).toHaveText("Files");
-    expect(await sent(page, "count_file_offer")).toEqual([]);
+    await expect(page.locator("#ctx")).toContainText("Some folders aren't searched yet");
+  });
+
+  test("a search with no match names the folders it can't reach and how to open them", async ({
+    page,
+  }) => {
+    await page.goto("/scene.html?fixture=files&access=notasked");
+    await page.waitForLoadState("load");
+    await page.locator(".row.selected").waitFor();
+    await page.keyboard.type("qqqzzz");
+    await expect(page.locator(".none")).toContainText(
+      "Desktop, Documents and Downloads aren't searched yet. Press ⌘ ⇧ F to set up file search.",
+    );
   });
 
   test("stays away after three searches, after Not now and with Full Disk Access", async ({
@@ -82,12 +93,12 @@ test.describe("the File search screen", () => {
       "Find new files the moment they're saved",
     );
     await expect(page.locator(".access .tell").first()).toHaveText(
-      "Spotlight can lag or miss files in Desktop, Documents and Downloads. Let Raiden search them itself.",
+      "Raiden can't search files in Desktop, Documents and Downloads until you allow it.",
     );
     await expect(folders(page)).toHaveText([
-      "DesktopSpotlight for now",
-      "DocumentsSpotlight for now",
-      "DownloadsSpotlight for now",
+      "DesktopNot searched yet",
+      "DocumentsNot searched yet",
+      "DownloadsNot searched yet",
     ]);
     await expect(folders(page).first().locator("img")).toHaveAttribute(
       "src",
@@ -146,7 +157,7 @@ test.describe("the File search screen", () => {
       .toEqual([{ command: "open_files_and_folders" }]);
   });
 
-  test("Esc stops asking after the current prompt and leaves the rest to Spotlight", async ({
+  test("Esc stops asking after the current prompt and leaves the rest unsearched", async ({
     page,
   }) => {
     await openScreen(page);
@@ -157,7 +168,7 @@ test.describe("the File search screen", () => {
     await expect(page.locator("#ctx")).toHaveText("Stops after this prompt");
     expect(await sent(page, "stop_file_access")).toEqual([{ command: "stop_file_access" }]);
     await answer(page, true);
-    await expect(states(page)).toHaveText(["Allowed", "Spotlight for now", "Spotlight for now"]);
+    await expect(states(page)).toHaveText(["Allowed", "Not searched yet", "Not searched yet"]);
     await expect(page.locator("#primary")).toHaveText("Allow ↵");
     await expect(page.locator("#notNow")).toHaveText("Done esc");
     await page.keyboard.press("Escape");
@@ -214,9 +225,9 @@ test.describe("the File search screen", () => {
   test("lists iCloud Drive as a fourth folder where it exists", async ({ page }) => {
     await openScreen(page, "&access=notasked&icloud=1");
     await expect(page.locator(".access .tell").first()).toHaveText(
-      "Spotlight can lag or miss files in Desktop, Documents, Downloads and iCloud Drive. Let Raiden search them itself.",
+      "Raiden can't search files in Desktop, Documents, Downloads and iCloud Drive until you allow it.",
     );
-    await expect(folders(page).last()).toHaveText("iCloud DriveSpotlight for now");
+    await expect(folders(page).last()).toHaveText("iCloud DriveNot searched yet");
     await expect(folders(page).last().locator("img")).toHaveAttribute(
       "src",
       "/scenes/icons/folder-icloud.png",
@@ -249,9 +260,9 @@ test.describe("Settings", () => {
     await expect(page.locator(".prefs .sec").nth(1)).toHaveText("File search");
     await expect(folderRow(page).locator(".name")).toHaveText("Desktop, Documents and Downloads");
     await expect(folderRow(page).locator(".hint")).toHaveText(
-      "Spotlight searches these until you allow access",
+      "Raiden can't search these until you allow access",
     );
-    await expect(folderRow(page).locator(".value")).toHaveText("Spotlight");
+    await expect(folderRow(page).locator(".value")).toHaveText("Not searched");
     await selectFolders(page);
     await expect(page.locator("#primary")).toHaveText("Allow access ↵");
     await page.keyboard.press("Enter");
@@ -273,7 +284,7 @@ test.describe("Settings", () => {
     await openSettings(page, "&access=chosen&folders=allowed,allowed,declined");
     await expect(folderRow(page).locator(".value")).toHaveText("2 of 3");
     await expect(folderRow(page).locator(".hint.warn")).toHaveText(
-      "Downloads still uses Spotlight. Turn it on in System Settings",
+      "Downloads isn't searched. Turn it on in System Settings",
     );
     await selectFolders(page);
     await expect(page.locator("#primary")).toHaveText("Open System Settings ↵");

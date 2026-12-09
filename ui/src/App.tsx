@@ -64,6 +64,7 @@ import {
   createFileAccess,
   fromWithheld,
   offersSetUp,
+  unsearched,
 } from "./fileAccess";
 import { createFileSearch, fileSearchMode, type LeavingScreen } from "./FileSearch";
 import { createFrameWatcher } from "./frames";
@@ -931,7 +932,7 @@ export function App(props: {
     return extra?.kind === "file" ? extra.file : undefined;
   };
 
-  const offerShown = () => !answering() && !covered() && offersSetUp(files(), access.view());
+  const offerShown = () => !answering() && !covered() && offersSetUp(access.view());
 
   const rowActions = (row: number): Action[] | undefined => {
     const app = appAt(row);
@@ -2117,6 +2118,9 @@ export function App(props: {
               <Show when={indexOff()}>
                 <span>Files are not searched while Spotlight's index is off.</span>
               </Show>
+              <Show when={searchesFiles(asked()) && unsearched(access.view())}>
+                {(note) => <span>{note()}</span>}
+              </Show>
             </div>
           )}
         </Show>
@@ -2315,7 +2319,7 @@ export function App(props: {
             </Match>
             <Match when={fileAt(selected()) && offerShown()}>
               <Shown then={access.noteOffer} />
-              Some of these come from Spotlight
+              Some folders aren't searched yet
               <span class="why">Set up</span>
               <Keys keys={FILE_SEARCH_KEYS} />
             </Match>

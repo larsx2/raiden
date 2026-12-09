@@ -88,7 +88,7 @@ export const SETTING_ROWS: SettingRow[] = [
     id: "folders",
     group: "File search",
     name: "Desktop, Documents and Downloads",
-    hint: "Spotlight searches these until you allow access",
+    hint: "Raiden can't search these until you allow access",
     words: "files folders desktop documents downloads icloud drive spotlight access privacy",
   },
   {
