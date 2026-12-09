@@ -172,8 +172,11 @@ impl Settled {
 fn compared(index: &Index, home: &str) -> Option<Settled> {
     let fresh = Names::build_withholding(home, &index.withheld());
     let mut drift = index.with(|live| live.drift(&fresh))?;
-    let live: BTreeSet<String> = index.with(Names::blocked)?.into_iter().collect();
-    let disk: BTreeSet<String> = fresh.blocked().into_iter().collect();
+    let live: BTreeSet<String> = index
+        .with(|live| live.blocked().to_vec())?
+        .into_iter()
+        .collect();
+    let disk: BTreeSet<String> = fresh.blocked().iter().cloned().collect();
     drift.extra.retain(|path| {
         !live
             .iter()
