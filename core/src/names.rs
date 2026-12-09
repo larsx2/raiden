@@ -11,7 +11,7 @@ use unicode_normalization::UnicodeNormalization;
 
 const NONE: u32 = u32::MAX;
 const MAGIC: &[u8; 8] = b"RAIDENNM";
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 const SEPARATOR: u8 = b'/';
 const NEVER_INDEX: &str = ".metadata_never_index";
 
@@ -59,6 +59,8 @@ pub struct Names {
     name_at: Vec<u32>,
     folded_at: Vec<u32>,
     inode: Vec<u64>,
+    folders: Vec<u32>,
+    changed_at: Vec<u64>,
     device: u64,
     names: Vec<u8>,
     folded: Vec<u8>,
@@ -86,6 +88,7 @@ pub struct Changes(Vec<Compared>);
 #[derive(Debug)]
 struct Compared {
     folder: u32,
+    changed_at: u64,
     on_disk: Option<Vec<Tree>>,
     anew: bool,
     foreign: bool,
@@ -103,6 +106,7 @@ struct Listed {
 #[derive(Debug)]
 struct Tree {
     listed: Listed,
+    changed_at: u64,
     inside: Option<Vec<Tree>>,
 }
 
@@ -234,8 +238,8 @@ impl Names {
             + self.next_sibling.capacity()
             + self.name_at.capacity()
             + self.folded_at.capacity();
-        words * size_of::<u32>()
-            + self.inode.capacity() * size_of::<u64>()
+        (words + self.folders.capacity()) * size_of::<u32>()
+            + (self.inode.capacity() + self.changed_at.capacity()) * size_of::<u64>()
             + self.flags.capacity()
             + self.names.capacity()
             + self.folded.capacity()
@@ -253,6 +257,8 @@ impl Names {
         fit(&mut self.name_at);
         fit(&mut self.folded_at);
         fit(&mut self.inode);
+        fit(&mut self.folders);
+        fit(&mut self.changed_at);
         fit(&mut self.names);
         fit(&mut self.folded);
     }
@@ -270,6 +276,10 @@ impl Names {
             self.folded.extend_from_slice(fold(name).as_bytes());
         }
         self.folded.push(SEPARATOR);
+        if matches!(kind, Kind::Root | Kind::Folder) {
+            self.folders.push(id);
+            self.changed_at.push(0);
+        }
         if parent == NONE {
             self.next_sibling.push(NONE);
         } else {
@@ -277,6 +287,18 @@ impl Names {
             self.first_child[parent as usize] = id;
         }
         id
+    }
+
+    fn changed_when_listed(&self, folder: u32) -> u64 {
+        self.folders
+            .binary_search(&folder)
+            .map_or(0, |at| self.changed_at[at])
+    }
+
+    fn note_changed(&mut self, folder: u32, changed_at: u64) {
+        if let Ok(at) = self.folders.binary_search(&folder) {
+            self.changed_at[at] = changed_at;
+        }
     }
 
     fn kind(&self, id: u32) -> Kind {
@@ -338,8 +360,12 @@ impl Names {
 
     fn scan(&mut self, folder: u32) {
         let path = self.path(folder);
+        let changed_at = changed_now(Path::new(&path));
         match read_tree(Path::new(&path), folder == 0, self.device) {
-            Some(trees) => self.graft(folder, trees),
+            Some(trees) => {
+                self.note_changed(folder, changed_at);
+                self.graft(folder, trees);
+            }
             None => self.flags[folder as usize] |= BLOCKED,
         }
     }
@@ -359,7 +385,10 @@ impl Names {
                     self.flags[child as usize] |= FOREIGN;
                 }
                 match tree.inside {
-                    Some(inside) => waiting.push((child, inside)),
+                    Some(inside) => {
+                        self.note_changed(child, tree.changed_at);
+                        waiting.push((child, inside));
+                    }
                     None => self.flags[child as usize] |= BLOCKED,
                 }
             }
@@ -447,7 +476,21 @@ impl Names {
         self.apply(changes)
     }
 
+    pub fn recheck(&mut self, path: &Path) -> bool {
+        let changes = self.changes_after(path, None, false);
+        self.apply(changes)
+    }
+
     pub fn changes(&self, path: &Path, deep: Option<SystemTime>) -> Changes {
+        self.changes_after(path, deep, true)
+    }
+
+    fn changes_after(
+        &self,
+        path: &Path,
+        deep: Option<SystemTime>,
+        trusting_dates: bool,
+    ) -> Changes {
         let found = self.locate(path);
         if found == NONE {
             return Changes::default();
@@ -473,6 +516,7 @@ impl Names {
             if self.now_foreign(folder) {
                 compared.push(Compared {
                     folder,
+                    changed_at: 0,
                     on_disk: Some(Vec::new()),
                     anew: true,
                     foreign: true,
@@ -480,7 +524,9 @@ impl Names {
                 });
                 continue;
             }
-            if folder == first || self.blocked_at(folder) || self.modified_since(folder, deep) {
+            let reported =
+                folder == first && (deep.is_some() || !trusting_dates || !self.unchanged(folder));
+            if reported || self.blocked_at(folder) || self.modified_since(folder, deep) {
                 compared.push(self.compare(folder));
             }
             if deep.is_some() {
@@ -497,6 +543,11 @@ impl Names {
         self.flags[id as usize] & BLOCKED != 0
     }
 
+    fn unchanged(&self, folder: u32) -> bool {
+        let known = self.changed_when_listed(folder);
+        known != 0 && changed_now(Path::new(&self.path(folder))) == known
+    }
+
     fn modified_since(&self, folder: u32, since: Option<SystemTime>) -> bool {
         let Some(since) = since else {
             return false;
@@ -510,9 +561,11 @@ impl Names {
     fn compare(&self, folder: u32) -> Compared {
         let path = self.path(folder);
         let anew = self.blocked_at(folder);
+        let changed_at = changed_now(Path::new(&path));
         let Some(listed) = listing(Path::new(&path), folder == 0, self.device) else {
             return Compared {
                 folder,
+                changed_at: 0,
                 on_disk: None,
                 anew: false,
                 foreign: false,
@@ -528,17 +581,27 @@ impl Names {
         };
         let on_disk = listed
             .into_iter()
-            .map(|listed| {
-                let inside = if descends(&listed) && !known.contains(&listed) {
-                    read_tree(&Path::new(&path).join(&listed.name), false, self.device)
+            .map(|(listed, changed_at)| {
+                if descends(&listed) && !known.contains(&listed) {
+                    let inside =
+                        read_tree(&Path::new(&path).join(&listed.name), false, self.device);
+                    Tree {
+                        listed,
+                        changed_at,
+                        inside,
+                    }
                 } else {
-                    Some(Vec::new())
-                };
-                Tree { listed, inside }
+                    Tree {
+                        listed,
+                        changed_at: 0,
+                        inside: Some(Vec::new()),
+                    }
+                }
             })
             .collect();
         Compared {
             folder,
+            changed_at,
             on_disk: Some(on_disk),
             anew,
             foreign: false,
@@ -559,6 +622,7 @@ impl Names {
         let mut changed = false;
         for Compared {
             folder,
+            changed_at,
             on_disk,
             anew,
             foreign,
@@ -576,6 +640,7 @@ impl Names {
                 self.flags[folder as usize] &= !FOREIGN;
                 changed = true;
             }
+            self.note_changed(folder, if on_disk.is_some() { changed_at } else { 0 });
             match on_disk {
                 Some(on_disk) => {
                     changed |= self.blocked_at(folder);
@@ -787,6 +852,7 @@ impl Names {
                 self.inode[old as usize],
             );
             fresh.flags[new as usize] |= self.flags[old as usize] & (BLOCKED | FOREIGN);
+            fresh.note_changed(new, self.changed_when_listed(old));
         }
         fresh.shrink();
         fresh
@@ -815,6 +881,9 @@ impl Names {
             out.write_all(&self.inode[old as usize].to_le_bytes())?;
             out.write_all(&offset(name.len()).to_le_bytes())?;
             out.write_all(name)?;
+            if matches!(self.kind(old), Kind::Root | Kind::Folder) {
+                out.write_all(&self.changed_when_listed(old).to_le_bytes())?;
+            }
         }
         out.flush()
     }
@@ -862,6 +931,9 @@ impl Names {
             }
             let new = names.push(parent, kind, &name, inode);
             names.flags[new as usize] |= flags[0] & (BLOCKED | FOREIGN);
+            if matches!(kind, Kind::Root | Kind::Folder) {
+                names.note_changed(new, read_u64(&mut from)?);
+            }
         }
         if names.parent.len() < 2 {
             return Err(broken("the index has no roots"));
@@ -893,11 +965,26 @@ fn read_u64(from: &mut impl Read) -> io::Result<u64> {
     Ok(u64::from_le_bytes(bytes))
 }
 
+fn stamp(found: &std::fs::Metadata) -> u64 {
+    found
+        .ctime()
+        .cast_unsigned()
+        .wrapping_mul(1_000_000_000)
+        .wrapping_add(found.ctime_nsec().cast_unsigned())
+}
+
+fn changed_now(folder: &Path) -> u64 {
+    std::fs::symlink_metadata(folder)
+        .ok()
+        .filter(std::fs::Metadata::is_dir)
+        .map_or(0, |found| stamp(&found))
+}
+
 fn device_of(path: &str) -> u64 {
     std::fs::metadata(path).map_or(0, |found| found.dev())
 }
 
-fn listing(folder: &Path, at_home: bool, device: u64) -> Option<Vec<Listed>> {
+fn listing(folder: &Path, at_home: bool, device: u64) -> Option<Vec<(Listed, u64)>> {
     let entries = match std::fs::read_dir(folder) {
         Ok(entries) => entries,
         Err(error) if gone(&error) => return Some(Vec::new()),
@@ -923,20 +1010,28 @@ fn listing(folder: &Path, at_home: bool, device: u64) -> Option<Vec<Listed>> {
         } else {
             Kind::Other
         };
-        let (inode, foreign) = if kind == Kind::Folder && files::opened(&name) {
-            let device_here = entry.metadata().map_or(device, |found| found.dev());
-            (entry.ino(), device_here != device)
+        let (inode, foreign, changed_at) = if kind == Kind::Folder && files::opened(&name) {
+            let found = entry.metadata().ok();
+            let device_here = found.as_ref().map_or(device, MetadataExt::dev);
+            (
+                entry.ino(),
+                device_here != device,
+                found.as_ref().map_or(0, stamp),
+            )
         } else if kind == Kind::Folder {
-            (entry.ino(), false)
+            (entry.ino(), false, 0)
         } else {
-            (0, false)
+            (0, false, 0)
         };
-        listed.push(Listed {
-            name,
-            kind,
-            inode,
-            foreign,
-        });
+        listed.push((
+            Listed {
+                name,
+                kind,
+                inode,
+                foreign,
+            },
+            changed_at,
+        ));
     }
     Some(listed)
 }
@@ -963,13 +1058,21 @@ fn gone(error: &io::Error) -> bool {
 fn read_tree(folder: &Path, at_home: bool, device: u64) -> Option<Vec<Tree>> {
     let trees = listing(folder, at_home, device)?
         .into_iter()
-        .map(|listed| {
-            let inside = if descends(&listed) {
-                read_tree(&folder.join(&listed.name), false, device)
+        .map(|(listed, changed_at)| {
+            if descends(&listed) {
+                let inside = read_tree(&folder.join(&listed.name), false, device);
+                Tree {
+                    listed,
+                    changed_at,
+                    inside,
+                }
             } else {
-                Some(Vec::new())
-            };
-            Tree { listed, inside }
+                Tree {
+                    listed,
+                    changed_at: 0,
+                    inside: Some(Vec::new()),
+                }
+            }
         })
         .collect();
     Some(trees)
@@ -1687,6 +1790,65 @@ mod tests {
         home.file("Code/added.txt");
         loaded.refresh(&home.0.join("Code"), None);
         assert_eq!(found(&loaded, "added"), ["Code/added.txt"]);
+    }
+
+    #[test]
+    fn a_folder_is_not_read_again_while_its_change_time_stays_the_same() {
+        let home = Home::new("same-date");
+        home.file("Docs/log.txt");
+        let docs = home.0.join("Docs");
+        let mut names = Names::build(home.path());
+        fs::write(docs.join("log.txt"), "more").unwrap();
+        assert!(names.changes(&docs, None).0.is_empty());
+        home.file("Docs/added.txt");
+        assert_eq!(names.changes(&docs, None).0.len(), 1);
+        names.refresh(&docs, None);
+        assert_eq!(found(&names, "added"), ["Docs/added.txt"]);
+        assert!(names.changes(&docs, None).0.is_empty());
+    }
+
+    #[test]
+    fn the_dates_folders_were_read_at_are_saved_with_the_index() {
+        let home = Home::new("saved-dates");
+        home.file("Docs/log.txt");
+        let docs = home.0.join("Docs");
+        let mut saved = Vec::new();
+        Names::build(home.path())
+            .write(&Stamp::default(), &mut saved)
+            .unwrap();
+        let (loaded, _) = Names::read(saved.as_slice()).unwrap();
+        fs::write(docs.join("log.txt"), "more").unwrap();
+        assert!(loaded.changes(&docs, None).0.is_empty());
+    }
+
+    #[test]
+    fn a_recheck_or_a_deep_check_reads_a_folder_whatever_its_date() {
+        let home = Home::new("whatever-date");
+        let docs = home.folder("Docs");
+        let mut names = Names::build(home.path());
+        let mut deep = Names::build(home.path());
+        home.file("Docs/unseen.txt");
+        for index in [&mut names, &mut deep] {
+            index.note_changed(index.locate(&docs), changed_now(&docs));
+            index.refresh(&docs, None);
+            assert!(found(index, "unseen").is_empty());
+        }
+        names.recheck(&docs);
+        deep.refresh(&docs, Some(SystemTime::now()));
+        assert_eq!(found(&names, "unseen"), ["Docs/unseen.txt"]);
+        assert_eq!(found(&deep, "unseen"), ["Docs/unseen.txt"]);
+    }
+
+    #[test]
+    fn an_index_saved_by_an_older_version_is_refused() {
+        let home = Home::new("older");
+        home.file("a.txt");
+        let mut saved = Vec::new();
+        Names::build(home.path())
+            .write(&Stamp::default(), &mut saved)
+            .unwrap();
+        saved[8..12].copy_from_slice(&4_u32.to_le_bytes());
+        assert!(Names::read(saved.as_slice()).is_err());
     }
 
     #[test]

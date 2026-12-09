@@ -518,7 +518,7 @@ fn follow(watch: Watch) {
 
 fn recheck_access(names: &mut Names, home: &str) {
     for folder in protected(home) {
-        names.refresh(Path::new(&folder), None);
+        names.recheck(Path::new(&folder));
     }
 }
 
