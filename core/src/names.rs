@@ -15,7 +15,7 @@ use unicode_normalization::UnicodeNormalization;
 
 const NONE: u32 = u32::MAX;
 const MAGIC: &[u8; 8] = b"RAIDENNM";
-const VERSION: u32 = 5;
+const VERSION: u32 = 6;
 const SEPARATOR: u8 = b'/';
 const NEVER_INDEX: &str = ".metadata_never_index";
 
@@ -1070,9 +1070,17 @@ impl Names {
     }
 
     pub fn write(&self, stamp: &Stamp, mut out: impl Write) -> io::Result<()> {
-        let (order, renumbered) = self.live_in_order();
+        let mut body = Vec::new();
+        self.write_body(stamp, &mut body)?;
         out.write_all(MAGIC)?;
         out.write_all(&VERSION.to_le_bytes())?;
+        out.write_all(&body)?;
+        out.write_all(&crc32fast::hash(&body).to_le_bytes())?;
+        out.flush()
+    }
+
+    fn write_body(&self, stamp: &Stamp, out: &mut Vec<u8>) -> io::Result<()> {
+        let (order, renumbered) = self.live_in_order();
         out.write_all(&stamp.home.to_le_bytes())?;
         out.write_all(&stamp.drive.to_le_bytes())?;
         out.write_all(&stamp.at.to_le_bytes())?;
@@ -1096,15 +1104,31 @@ impl Names {
                 out.write_all(&self.changed_when_listed(old).to_le_bytes())?;
             }
         }
-        out.flush()
+        Ok(())
     }
 
     pub fn read(mut from: impl Read) -> io::Result<(Self, Stamp)> {
-        let mut magic = [0; 8];
-        from.read_exact(&mut magic)?;
-        if &magic != MAGIC || read_u32(&mut from)? != VERSION {
+        let mut saved = Vec::new();
+        from.read_to_end(&mut saved)?;
+        let header = [MAGIC.as_slice(), &VERSION.to_le_bytes()].concat();
+        let Some(body) = saved.strip_prefix(header.as_slice()) else {
             return Err(broken("not a Raiden name index"));
+        };
+        let Some((body, sum)) = body.split_last_chunk::<4>() else {
+            return Err(broken("the index is cut short"));
+        };
+        if crc32fast::hash(body) != u32::from_le_bytes(*sum) {
+            return Err(broken("the index is damaged"));
         }
+        let mut from = body;
+        let read = Self::read_body(&mut from)?;
+        if !from.is_empty() {
+            return Err(broken("the index runs on after its last entry"));
+        }
+        Ok(read)
+    }
+
+    fn read_body(mut from: &mut &[u8]) -> io::Result<(Self, Stamp)> {
         let home = read_u64(&mut from)?;
         let drive = read_u64(&mut from)?;
         let at = read_u64(&mut from)?;
@@ -2423,7 +2447,7 @@ mod tests {
         Names::build(home.path())
             .write(&Stamp::default(), &mut saved)
             .unwrap();
-        saved[8..12].copy_from_slice(&4_u32.to_le_bytes());
+        saved[8..12].copy_from_slice(&5_u32.to_le_bytes());
         assert!(Names::read(saved.as_slice()).is_err());
     }
 
@@ -2440,6 +2464,26 @@ mod tests {
         let mut wrong_version = saved.clone();
         wrong_version[8] = 9;
         assert!(Names::read(wrong_version.as_slice()).is_err());
+        let mut longer = saved.clone();
+        longer.push(0);
+        assert!(Names::read(longer.as_slice()).is_err());
+    }
+
+    #[test]
+    fn a_saved_index_with_one_damaged_name_is_refused() {
+        let home = Home::new("bit-rot");
+        home.file("Archive/original-report.txt");
+        let mut saved = Vec::new();
+        Names::build(home.path())
+            .write(&Stamp::default(), &mut saved)
+            .unwrap();
+        assert!(Names::read(saved.as_slice()).is_ok());
+        let at = saved
+            .windows(b"original".len())
+            .position(|window| window == b"original")
+            .unwrap();
+        saved[at] = b'0';
+        assert!(Names::read(saved.as_slice()).is_err());
     }
 
     fn invented(count: usize) -> Names {
