@@ -10,13 +10,21 @@
   subscriptions you already have.
 </p>
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/search-dark.jpg">
+    <img src="assets/screenshots/search-light.jpg" alt="Raiden searching for “notes”: the Notes app, two files, a folder and Ask AI" width="720">
+  </picture>
+</p>
+
 ---
 
 Press a hotkey, type a few letters, press Enter. Raiden opens apps and files, keeps what you copied,
 lists your pull requests, opens folders in your terminal, and answers questions about whatever is
 in front of you, all without leaving the keyboard.
 
-> **Status: experimental.** Raiden runs only on macOS and is built from source. Expect rough edges.
+> **Status: alpha.** Raiden works day to day, but expect rough edges, and features and settings may
+> still change. It runs only on macOS.
 
 ## Contents
 
@@ -34,6 +42,29 @@ in front of you, all without leaving the keyboard.
 - [License](#license)
 
 ## What it does
+
+<table>
+  <tr>
+    <td><picture>
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/ask-dark.jpg">
+        <img src="assets/screenshots/ask-light.jpg" alt="An AI answer with a code block, ready to paste into Zed">
+      </picture></td>
+    <td><picture>
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/clipboard-dark.jpg">
+        <img src="assets/screenshots/clipboard-light.jpg" alt="Clipboard history with text, a link, an image and a file">
+      </picture></td>
+  </tr>
+  <tr>
+    <td><picture>
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/pulls-dark.jpg">
+        <img src="assets/screenshots/pulls-light.jpg" alt="Open pull requests with their checks">
+      </picture></td>
+    <td><picture>
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/settings-dark.jpg">
+        <img src="assets/screenshots/settings-light.jpg" alt="Settings: hotkeys, open at login, terminal, Vim keys and where answers come from">
+      </picture></td>
+  </tr>
+</table>
 
 - **Search.** Apps, settings, Raiden's own commands and, from 3 letters on, files in your home
   folder through Spotlight's index. Results learn from what you pick.
@@ -54,7 +85,11 @@ in front of you, all without leaving the keyboard.
 
 ## Requirements
 
-- macOS. Raiden is built and tested on macOS 15 (Sequoia) on Apple silicon.
+- macOS. Raiden is built and tested on macOS 15 (Sequoia) on Apple silicon. The download is for
+  Apple silicon only.
+
+To build from source you also need:
+
 - Xcode Command Line Tools: `xcode-select --install`
 - [Homebrew](https://brew.sh), to install mise.
 - [mise](https://mise.jdx.dev), which installs the exact Rust, Node and pnpm versions Raiden builds
@@ -73,6 +108,15 @@ Optional, for the features that use them:
 - [GitHub CLI](https://cli.github.com), signed in with `gh auth login`, for Pull Requests.
 
 ## Install
+
+### Download
+
+Download `Raiden-arm64.dmg` from the
+[latest release](https://github.com/larsx2/raiden/releases/latest), open it, drag Raiden to
+Applications, eject the disk image, and open Raiden from Applications. It is signed with a Developer
+ID and notarized by Apple, so it opens like any other app.
+
+### Build from source
 
 ```sh
 git clone https://github.com/larsx2/raiden.git
@@ -99,8 +143,8 @@ To build the app without installing it, run `mise run bundle`. It ends up in
 1. Press <kbd>⌥Space</kbd>. Raiden opens over whatever you were doing.
 2. When macOS asks, allow Raiden in **System Settings → Privacy & Security → Accessibility**. Raiden
    needs it to paste answers into the front app, read the selected text and fix grammar.
-3. Raiden adds itself to **Login Items**, so it starts when you log in and restarts if it crashes.
-   Turn it off there, or from Raiden's Settings, whenever you like.
+3. Raiden starts itself when you log in, and restarts if it crashes. Turn that off with **Open at
+   login** in Raiden's Settings whenever you like.
 
 To open Raiden with <kbd>⌘Space</kbd>, first turn off Spotlight's shortcut in **System Settings →
 Keyboard → Keyboard Shortcuts → Spotlight**, then set `hotkey = "⌘Space"` (see
@@ -182,7 +226,9 @@ it had.
 
 ## Update and uninstall
 
-To update, pull and install again:
+To update a downloaded Raiden, download the latest release, quit Raiden with `pkill -x Raiden`,
+replace Raiden in Applications with the new one, and open it. To update a Raiden you built, pull and
+install again:
 
 ```sh
 git pull
@@ -190,12 +236,28 @@ mise install
 mise run install
 ```
 
-To uninstall, run `mise run uninstall`. It quits Raiden, removes the launch agent that starts it at
-login, and removes the app and the `raiden` command. To also remove your settings,
-history and the signing keychain:
+To uninstall a downloaded Raiden, stop it, remove the file that starts it at login, and remove the
+app:
 
 ```sh
-rm -rf ~/.config/raiden ~/Library/Application\ Support/raiden ~/Library/Logs/raiden ~/.raiden-dev
+launchctl bootout "gui/$(id -u)/com.larsx2.raiden.agent" 2>/dev/null; pkill -x Raiden
+rm -f ~/Library/LaunchAgents/com.larsx2.raiden.agent.plist
+rm -rf /Applications/Raiden.app
+```
+
+To uninstall a Raiden you built, run `mise run uninstall`. It quits Raiden, removes the file that
+starts it at login, and removes the app and the `raiden` command.
+
+Either way, your settings and history stay. To remove them too:
+
+```sh
+rm -rf ~/.config/raiden ~/Library/Application\ Support/raiden ~/Library/Logs/raiden
+```
+
+If you built Raiden, also remove its development copy's data and its signing keychain:
+
+```sh
+rm -rf ~/.raiden-dev
 security delete-keychain ~/Library/Keychains/raiden-signing.keychain-db
 ```
 
