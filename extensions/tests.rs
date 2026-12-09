@@ -214,6 +214,67 @@ fn no_extension_reaches_tauri_around_its_frame() {
 }
 
 #[test]
+fn no_extension_shows_text_as_html() {
+    let mut sources = Vec::new();
+    all_sources(&here(), &mut sources);
+    for path in sources {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        if name.contains(".test.") || name.contains(".spec.") {
+            continue;
+        }
+        let text = fs::read_to_string(&path).expect("the file is readable");
+        for risky in [
+            "innerHTML",
+            "outerHTML",
+            "insertAdjacentHTML",
+            "document.write",
+        ] {
+            assert!(
+                !text.contains(risky),
+                "{} uses {risky}, which shows text as HTML; put text in JSX, which Solid escapes",
+                path.display()
+            );
+        }
+    }
+}
+
+fn instructions_in(folder: &Path, found: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(folder).expect("the folder is readable") {
+        let path = entry.expect("an entry").path();
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        if [
+            "AGENTS.md",
+            "AGENTS.override.md",
+            "CLAUDE.md",
+            "CLAUDE.local.md",
+            "GEMINI.md",
+            ".cursorrules",
+            ".windsurfrules",
+            ".cursor",
+            ".claude",
+            ".codex",
+            ".github",
+        ]
+        .contains(&name.as_ref())
+        {
+            found.push(path);
+        } else if path.is_dir() && name != "node_modules" {
+            instructions_in(&path, found);
+        }
+    }
+}
+
+#[test]
+fn no_extension_brings_instructions_for_agents() {
+    let mut found = Vec::new();
+    instructions_in(&here(), &mut found);
+    assert!(
+        found.is_empty(),
+        "instructions for AI agents belong only at the root of the repository, where review sees them: {found:?}"
+    );
+}
+
+#[test]
 fn reads_the_commands_a_screen_calls() {
     let source = r#"
         call("view");

@@ -81,6 +81,48 @@ describe("finding a new extension", () => {
   });
 });
 
+describe("instructions for agents", () => {
+  it("are refused anywhere under extensions/, in any pull request", () => {
+    for (const path of [
+      "extensions/github/CLAUDE.md",
+      "extensions/github/pulls/AGENTS.md",
+      "extensions/AGENTS.md",
+      "extensions/github/.cursor/rules/x.mdc",
+      "extensions/github/.claude/settings.json",
+    ]) {
+      const found = problems(
+        adding({
+          files: files(path),
+          lib: { base: LIB, head: LIB },
+          capabilities: { base: CAPABILITIES, head: CAPABILITIES },
+        }),
+      );
+      assert.equal(found.length, 1, path);
+      assert.match(found[0], /root of the repository/);
+    }
+  });
+
+  it("are refused in a pull request that adds an extension, beside its other problems", () => {
+    const found = problems(
+      adding({ files: files("extensions/linear/CLAUDE.md", "extensions/linear/mod.rs") }),
+    );
+    assert.match(found[0], /extensions\/linear\/CLAUDE\.md/);
+  });
+
+  it("don't count a file that only has such a word in its name", () => {
+    assert.deepEqual(
+      problems(
+        adding({
+          files: files("extensions/github/claude.ts", "extensions/github/agents.test.ts"),
+          lib: { base: LIB, head: LIB },
+          capabilities: { base: CAPABILITIES, head: CAPABILITIES },
+        }),
+      ),
+      [],
+    );
+  });
+});
+
 describe("a pull request that adds an extension", () => {
   it("passes when it stays in its folder and registers itself", () => {
     assert.deepEqual(problems(adding()), []);

@@ -8,6 +8,8 @@ const DEPENDENCIES = [
   "pnpm-lock.yaml",
 ];
 const LIST = /extensions!\(([^)]*)\)/;
+const INSTRUCTIONS =
+  /(^|\/)(AGENTS\.md|AGENTS\.override\.md|CLAUDE\.md|CLAUDE\.local\.md|GEMINI\.md|\.cursorrules|\.windsurfrules|\.cursor|\.claude|\.codex|\.github)(\/|$)/;
 
 const folderOf = (path) => /^extensions\/([^/]+)\/./.exec(path ?? "")?.[1];
 
@@ -85,15 +87,29 @@ export function problems({ files, complete, existing, issues, lib, capabilities 
       "GitHub did not list every changed file, so this check can't see the whole pull request. Split it into smaller ones.",
     ];
   }
+  const planted = [
+    ...new Set(
+      pathsOf(files).filter((path) => path.startsWith("extensions/") && INSTRUCTIONS.test(path)),
+    ),
+  ];
+  const instructions =
+    planted.length > 0
+      ? [
+          `Instructions for AI agents belong only at the root of the repository, where review sees them. Remove: ${planted.join(", ")}.`,
+        ]
+      : [];
   const added = addedExtensions({ files, existing, lib, capabilities });
   if (added.length === 0) {
-    return [];
+    return instructions;
   }
   if (added.length > 1) {
-    return [`Add one extension per pull request. This one adds ${added.join(", ")}.`];
+    return [
+      ...instructions,
+      `Add one extension per pull request. This one adds ${added.join(", ")}.`,
+    ];
   }
   const [name] = added;
-  const found = [];
+  const found = [...instructions];
 
   const outside = pathsOf(files).filter(
     (path) =>
@@ -192,7 +208,11 @@ export async function run({ github, context, core }) {
     ]).then(([base, head]) => ({ base, head }));
   const lib = await read("extensions/lib.rs");
   const capabilities = await read("capabilities/extensions.json");
-  if (complete && addedExtensions({ files, existing, lib, capabilities }).length === 0) {
+  if (
+    complete &&
+    addedExtensions({ files, existing, lib, capabilities }).length === 0 &&
+    problems({ files, complete, existing, issues: [], lib, capabilities }).length === 0
+  ) {
     core.info("This pull request adds no extension.");
     return;
   }
