@@ -12,6 +12,18 @@ fn home() -> PathBuf {
         .unwrap_or_default()
 }
 
+pub fn current_bundle() -> Option<PathBuf> {
+    std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .ok()
+        .and_then(|exe| moving::bundle_of(&exe))
+}
+
+fn writable(folder: &Path) -> bool {
+    std::ffi::CString::new(folder.as_os_str().as_encoded_bytes())
+        .is_ok_and(|path| unsafe { libc::access(path.as_ptr(), libc::W_OK) } == 0)
+}
+
 pub fn offer(development: bool) {
     if development {
         return;
@@ -19,10 +31,7 @@ pub fn offer(development: bool) {
     let Some(mtm) = MainThreadMarker::new() else {
         return;
     };
-    let Some(bundle) = std::env::current_exe()
-        .ok()
-        .and_then(|exe| moving::bundle_of(&exe))
-    else {
+    let Some(bundle) = current_bundle() else {
         return;
     };
     let home = home();
@@ -35,7 +44,7 @@ pub fn offer(development: bool) {
         let written = record
             .parent()
             .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| std::fs::write(&record, bundle.to_string_lossy().as_bytes()));
+            .and_then(|()| std::fs::write(&record, moving::declined_key(&bundle)));
         if let Err(error) = written {
             eprintln!("Raiden could not write {}: {error}", record.display());
         }
@@ -89,9 +98,10 @@ fn trash(path: &Path) -> Result<(), String> {
 }
 
 fn move_to_applications(bundle: &Path, home: &Path) -> Result<PathBuf, String> {
-    let writable = unsafe { libc::access(c"/Applications".as_ptr(), libc::W_OK) } == 0;
-    let target = moving::destination(bundle, home, writable, Path::exists)
-        .ok_or_else(|| format!("{} has no name to copy", bundle.display()))?;
+    let target = moving::destination(home, writable(Path::new("/Applications")), Path::exists);
+    if std::fs::canonicalize(&target).is_ok_and(|installed| installed == bundle) {
+        return Err(format!("Raiden is already in {}.", target.display()));
+    }
     let folder = target.parent().unwrap_or(home);
     std::fs::create_dir_all(folder)
         .map_err(|error| format!("could not make {}: {error}", folder.display()))?;
@@ -116,15 +126,25 @@ fn move_to_applications(bundle: &Path, home: &Path) -> Result<PathBuf, String> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
-    if target.exists()
-        && let Err(error) = trash(&target)
-    {
+    let replaced = target.exists();
+    if replaced && let Err(error) = trash(&target) {
         let _ = std::fs::remove_dir_all(&staging);
         return Err(error);
     }
-    std::fs::rename(&staging, &target)
-        .map_err(|error| format!("could not put Raiden in {}: {error}", folder.display()))?;
-    if !moving::read_only(bundle) {
+    if let Err(error) = std::fs::rename(&staging, &target) {
+        let _ = std::fs::remove_dir_all(&staging);
+        let old = if replaced {
+            " The copy it replaced is in the Trash."
+        } else {
+            ""
+        };
+        return Err(format!(
+            "could not put Raiden in {}: {error}.{old}",
+            folder.display()
+        ));
+    }
+    let original = bundle.parent().unwrap_or(bundle);
+    if !moving::translocated(bundle) && writable(original) {
         let _ = trash(bundle);
     }
     Ok(target)

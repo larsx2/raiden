@@ -4,6 +4,8 @@ pub const DECLINED: &str = "declined-move-to-applications";
 pub const TITLE: &str = "Move Raiden to Applications?";
 pub const MOVE: &str = "Move to Applications";
 pub const NOT_NOW: &str = "Not Now";
+pub const NAME: &str = "Raiden.app";
+const TRANSLOCATED: &str = "/AppTranslocation/";
 
 /// ```
 /// use std::path::Path;
@@ -26,32 +28,43 @@ fn applications(home: &Path) -> [PathBuf; 2] {
     [PathBuf::from("/Applications"), home.join("Applications")]
 }
 
+pub fn translocated(bundle: &Path) -> bool {
+    bundle.to_string_lossy().contains(TRANSLOCATED)
+}
+
+pub fn temporary(bundle: &Path) -> bool {
+    bundle.starts_with("/Volumes") || translocated(bundle)
+}
+
+pub fn declined_key(bundle: &Path) -> String {
+    if translocated(bundle) {
+        TRANSLOCATED.to_owned()
+    } else {
+        bundle.to_string_lossy().into_owned()
+    }
+}
+
 pub fn should_offer(bundle: &Path, home: &Path, declined: Option<&str>) -> bool {
     let installed = applications(home)
         .iter()
         .any(|folder| bundle.starts_with(folder));
-    !installed && declined != bundle.to_str()
+    !installed && declined != Some(declined_key(bundle).as_str())
 }
 
-pub fn destination(
-    bundle: &Path,
-    home: &Path,
-    system_writable: bool,
-    exists: impl Fn(&Path) -> bool,
-) -> Option<PathBuf> {
-    let name = bundle.file_name()?;
-    let [system, own] = applications(home).map(|folder| folder.join(name));
+pub fn destination(home: &Path, system_writable: bool, exists: impl Fn(&Path) -> bool) -> PathBuf {
+    let [system, own] = applications(home).map(|folder| folder.join(NAME));
     let installed = [&system, &own].into_iter().find(|path| exists(path));
-    let chosen = installed.unwrap_or(if system_writable { &system } else { &own });
-    Some(chosen.clone())
-}
-
-pub fn read_only(bundle: &Path) -> bool {
-    bundle.starts_with("/Volumes") || bundle.to_string_lossy().contains("/AppTranslocation/")
+    installed
+        .unwrap_or(if system_writable { &system } else { &own })
+        .clone()
 }
 
 pub fn message(bundle: &Path) -> String {
-    if read_only(bundle) {
+    if translocated(bundle) {
+        "Raiden is running from a temporary copy macOS made of your download. Moved to \
+         Applications, it opens at login and stays put."
+            .to_owned()
+    } else if bundle.starts_with("/Volumes") {
         "Raiden is running from the disk image. Moved to Applications, it opens at login and keeps \
          working after you eject the disk."
             .to_owned()
@@ -116,33 +129,42 @@ mod tests {
     }
 
     #[test]
+    fn not_now_sticks_for_every_temporary_copy_macos_makes() {
+        let home = Path::new(HOME);
+        let first = Path::new("/private/var/folders/x/T/AppTranslocation/1111/d/Raiden.app");
+        let next = Path::new("/private/var/folders/x/T/AppTranslocation/2222/d/Raiden.app");
+        let declined = declined_key(first);
+        assert!(!should_offer(next, home, Some(&declined)));
+        assert!(temporary(next));
+        assert!(!temporary(Path::new("/Users/me/Downloads/Raiden.app")));
+    }
+
+    #[test]
     fn it_moves_to_the_shared_folder_when_it_can_write_there() {
         let home = Path::new(HOME);
-        let disk = Path::new("/Volumes/Raiden/Raiden.app");
         let nothing = |_: &Path| false;
         assert_eq!(
-            destination(disk, home, true, nothing),
-            Some(PathBuf::from("/Applications/Raiden.app"))
+            destination(home, true, nothing),
+            PathBuf::from("/Applications/Raiden.app")
         );
         assert_eq!(
-            destination(disk, home, false, nothing),
-            Some(PathBuf::from("/Users/me/Applications/Raiden.app"))
+            destination(home, false, nothing),
+            PathBuf::from("/Users/me/Applications/Raiden.app")
         );
     }
 
     #[test]
     fn it_replaces_the_copy_already_installed() {
         let home = Path::new(HOME);
-        let disk = Path::new("/Volumes/Raiden/Raiden.app");
         let own = |path: &Path| path == Path::new("/Users/me/Applications/Raiden.app");
         assert_eq!(
-            destination(disk, home, true, own),
-            Some(PathBuf::from("/Users/me/Applications/Raiden.app"))
+            destination(home, true, own),
+            PathBuf::from("/Users/me/Applications/Raiden.app")
         );
         let shared = |path: &Path| path == Path::new("/Applications/Raiden.app");
         assert_eq!(
-            destination(disk, home, false, shared),
-            Some(PathBuf::from("/Applications/Raiden.app"))
+            destination(home, false, shared),
+            PathBuf::from("/Applications/Raiden.app")
         );
     }
 
@@ -153,7 +175,7 @@ mod tests {
             message(Path::new(
                 "/private/var/folders/x/T/AppTranslocation/1234/d/Raiden.app"
             ))
-            .contains("disk image")
+            .contains("temporary copy")
         );
         assert!(message(Path::new("/Users/me/Downloads/Raiden.app")).contains("from Downloads."));
     }
