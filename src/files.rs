@@ -24,7 +24,7 @@ const SYNCHRONOUS: usize = 1;
 const LONGEST: Duration = Duration::from_secs(2);
 const SLICE: f64 = 0.01;
 const REMEMBERED: usize = 400;
-const FIRST_ANSWER_READS_FOR: Duration = Duration::from_millis(3);
+const FIRST_ANSWER_READS_UNTIL: Duration = Duration::from_millis(3);
 
 #[link(name = "CoreServices", kind = "framework")]
 unsafe extern "C" {
@@ -313,6 +313,7 @@ pub fn search<T>(
     part: Part,
     mut newer: impl FnMut() -> Option<T>,
 ) -> Outcome<T> {
+    let started = Instant::now();
     let answer = |files: Vec<FileRow>, index_off: bool| Answer {
         query: text.to_owned(),
         files,
@@ -322,7 +323,7 @@ pub fn search<T>(
     let Some(spotlight) = files::spotlight_query(text) else {
         return Outcome::Done(answer(Vec::new(), false));
     };
-    let until = (part == Part::First).then(|| Instant::now() + FIRST_ANSWER_READS_FOR);
+    let until = (part == Part::First).then(|| started + FIRST_ANSWER_READS_UNTIL);
     let Gathered {
         mut found,
         files,
