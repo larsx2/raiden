@@ -13,7 +13,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/search-dark.jpg">
-    <img src="assets/screenshots/search-light.jpg" alt="Raiden searching for “notes”: the Notes app, three files and Ask AI" width="720">
+    <img src="assets/screenshots/search-light.jpg" alt="Raiden searching for “notes”: the Notes app, two files, a folder and Ask AI" width="720">
   </picture>
 </p>
 
@@ -112,8 +112,8 @@ Optional, for the features that use them:
 ### Download
 
 Download `Raiden-arm64.dmg` from the [latest release](https://github.com/larsx2/raiden/releases/latest),
-open it and drag Raiden to Applications. It is signed and notarized by Apple, so it opens like any
-other app.
+open it and drag Raiden to Applications. It is signed with a Developer ID and notarized by Apple,
+so it opens like any other app.
 
 ### Build from source
 
@@ -142,8 +142,8 @@ To build the app without installing it, run `mise run bundle`. It ends up in
 1. Press <kbd>⌥Space</kbd>. Raiden opens over whatever you were doing.
 2. When macOS asks, allow Raiden in **System Settings → Privacy & Security → Accessibility**. Raiden
    needs it to paste answers into the front app, read the selected text and fix grammar.
-3. Raiden adds itself to **Login Items**, so it starts when you log in and restarts if it crashes.
-   Turn it off there, or from Raiden's Settings, whenever you like.
+3. Raiden starts itself when you log in, and restarts if it crashes. Turn that off with **Open at
+   login** in Raiden's Settings whenever you like.
 
 To open Raiden with <kbd>⌘Space</kbd>, first turn off Spotlight's shortcut in **System Settings →
 Keyboard → Keyboard Shortcuts → Spotlight**, then set `hotkey = "⌘Space"` (see
@@ -225,8 +225,9 @@ it had.
 
 ## Update and uninstall
 
-If you downloaded Raiden, update by downloading the latest release and replacing the app in
-Applications. If you built it, pull and install again:
+To update a downloaded Raiden, download the latest release, quit Raiden with `pkill -x Raiden`,
+replace Raiden in Applications with the new one, and open it. To update a Raiden you built, pull and
+install again:
 
 ```sh
 git pull
@@ -234,15 +235,28 @@ mise install
 mise run install
 ```
 
-To uninstall a downloaded Raiden, turn off **Open at login** in its Settings, quit it, and move it
-from Applications to the Trash.
-
-To uninstall a Raiden you built, run `mise run uninstall`. It quits Raiden, removes the launch agent that starts it at
-login, and removes the app and the `raiden` command. To also remove your settings and
-history, and the signing keychain if you built Raiden:
+To uninstall a downloaded Raiden, stop it, remove the file that starts it at login, and remove the
+app:
 
 ```sh
-rm -rf ~/.config/raiden ~/Library/Application\ Support/raiden ~/Library/Logs/raiden ~/.raiden-dev
+launchctl bootout "gui/$(id -u)/com.larsx2.raiden.agent" 2>/dev/null; pkill -x Raiden
+rm -f ~/Library/LaunchAgents/com.larsx2.raiden.agent.plist
+rm -rf /Applications/Raiden.app
+```
+
+To uninstall a Raiden you built, run `mise run uninstall`. It quits Raiden, removes the file that
+starts it at login, and removes the app and the `raiden` command.
+
+Either way, your settings and history stay. To remove them too:
+
+```sh
+rm -rf ~/.config/raiden ~/Library/Application\ Support/raiden ~/Library/Logs/raiden
+```
+
+If you built Raiden, also remove its development copy's data and its signing keychain:
+
+```sh
+rm -rf ~/.raiden-dev
 security delete-keychain ~/Library/Keychains/raiden-signing.keychain-db
 ```
 
