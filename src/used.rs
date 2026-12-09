@@ -203,7 +203,7 @@ impl Kept {
 
 enum Job {
     Seed(Vec<String>),
-    Read { folder: String, skip: Vec<String> },
+    Read(String),
 }
 
 #[derive(Default)]
@@ -211,6 +211,7 @@ struct Work {
     home: String,
     waiting: VecDeque<Job>,
     queued: HashSet<String>,
+    withheld: Vec<String>,
     reading: bool,
     #[cfg(test)]
     reads: usize,
@@ -296,23 +297,64 @@ fn seed(shared: &Shared, roots: &[String]) {
     }
 }
 
+impl Work {
+    fn withholds(&self, path: &str) -> bool {
+        self.withheld.iter().any(|folder| under(path, folder))
+    }
+
+    fn next(&mut self) -> Option<(Job, Vec<String>)> {
+        loop {
+            let job = self.waiting.pop_front()?;
+            let job = match job {
+                Job::Read(folder) => {
+                    self.queued.remove(&folder);
+                    if self.withholds(&folder) {
+                        continue;
+                    }
+                    Job::Read(folder)
+                }
+                Job::Seed(mut roots) => {
+                    roots.retain(|root| !self.withholds(root));
+                    if roots.is_empty() {
+                        continue;
+                    }
+                    Job::Seed(roots)
+                }
+            };
+            let skip = match &job {
+                Job::Read(folder) => self
+                    .withheld
+                    .iter()
+                    .filter(|kept| split(kept).0 == folder)
+                    .cloned()
+                    .collect(),
+                Job::Seed(_) => Vec::new(),
+            };
+            return Some((job, skip));
+        }
+    }
+
+    fn drained(&mut self) {
+        self.reading = false;
+        self.waiting = VecDeque::new();
+        self.queued = HashSet::new();
+    }
+}
+
 fn work_through(shared: &Arc<Shared>) {
     run_in_background();
     loop {
-        let (job, home) = {
+        let (job, skip, home) = {
             let mut work = shared.work();
-            let Some(job) = work.waiting.pop_front() else {
-                work.reading = false;
+            let Some((job, skip)) = work.next() else {
+                work.drained();
                 return;
             };
-            if let Job::Read { folder, .. } = &job {
-                work.queued.remove(folder);
-            }
-            (job, work.home.clone())
+            (job, skip, work.home.clone())
         };
         match job {
             Job::Seed(roots) => seed(shared, &roots),
-            Job::Read { folder, skip } => read_folder(shared, &folder, &skip, &home),
+            Job::Read(folder) => read_folder(shared, &folder, &skip, &home),
         }
     }
 }
@@ -320,13 +362,13 @@ fn work_through(shared: &Arc<Shared>) {
 fn queue(shared: &Arc<Shared>, job: Job) {
     let mut work = shared.work();
     let waiting = match &job {
-        Job::Read { folder, .. } => !work.queued.insert(folder.clone()),
+        Job::Read(folder) => !work.queued.insert(folder.clone()),
         Job::Seed(_) => false,
     };
     if !waiting {
         #[cfg(test)]
         {
-            work.reads += usize::from(matches!(job, Job::Read { .. }));
+            work.reads += usize::from(matches!(job, Job::Read(_)));
         }
         work.waiting.push_back(job);
     }
@@ -353,19 +395,22 @@ impl UsedDates {
         self.shared.kept()
     }
 
-    pub fn forget(&self, folder: &Path, deep: bool, withheld: &[String]) {
+    pub fn forget(&self, folder: &Path, deep: bool) {
         let Some(folder) = folder.to_str() else {
             return;
         };
         let folder = folder.trim_end_matches('/');
-        if withheld.iter().any(|kept| under(folder, kept)) {
-            return;
-        }
-        let skip: Vec<String> = withheld
-            .iter()
-            .filter(|kept| split(kept).0 == folder)
-            .cloned()
-            .collect();
+        let skip: Vec<String> = {
+            let work = self.shared.work();
+            if work.withholds(folder) {
+                return;
+            }
+            work.withheld
+                .iter()
+                .filter(|kept| split(kept).0 == folder)
+                .cloned()
+                .collect()
+        };
         let mut kept = self.kept();
         if deep {
             if kept.forget_inside(folder) {
@@ -377,13 +422,40 @@ impl UsedDates {
         let kept_names: Vec<u64> = skip.iter().map(|path| named(split(path).1)).collect();
         kept.drop_folder(folder, &kept_names);
         drop(kept);
-        queue(
-            &self.shared,
-            Job::Read {
-                folder: folder.to_owned(),
-                skip,
-            },
-        );
+        queue(&self.shared, Job::Read(folder.to_owned()));
+    }
+
+    pub fn withhold(&self, folder: &Path) {
+        let Some(folder) = folder.to_str() else {
+            return;
+        };
+        let folder = folder.trim_end_matches('/').to_owned();
+        let mut work = self.shared.work();
+        let Work {
+            waiting, queued, ..
+        } = &mut *work;
+        waiting.retain_mut(|job| match job {
+            Job::Read(inside) if under(inside, &folder) => {
+                queued.remove(inside.as_str());
+                false
+            }
+            Job::Read(_) => true,
+            Job::Seed(roots) => {
+                roots.retain(|root| !under(root, &folder));
+                !roots.is_empty()
+            }
+        });
+        if !work.withheld.contains(&folder) {
+            work.withheld.push(folder);
+        }
+    }
+
+    pub fn allow(&self, folder: &Path) {
+        let Some(folder) = folder.to_str() else {
+            return;
+        };
+        let folder = folder.trim_end_matches('/');
+        self.shared.work().withheld.retain(|kept| kept != folder);
     }
 
     pub fn start_over(&self, home: Option<&str>) {
@@ -392,6 +464,7 @@ impl UsedDates {
         let mut work = self.shared.work();
         work.waiting.clear();
         work.queued.clear();
+        work.withheld.clear();
         let Some(home) = home else {
             return;
         };
@@ -623,7 +696,7 @@ mod tests {
         assert_eq!(dates(&used, &[&file]), [Some(10.0)]);
         mark_used(Path::new(&file), EPOCH + 20);
         assert_eq!(dates(&used, &[&file]), [Some(10.0)]);
-        used.forget(&scratch.0.join("a"), false, &[]);
+        used.forget(&scratch.0.join("a"), false);
         assert_eq!(dates(&used, &[&file]), [Some(20.0)]);
     }
 
@@ -763,7 +836,7 @@ mod tests {
         let beside = scratch.file("ab/report.txt", Some(EPOCH + 15));
         let used = UsedDates::default();
         used.seeded_from(&[(&report, 10.0), (&deeper, 20.0), (&beside, 10.0)]);
-        used.forget(&scratch.0.join("a"), false, &[]);
+        used.forget(&scratch.0.join("a"), false);
         settled(&used);
         assert_eq!(known(&used, &report), Some(Some(15.0)));
         assert_eq!(known(&used, &deeper), Some(Some(20.0)));
@@ -812,7 +885,7 @@ mod tests {
             .map(|at| scratch.file(&format!("a/draft {at}.txt"), None))
             .collect();
         let used = UsedDates::default();
-        used.forget(&scratch.0.join("a"), false, &[]);
+        used.forget(&scratch.0.join("a"), false);
         settled(&used);
         assert_eq!(known(&used, &dated), Some(Some(4.0)));
         assert!(undated.iter().all(|path| known(&used, path) == Some(None)));
@@ -825,13 +898,38 @@ mod tests {
         used.shared.work().reading = true;
         let started = Instant::now();
         for at in 0..100_000 {
-            used.forget(Path::new(&format!("/nowhere/folder {at}")), false, &[]);
+            used.forget(Path::new(&format!("/nowhere/folder {at}")), false);
         }
-        used.forget(Path::new("/nowhere/folder 7"), false, &[]);
+        used.forget(Path::new("/nowhere/folder 7"), false);
         let took = started.elapsed();
         assert_eq!(used.shared.work().waiting.len(), 100_000);
         assert_eq!(used.reads_queued(), 100_000);
         assert!(took < Duration::from_secs(2), "{took:?}");
+    }
+
+    #[test]
+    fn withholding_a_folder_drops_the_reads_queued_inside_it() {
+        let scratch = Scratch::new("withheld-queued");
+        let desktop = scratch.0.join("Desktop");
+        let shot = scratch.file("Desktop/Shots/shot.png", Some(EPOCH + 9));
+        let notes = scratch.file("Notes/notes.md", Some(EPOCH + 7));
+        let reads = raiden_core::reads::Watch::new(&desktop);
+        let used = UsedDates::default();
+        used.shared.work().reading = true;
+        used.forget(&desktop, false);
+        used.forget(&desktop.join("Shots"), false);
+        used.forget(&scratch.0.join("Notes"), false);
+        used.withhold(&desktop);
+        work_through(&used.shared);
+        assert_eq!(reads.reads(), 0, "something inside Desktop was read");
+        assert_eq!(known(&used, &notes), Some(Some(7.0)));
+        assert_eq!(known(&used, &shot), None);
+        used.forget(&desktop.join("Shots"), false);
+        assert!(!used.busy());
+        used.allow(&desktop);
+        used.forget(&desktop.join("Shots"), false);
+        settled(&used);
+        assert_eq!(known(&used, &shot), Some(Some(9.0)));
     }
 
     #[test]
@@ -847,9 +945,9 @@ mod tests {
         used.start_over(scratch.0.to_str());
         settled(&used);
         used.seeded_from(&[(&desktop, 3.0), (&shot, 3.0)]);
-        let withheld = [desktop.clone()];
-        used.forget(Path::new(&desktop), false, &withheld);
-        used.forget(&scratch.0, false, &withheld);
+        used.withhold(Path::new(&desktop));
+        used.forget(Path::new(&desktop), false);
+        used.forget(&scratch.0, false);
         settled(&used);
         assert_eq!(known(&used, &notes), Some(Some(7.0)));
         assert_eq!(known(&used, &desktop), Some(Some(3.0)));

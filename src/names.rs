@@ -263,6 +263,7 @@ impl Index {
     }
 
     pub fn withhold(&self, path: &Path) {
+        self.used.withhold(path);
         self.order(Order::Withhold(path.to_owned()));
     }
 
@@ -307,8 +308,15 @@ impl Index {
 
     fn set(&self, names: Option<Names>) {
         let home = names.as_ref().map(|names| names.home().to_owned());
+        let withheld = names
+            .as_ref()
+            .map(|names| names.withheld().to_vec())
+            .unwrap_or_default();
         *self.names.write().unwrap_or_else(PoisonError::into_inner) = names;
         self.used.start_over(home.as_deref());
+        for folder in withheld {
+            self.used.withhold(&folder);
+        }
     }
 
     fn off(&self) {
@@ -326,12 +334,7 @@ impl Index {
             .change(|names| names.apply(changes))
             .unwrap_or_default();
         if deep.is_some() || dates == Dates::Forget || changed {
-            let withheld: Vec<String> = self
-                .applied_withheld()
-                .iter()
-                .map(|folder| folder.to_string_lossy().into_owned())
-                .collect();
-            self.used.forget(path, deep.is_some(), &withheld);
+            self.used.forget(path, deep.is_some());
         }
         changed
     }
@@ -508,11 +511,14 @@ impl Pass {
         match self.reading {
             Reading::Everything => true,
             Reading::ChangedSince(since) => {
-                self.blocked.contains(folder)
-                    || std::fs::metadata(folder)
-                        .and_then(|found| found.modified())
-                        .ok()
-                        .is_none_or(|modified| modified >= since)
+                if self.blocked.contains(folder) {
+                    return true;
+                }
+                raiden_core::reads::item(folder);
+                std::fs::metadata(folder)
+                    .and_then(|found| found.modified())
+                    .ok()
+                    .is_none_or(|modified| modified >= since)
             }
         }
     }
@@ -927,20 +933,46 @@ impl Watch {
     }
 
     fn obey(&mut self) {
+        let mut wanted: Vec<(PathBuf, bool)> = Vec::new();
+        let mut done = Vec::new();
         for order in self.index.take_orders() {
             match order {
-                Order::Withhold(folder) => self.withhold(&folder),
-                Order::Allow(folders, done) => {
-                    for folder in folders {
-                        self.allow(&folder);
-                    }
-                    let _ = done.send(());
+                Order::Withhold(folder) => wanted.push((folder, false)),
+                Order::Allow(folders, finished) => {
+                    wanted.extend(folders.into_iter().map(|folder| (folder, true)));
+                    done.push(finished);
                 }
             }
+        }
+        let mut last = HashMap::new();
+        for (at, (folder, _)) in wanted.iter().enumerate() {
+            last.insert(folder.clone(), at);
+        }
+        let mut allowed = Vec::new();
+        for (at, (folder, allow)) in wanted.into_iter().enumerate() {
+            match (last[&folder] == at, allow) {
+                (true, true) => allowed.push(folder),
+                (true, false) => self.withhold(&folder),
+                (false, false) => self.index.withheld_now(&folder),
+                (false, true) => {}
+            }
+        }
+        for folder in allowed {
+            self.allow(&folder);
+        }
+        for finished in done {
+            let _ = finished.send(());
         }
     }
 
     fn withhold(&mut self, folder: &Path) {
+        if let Some(pass) = self.pass.as_mut() {
+            pass.waiting.retain(|waiting| !waiting.starts_with(folder));
+        }
+        for held in &mut self.held {
+            held.retain(|waiting, _| !waiting.starts_with(folder));
+        }
+        self.index.used.withhold(folder);
         self.index.change(|names| names.withhold(folder));
         self.index.withheld_now(folder);
         self.changed = true;
@@ -956,6 +988,7 @@ impl Watch {
         if self.index.change(|names| names.allow(folder)).is_none() {
             return;
         }
+        self.index.used.allow(folder);
         self.leave_out_withheld();
         let drive = files::icloud_drive(&self.home);
         if folder == Path::new(&drive) && self.streams[Root::Drive.at()].is_null() {
@@ -1840,6 +1873,71 @@ mod tests {
         assert!(finished.recv_timeout(Duration::from_secs(5)).is_ok());
         assert_eq!(found_in(&index, "new-note"), 1);
         assert_eq!(found_in(&index, "plan.txt"), 1);
+    }
+
+    #[test]
+    fn a_folder_withheld_while_a_read_has_its_subfolders_queued_is_never_read_again() {
+        let scratch = Scratch::new("withhold-queued");
+        for folder in ["A", "B", "C"] {
+            scratch.file(&format!("Documents/{folder}/Deep/secret.txt"));
+        }
+        scratch.file("Code/kept.txt");
+        let home = scratch.home();
+        let documents = PathBuf::from(format!("{home}/Documents"));
+        let mut watch = watch(&home);
+        watch.drive_watched = false;
+        watch.index.set(Some(Names::build(&home)));
+        watch.slice = Duration::ZERO;
+        watch.read_again(Reading::ChangedSince(SystemTime::UNIX_EPOCH));
+        while !watch.pass.as_ref().is_some_and(|pass| {
+            pass.waiting
+                .iter()
+                .any(|path| path.parent() == Some(&documents))
+        }) {
+            watch.read_a_slice();
+        }
+        watch.held[Root::Home.at()].insert(documents.join("A"), SystemTime::UNIX_EPOCH);
+        let reads = raiden_core::reads::Watch::new(&documents);
+        watch.index.withhold(&documents);
+        watch.obey();
+        watch.caught_up_at = [None; 2];
+        read_through(&mut watch);
+        watch.catch_up(Root::Home);
+        while watch.index.used.busy() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(reads.reads(), 0, "something inside Documents was read");
+        assert_eq!(found(&watch, "secret"), 0);
+        assert_eq!(found(&watch, "kept"), 1);
+    }
+
+    #[test]
+    fn a_folder_allowed_and_withheld_in_one_batch_is_only_withheld_and_never_read() {
+        let scratch = Scratch::new("allow-then-withhold");
+        scratch.file("Documents/Taxes/secret.pdf");
+        scratch.file("Code/kept.txt");
+        let home = scratch.home();
+        let documents = PathBuf::from(format!("{home}/Documents"));
+        let mut watch = watch(&home);
+        watch.index.set(Some(Names::build_withholding(
+            &home,
+            std::slice::from_ref(&documents),
+        )));
+        let reads = raiden_core::reads::Watch::new(&documents);
+        let finished = allow_in_background(&watch.index, vec![documents.clone()]);
+        watch.index.withhold(&documents);
+        watch.obey();
+        assert!(finished.recv_timeout(Duration::from_secs(5)).is_ok());
+        while watch.index.used.busy() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(reads.reads(), 0, "something inside Documents was read");
+        assert_eq!(watch.index.withheld(), std::slice::from_ref(&documents));
+        assert_eq!(found(&watch, "secret"), 0);
+        let finished = allow_in_background(&watch.index, vec![documents]);
+        watch.obey();
+        assert!(finished.recv_timeout(Duration::from_secs(5)).is_ok());
+        assert_eq!(found(&watch, "secret"), 1);
     }
 
     #[test]
