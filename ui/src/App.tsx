@@ -2319,7 +2319,7 @@ export function App(props: {
             </Match>
             <Match when={fileAt(selected()) && offerShown()}>
               <Shown then={access.noteOffer} />
-              Some folders aren't searched yet
+              Some folders aren't set up yet
               <span class="why">Set up</span>
               <Keys keys={FILE_SEARCH_KEYS} />
             </Match>

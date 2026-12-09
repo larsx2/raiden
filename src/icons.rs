@@ -13,6 +13,7 @@ use raiden_core::protected::{inside, same_place};
 const SIZE: f64 = 64.0;
 const ANY_ITEM: &str = raiden_core::files::ANY_ITEM;
 const ANY_FOLDER: &str = "public.folder";
+const ICLOUD_DRIVE: &str = "/System/Library/PrivateFrameworks/CloudDocs.framework/PlugIns/com.apple.CloudDocs.iCloudDriveFileProvider.appex/Contents/Resources/AppIcon.icns";
 
 static CACHE: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
 
@@ -21,6 +22,7 @@ enum Drawn<'a> {
     File(&'a str),
     Extension(&'a str),
     Kind(&'a str),
+    System(&'static str),
 }
 
 fn drawn<'a>(key: &'a str, withheld: &[PathBuf]) -> Drawn<'a> {
@@ -33,7 +35,7 @@ fn drawn<'a>(key: &'a str, withheld: &[PathBuf]) -> Drawn<'a> {
     let path = Path::new(key);
     let name = key.rsplit('/').next().unwrap_or(key);
     if withheld.iter().any(|folder| same_place(path, folder)) {
-        return Drawn::Kind(special_folder(name));
+        return special_folder(name);
     }
     if !withheld.iter().any(|folder| inside(path, folder)) {
         return Drawn::File(key);
@@ -46,13 +48,13 @@ fn drawn<'a>(key: &'a str, withheld: &[PathBuf]) -> Drawn<'a> {
     }
 }
 
-fn special_folder(name: &str) -> &'static str {
+fn special_folder(name: &str) -> Drawn<'static> {
     match name {
-        "Desktop" => "com.apple.desktop-folder",
-        "Documents" => "com.apple.documents-folder",
-        "Downloads" => "com.apple.downloads-folder",
-        "com~apple~CloudDocs" => "com.apple.iCloud",
-        _ => ANY_FOLDER,
+        "Desktop" => Drawn::Kind("com.apple.desktop-folder"),
+        "Documents" => Drawn::Kind("com.apple.documents-folder"),
+        "Downloads" => Drawn::Kind("com.apple.downloads-folder"),
+        "com~apple~CloudDocs" => Drawn::System(ICLOUD_DRIVE),
+        _ => Drawn::Kind(ANY_FOLDER),
     }
 }
 
@@ -67,6 +69,14 @@ fn image(drawn: &Drawn<'_>) -> Option<Retained<NSImage>> {
             UTType::typeWithFilenameExtension(&NSString::from_str(extension))
         }
         Drawn::Kind(kind) => UTType::typeWithIdentifier(&NSString::from_str(kind)),
+        Drawn::System(path) => {
+            let picture =
+                NSImage::initWithContentsOfFile(NSImage::alloc(), &NSString::from_str(path));
+            if picture.is_some() {
+                return picture;
+            }
+            UTType::typeWithIdentifier(&NSString::from_str(ANY_FOLDER))
+        }
     };
     let kind = kind.or_else(|| UTType::typeWithIdentifier(&NSString::from_str(ANY_ITEM)))?;
     Some(workspace.iconForContentType(&kind))
@@ -103,6 +113,7 @@ pub fn data_url(key: &str, withheld: &[PathBuf]) -> Option<String> {
         Drawn::File(path) => path.to_owned(),
         Drawn::Extension(extension) => format!(".{}", extension.to_lowercase()),
         Drawn::Kind(kind) => kind.to_owned(),
+        Drawn::System(path) => (*path).to_owned(),
     };
     if let Some(url) = cached(&key) {
         return Some(url);
@@ -158,17 +169,18 @@ mod tests {
             ("/Users/me/Desktop", "com.apple.desktop-folder"),
             ("/Users/me/Documents", "com.apple.documents-folder"),
             ("/Users/me/Downloads", "com.apple.downloads-folder"),
-            (drive.as_str(), "com.apple.iCloud"),
         ] {
             assert_eq!(drawn(path, &withheld), Drawn::Kind(kind), "{path}");
         }
+        assert_eq!(drawn(&drive, &withheld), Drawn::System(ICLOUD_DRIVE));
+        let document = data_url(ANY_ITEM, &[]);
+        assert!(render(&Drawn::System(ICLOUD_DRIVE)).is_some_and(|drive| Some(drive) != document));
         let plain = data_url(ANY_FOLDER, &[]);
         assert!(plain.is_some());
         for kind in [
             "com.apple.desktop-folder",
             "com.apple.documents-folder",
             "com.apple.downloads-folder",
-            "com.apple.iCloud",
         ] {
             assert_ne!(data_url(kind, &[]), plain, "{kind} draws a plain folder");
         }

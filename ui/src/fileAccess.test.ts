@@ -57,7 +57,7 @@ describe("the offer", () => {
 
   it("names the folders a search can't reach and how to open them", () => {
     expect(unsearched(viewOf(["allowed", "spotlight", "spotlight"]))).toBe(
-      "Documents and Downloads aren't searched yet. Press ⌘ ⇧ F to set up file search.",
+      "Files in Documents and Downloads can be missing. Press ⌘ ⇧ F to set up file search.",
     );
     expect(unsearched(viewOf(["allowed", "allowed", "declined"]))).toBe("");
   });
@@ -71,9 +71,9 @@ describe("the offer", () => {
 });
 
 describe("the Settings row", () => {
-  it("says Not searched, Allowed or how many are allowed", () => {
+  it("says Not set up, Allowed or how many are allowed", () => {
     expect(summaryOf(viewOf(["spotlight", "spotlight", "spotlight"]))).toEqual({
-      text: "Not searched",
+      text: "Not set up",
       allowed: false,
     });
     expect(summaryOf(viewOf(["allowed", "allowed", "allowed"]))).toEqual({
@@ -85,17 +85,17 @@ describe("the Settings row", () => {
 
   it("names every folder macOS declined and points to System Settings", () => {
     expect(hintOf(viewOf(["allowed", "allowed", "declined"]))).toEqual({
-      text: "Downloads isn't searched. Turn it on in System Settings",
+      text: "Downloads isn't set up. Turn it on in System Settings",
       warn: true,
     });
     expect(hintOf(viewOf(["declined", "allowed", "declined"])).text).toBe(
-      "Desktop and Downloads aren't searched. Turn them on in System Settings",
+      "Desktop and Downloads aren't set up. Turn them on in System Settings",
     );
   });
 
   it("names the folders left after asking was stopped", () => {
     expect(hintOf(viewOf(["allowed", "spotlight", "spotlight"]))).toEqual({
-      text: "Documents and Downloads aren't searched until you allow access",
+      text: "Documents and Downloads aren't set up yet",
       warn: false,
     });
   });

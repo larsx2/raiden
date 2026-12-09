@@ -27,13 +27,13 @@ test.describe("the offer in file results", () => {
   test("shows on a file result while a folder is closed, and counts once", async ({ page }) => {
     await search(page, "&access=notasked");
     await expect(page.locator(".row.selected .title")).toHaveText("Invoice-2026-11.pdf");
-    await expect(page.locator("#ctx")).toContainText("Some folders aren't searched yet");
+    await expect(page.locator("#ctx")).toContainText("Some folders aren't set up yet");
     await expect(page.locator("#ctx .why")).toHaveText("Set up");
     await expect(page.locator("#ctx kbd")).toHaveText(["⌘", "⇧", "F"]);
     await page.keyboard.press("ArrowDown");
     await page.keyboard.type(" t");
     await expect(page.locator(".row.selected .title")).toHaveText("Invoice template.pages");
-    await expect(page.locator("#ctx")).toContainText("Some folders aren't searched yet");
+    await expect(page.locator("#ctx")).toContainText("Some folders aren't set up yet");
     expect(await sent(page, "count_file_offer")).toEqual([{ command: "count_file_offer" }]);
   });
 
@@ -41,7 +41,7 @@ test.describe("the offer in file results", () => {
     page,
   }) => {
     await search(page, "&access=notasked", "agents");
-    await expect(page.locator("#ctx")).toContainText("Some folders aren't searched yet");
+    await expect(page.locator("#ctx")).toContainText("Some folders aren't set up yet");
   });
 
   test("a search with no match names the folders it can't reach and how to open them", async ({
@@ -52,7 +52,7 @@ test.describe("the offer in file results", () => {
     await page.locator(".row.selected").waitFor();
     await page.keyboard.type("qqqzzz");
     await expect(page.locator(".none")).toContainText(
-      "Desktop, Documents and Downloads aren't searched yet. Press ⌘ ⇧ F to set up file search.",
+      "Files in Desktop, Documents and Downloads can be missing. Press ⌘ ⇧ F to set up file search.",
     );
   });
 
@@ -93,12 +93,12 @@ test.describe("the File search screen", () => {
       "Find new files the moment they're saved",
     );
     await expect(page.locator(".access .tell").first()).toHaveText(
-      "Raiden can't search files in Desktop, Documents and Downloads until you allow it.",
+      "Files in Desktop, Documents and Downloads can be slow to show or missing until you allow Raiden to read their names.",
     );
     await expect(folders(page)).toHaveText([
-      "DesktopNot searched yet",
-      "DocumentsNot searched yet",
-      "DownloadsNot searched yet",
+      "DesktopNot set up",
+      "DocumentsNot set up",
+      "DownloadsNot set up",
     ]);
     await expect(folders(page).first().locator("img")).toHaveAttribute(
       "src",
@@ -157,7 +157,7 @@ test.describe("the File search screen", () => {
       .toEqual([{ command: "open_files_and_folders" }]);
   });
 
-  test("Esc stops asking after the current prompt and leaves the rest unsearched", async ({
+  test("Esc stops asking after the current prompt and leaves the rest not set up", async ({
     page,
   }) => {
     await openScreen(page);
@@ -168,7 +168,7 @@ test.describe("the File search screen", () => {
     await expect(page.locator("#ctx")).toHaveText("Stops after this prompt");
     expect(await sent(page, "stop_file_access")).toEqual([{ command: "stop_file_access" }]);
     await answer(page, true);
-    await expect(states(page)).toHaveText(["Allowed", "Not searched yet", "Not searched yet"]);
+    await expect(states(page)).toHaveText(["Allowed", "Not set up", "Not set up"]);
     await expect(page.locator("#primary")).toHaveText("Allow ↵");
     await expect(page.locator("#notNow")).toHaveText("Done esc");
     await page.keyboard.press("Escape");
@@ -225,9 +225,9 @@ test.describe("the File search screen", () => {
   test("lists iCloud Drive as a fourth folder where it exists", async ({ page }) => {
     await openScreen(page, "&access=notasked&icloud=1");
     await expect(page.locator(".access .tell").first()).toHaveText(
-      "Raiden can't search files in Desktop, Documents, Downloads and iCloud Drive until you allow it.",
+      "Files in Desktop, Documents, Downloads and iCloud Drive can be slow to show or missing until you allow Raiden to read their names.",
     );
-    await expect(folders(page).last()).toHaveText("iCloud DriveNot searched yet");
+    await expect(folders(page).last()).toHaveText("iCloud DriveNot set up");
     await expect(folders(page).last().locator("img")).toHaveAttribute(
       "src",
       "/scenes/icons/folder-icloud.png",
@@ -260,9 +260,9 @@ test.describe("Settings", () => {
     await expect(page.locator(".prefs .sec").nth(1)).toHaveText("File search");
     await expect(folderRow(page).locator(".name")).toHaveText("Desktop, Documents and Downloads");
     await expect(folderRow(page).locator(".hint")).toHaveText(
-      "Raiden can't search these until you allow access",
+      "Files here can be slow to show or missing until you allow access",
     );
-    await expect(folderRow(page).locator(".value")).toHaveText("Not searched");
+    await expect(folderRow(page).locator(".value")).toHaveText("Not set up");
     await selectFolders(page);
     await expect(page.locator("#primary")).toHaveText("Allow access ↵");
     await page.keyboard.press("Enter");
@@ -284,7 +284,7 @@ test.describe("Settings", () => {
     await openSettings(page, "&access=chosen&folders=allowed,allowed,declined");
     await expect(folderRow(page).locator(".value")).toHaveText("2 of 3");
     await expect(folderRow(page).locator(".hint.warn")).toHaveText(
-      "Downloads isn't searched. Turn it on in System Settings",
+      "Downloads isn't set up. Turn it on in System Settings",
     );
     await selectFolders(page);
     await expect(page.locator("#primary")).toHaveText("Open System Settings ↵");

@@ -38,7 +38,7 @@ export function FileSearchView(props: { access: FileAccess; icon: Icon }): JSX.E
       </Show>
       <div class="lead">{FILE_SEARCH_HEADLINE}</div>
       <div class="tell">
-        {`Raiden can't search files in ${folderNames(view())} until you allow it.`}
+        {`Files in ${folderNames(view())} can be slow to show or missing until you allow Raiden to read their names.`}
       </div>
       <div class="folders" role="list">
         <For each={view()?.folders ?? []}>
