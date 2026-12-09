@@ -5,6 +5,7 @@ mod answers;
 mod clipboard;
 mod control;
 mod crashes;
+mod file_access;
 mod files;
 mod front;
 mod grammar;
@@ -186,6 +187,10 @@ pub fn hide_panel(app: &AppHandle) {
     });
 }
 
+fn hides_on_resign() -> bool {
+    !file_access::asking()
+}
+
 #[tauri::command]
 fn hide(app: AppHandle) {
     hide_panel(&app);
@@ -195,6 +200,7 @@ pub struct HiddenSince(pub Mutex<Instant>);
 
 pub fn mark_hidden(app: &AppHandle) {
     settings::stop_recording(app);
+    file_access::stop_on_hide(app);
     typeahead::release();
     ai::rest_later(app);
     if let Ok(mut since) = app.state::<HiddenSince>().0.lock() {
@@ -406,6 +412,12 @@ fn launch(rows: Option<usize>, development: bool) {
         return;
     }
     crashes::watch(development);
+    let home = std::env::var("HOME").unwrap_or_default();
+    let (withheld, full_disk) = file_access::withheld_at_launch(
+        &home,
+        settings::file_access_at_launch(development).as_deref(),
+    );
+    let index = names::start_withholding(&home, &folders(development).1, withheld);
     tauri::Builder::default()
         .manage(SpeedLog::new(development))
         .manage(HiddenSince(Mutex::new(Instant::now())))
@@ -416,11 +428,14 @@ fn launch(rows: Option<usize>, development: bool) {
         .manage(hud::Hud::default())
         .manage(answers::Answers::new(&folders(development).1))
         .manage(clipboard::History::new(&folders(development).1))
+        .manage(file_access::FileAccess::new(
+            std::sync::Arc::clone(&index),
+            &home,
+            &folders(development).1,
+            full_disk,
+        ))
         .manage(files::Files::start(
-            names::start(
-                &std::env::var("HOME").unwrap_or_default(),
-                &folders(development).1,
-            ),
+            index,
             folders(development).1.join("usage"),
         ))
         .manage(sizes::Sizes::new(&folders(development).1))
@@ -462,6 +477,12 @@ fn launch(rows: Option<usize>, development: bool) {
             icon,
             picks::open,
             files::files,
+            file_access::file_access,
+            file_access::allow_file_access,
+            file_access::stop_file_access,
+            file_access::decline_file_access,
+            file_access::count_file_offer,
+            file_access::open_files_and_folders,
             actions::open_file,
             actions::copy_path,
             actions::show_in_finder,
@@ -510,7 +531,11 @@ fn launch(rows: Option<usize>, development: bool) {
             panel::make(
                 app.handle(),
                 raiden_core::window_title(development),
-                move || hide_panel(&handle),
+                move || {
+                    if hides_on_resign() {
+                        hide_panel(&handle);
+                    }
+                },
             )?;
             place(app.handle());
             settings::start(app.handle(), development);

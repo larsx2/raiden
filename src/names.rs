@@ -20,6 +20,7 @@ use core_foundation::runloop::{
 use core_foundation::string::{CFString, CFStringRef};
 use raiden_core::files;
 use raiden_core::names::{Hit, Names, Stamp};
+use raiden_core::protected::Folder;
 
 type StreamRef = *mut c_void;
 
@@ -37,7 +38,6 @@ const SLACK: Duration = Duration::from_secs(10);
 const SWEPT_EVERY: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const SWEPT_AT_NIGHT_AFTER: Duration = Duration::from_secs(6 * 24 * 60 * 60);
 const NIGHT: std::ops::Range<i32> = 2..5;
-const PROTECTED: [&str; 3] = ["Desktop", "Documents", "Downloads"];
 const THREAD: &str = "file index";
 
 const MATERIALIZE_DATALESS_FILES: c_int = 3;
@@ -146,6 +146,31 @@ impl Index {
         names.as_ref().map_or_else(Vec::new, Names::blocked)
     }
 
+    pub fn withhold(&self, path: &Path) {
+        let mut names = self.names.write().unwrap_or_else(PoisonError::into_inner);
+        if let Some(names) = names.as_mut() {
+            names.withhold(path);
+        }
+    }
+
+    pub fn allow(&self, path: &Path) {
+        {
+            let mut names = self.names.write().unwrap_or_else(PoisonError::into_inner);
+            match names.as_mut() {
+                Some(names) => names.allow(path),
+                None => return,
+            }
+        }
+        self.refresh(path, None);
+    }
+
+    pub fn withheld(&self) -> Vec<PathBuf> {
+        let names = self.names.read().unwrap_or_else(PoisonError::into_inner);
+        names
+            .as_ref()
+            .map_or_else(Vec::new, |names| names.withheld().to_vec())
+    }
+
     fn block(&self, path: &Path) {
         let mut names = self.names.write().unwrap_or_else(PoisonError::into_inner);
         if let Some(names) = names.as_mut() {
@@ -208,12 +233,10 @@ fn put(bytes: &[u8], to: &Path) -> std::io::Result<()> {
 }
 
 fn protected(home: &str) -> Vec<String> {
-    let mut folders: Vec<String> = PROTECTED
+    Folder::ALL
         .iter()
-        .map(|folder| format!("{home}/{folder}"))
-        .collect();
-    folders.push(files::icloud_drive(home));
-    folders
+        .map(|folder| folder.path(home).to_string_lossy().into_owned())
+        .collect()
 }
 
 fn protected_among(home: &str, blocked: Vec<String>) -> Vec<String> {
@@ -896,7 +919,18 @@ fn recheck_access(names: &mut Names, home: &str) {
     }
 }
 
-fn keep_current(index: &Arc<Index>, home: &str, saved_to: PathBuf) {
+fn follow_choice(names: &mut Names, home: &str, withheld: &[PathBuf]) {
+    for folder in protected(home) {
+        let folder = PathBuf::from(folder);
+        if withheld.contains(&folder) {
+            names.withhold(&folder);
+        } else {
+            names.allow(&folder);
+        }
+    }
+}
+
+fn keep_current(index: &Arc<Index>, home: &str, saved_to: PathBuf, withheld: &[PathBuf]) {
     run_in_background();
     never_download();
     let history = history_of(home);
@@ -904,6 +938,7 @@ fn keep_current(index: &Arc<Index>, home: &str, saved_to: PathBuf) {
     let now = unsafe { FSEventsGetCurrentEventId() };
     let (stamp, launched_from) = match read(&saved_to, home, &history, now) {
         Some((mut names, stamp)) => {
+            follow_choice(&mut names, home, withheld);
             recheck_access(&mut names, home);
             index.set(Some(names));
             let saved_at = SystemTime::UNIX_EPOCH + Duration::from_secs(stamp.at);
@@ -912,7 +947,7 @@ fn keep_current(index: &Arc<Index>, home: &str, saved_to: PathBuf) {
         None => {
             let since = unsafe { FSEventsGetCurrentEventId() };
             let started = SystemTime::now();
-            index.set(Some(Names::build(home)));
+            index.set(Some(Names::build_withholding(home, withheld)));
             index.built.store(true, Ordering::Relaxed);
             eprintln!(
                 "Raiden indexed the home folder in {:?}.",
@@ -956,18 +991,47 @@ pub fn real_home(home: &str) -> String {
         .unwrap_or_else(|| home.trim_end_matches('/').to_owned())
 }
 
+#[cfg(test)]
 pub fn start(home: &str, state: &Path) -> Arc<Index> {
+    start_withholding(home, state, Vec::new())
+}
+
+pub fn start_withholding(home: &str, state: &Path, withheld: Vec<PathBuf>) -> Arc<Index> {
     let index = Arc::new(Index::default());
     let kept = Arc::clone(&index);
     let home = real_home(home);
     let saved_to = state.join("names.idx");
     let started = std::thread::Builder::new()
         .name(THREAD.to_owned())
-        .spawn(move || or_spotlight(&kept, || keep_current(&kept, &home, saved_to)));
+        .spawn(move || {
+            or_spotlight(&kept, || keep_current(&kept, &home, saved_to, &withheld));
+        });
     if let Err(error) = started {
         eprintln!("Raiden could not start its file index: {error}");
     }
     index
+}
+
+pub fn allow_in_background(index: &Arc<Index>, folders: Vec<PathBuf>) {
+    let kept = Arc::clone(index);
+    let started = std::thread::Builder::new()
+        .name(format!("{THREAD} allow"))
+        .spawn(move || {
+            run_in_background();
+            never_download();
+            or_spotlight(&kept, || {
+                for folder in &folders {
+                    kept.allow(folder);
+                }
+            });
+        });
+    if let Err(error) = started {
+        eprintln!("Raiden could not read the folders you allowed: {error}");
+    }
+}
+
+pub fn keep_from_downloading() {
+    never_download();
 }
 
 #[cfg(test)]
@@ -1273,6 +1337,84 @@ mod tests {
         assert!(!due(swept_at(&watch.saved_to), SystemTime::now(), 12));
         let (saved, _) = Names::read(BufReader::new(File::open(&watch.saved_to).unwrap())).unwrap();
         assert!(saved.search("missed", 10, &[]).is_empty());
+    }
+
+    #[test]
+    fn a_withheld_folder_stays_unread_through_changes_catch_ups_and_full_reads() {
+        let scratch = Scratch::new("withheld-watch");
+        scratch.file("Documents/Taxes/secret-return.pdf");
+        scratch.file("Code/app/notes.txt");
+        let home = scratch.home();
+        let documents = PathBuf::from(format!("{home}/Documents"));
+        let mut watch = watch(&home);
+        watch.saved_to = scratch.state().join("names.idx");
+        watch.index.set(Some(Names::build_withholding(
+            &home,
+            std::slice::from_ref(&documents),
+        )));
+        scratch.file("Documents/Taxes/new-secret.pdf");
+        scratch.file("Documents/Fresh/fresh-secret.txt");
+        watch.took_in(
+            Root::Home,
+            &[
+                (format!("{home}/Documents/Taxes"), 0, 200),
+                (format!("{home}/Documents"), MUST_SCAN_SUBDIRS, 201),
+                (home.clone(), USER_DROPPED, 202),
+            ],
+        );
+        watch.caught_up_at = [None; 2];
+        watch.catch_up(Root::Home);
+        watch.launched_from = Some(SystemTime::UNIX_EPOCH);
+        watch.launched();
+        read_through(&mut watch);
+        watch.read_again(Reading::Everything);
+        read_through(&mut watch);
+        recheck_access(watch.index.names.write().unwrap().as_mut().unwrap(), &home);
+        assert_eq!(found(&watch, "secret"), 0);
+        assert_eq!(found(&watch, "notes"), 1);
+        assert_eq!(watch.index.withheld(), [documents]);
+    }
+
+    #[test]
+    fn a_saved_index_forgets_what_it_held_in_a_folder_now_withheld() {
+        let scratch = Scratch::new("withheld-saved");
+        scratch.file("Desktop/old-secret.txt");
+        scratch.file("Code/kept.txt");
+        let home = scratch.home();
+        let now = unsafe { FSEventsGetCurrentEventId() };
+        let stamp = Stamp {
+            home: now,
+            drive: now,
+            at: seconds(SystemTime::now()),
+            history: history_of(&home),
+        };
+        let saved = scratch.state().join("names.idx");
+        write(&Names::build(&home), &stamp, &saved).unwrap();
+        mark_swept(&saved, SystemTime::now());
+        let desktop = PathBuf::from(format!("{home}/Desktop"));
+        let index = start_withholding(&home, &scratch.state(), vec![desktop.clone()]);
+        eventually(&index, "kept", true);
+        assert!(index.search("old-secret", 10).unwrap().hits.is_empty());
+        assert_eq!(index.withheld(), [desktop]);
+    }
+
+    #[test]
+    fn the_running_index_reads_a_withheld_folder_only_once_it_is_allowed() {
+        let scratch = Scratch::new("withheld-live");
+        scratch.file("Documents/secret.txt");
+        scratch.file("Code/kept.txt");
+        let home = scratch.home();
+        let documents = PathBuf::from(format!("{home}/Documents"));
+        let index = start_withholding(&home, &scratch.state(), vec![documents.clone()]);
+        eventually(&index, "kept", true);
+        scratch.file("Documents/written-later-secret.txt");
+        scratch.file("Code/written-later-kept.txt");
+        eventually(&index, "written-later-kept", true);
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(index.search("secret", 10).unwrap().hits.is_empty());
+        allow_in_background(&index, vec![documents]);
+        eventually(&index, "written-later-secret", true);
+        assert!(index.withheld().is_empty());
     }
 
     fn watch(home: &str) -> Watch {
