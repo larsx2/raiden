@@ -129,12 +129,8 @@ fn program() -> Option<String> {
         .and_then(|exe| exe.to_str().map(str::to_owned))
 }
 
-fn temporary() -> bool {
-    crate::moving::current_bundle().is_some_and(|bundle| raiden_core::moving::temporary(&bundle))
-}
-
 fn follow() {
-    if crate::moving::current_bundle().is_none() {
+    if !crate::moving::installed() {
         return;
     }
     let (Some(program), Ok(written)) = (program(), std::fs::read_to_string(agent_file())) else {
@@ -190,7 +186,7 @@ fn register() -> bool {
 }
 
 pub fn start(development: bool) {
-    if development || temporary() {
+    if development || crate::moving::temporary() {
         return;
     }
     std::thread::spawn(move || {
@@ -217,21 +213,22 @@ pub fn start(development: bool) {
 }
 
 pub fn at_login(development: bool) -> AtLogin {
-    if !development && temporary() {
+    let shown = login::at_login(development, agent_file().exists(), turned_off());
+    if !development && crate::moving::temporary() {
         return AtLogin {
-            on: false,
             can_change: false,
             note: Some(login::TEMPORARY_NOTE.to_owned()),
+            ..shown
         };
     }
-    login::at_login(development, agent_file().exists(), turned_off())
+    shown
 }
 
 pub fn set_at_login(development: bool, on: bool) -> Result<AtLogin, String> {
     if development {
         return Err(format!("{}.", login::DEVELOPMENT_NOTE));
     }
-    if temporary() {
+    if crate::moving::temporary() {
         return Err(format!("{}.", login::TEMPORARY_NOTE));
     }
     let switched = std::process::Command::new("/bin/launchctl")

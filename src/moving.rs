@@ -1,3 +1,4 @@
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -17,6 +18,23 @@ pub fn current_bundle() -> Option<PathBuf> {
         .and_then(std::fs::canonicalize)
         .ok()
         .and_then(|exe| moving::bundle_of(&exe))
+}
+
+fn read_only_volume(path: &Path) -> bool {
+    let Ok(path) = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()) else {
+        return false;
+    };
+    let mut volume = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    let found = unsafe { libc::statfs(path.as_ptr(), volume.as_mut_ptr()) } == 0;
+    found && unsafe { volume.assume_init() }.f_flags & libc::MNT_RDONLY as u32 != 0
+}
+
+pub fn temporary() -> bool {
+    current_bundle().is_some_and(|bundle| moving::temporary(&bundle, read_only_volume(&bundle)))
+}
+
+pub fn installed() -> bool {
+    current_bundle().is_some_and(|bundle| moving::installed(&bundle, &home()))
 }
 
 fn writable(folder: &Path) -> bool {
@@ -40,7 +58,10 @@ pub fn offer(development: bool) {
     if !moving::should_offer(&bundle, &home, declined.as_deref()) {
         return;
     }
-    if !ask(mtm, &moving::message(&bundle)) {
+    if !ask(
+        mtm,
+        &moving::message(&bundle, &home, read_only_volume(&bundle)),
+    ) {
         let written = record
             .parent()
             .map_or(Ok(()), std::fs::create_dir_all)
@@ -152,6 +173,7 @@ fn move_to_applications(bundle: &Path, home: &Path) -> Result<PathBuf, String> {
 
 fn relaunch(target: &Path) -> String {
     let spawned = Command::new("/bin/sh")
+        .process_group(0)
         .args([
             "-c",
             r#"while /bin/kill -0 "$1" 2>/dev/null; do /bin/sleep 0.2; done; exec /usr/bin/open "$2""#,
