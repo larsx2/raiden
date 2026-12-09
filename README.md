@@ -10,13 +10,21 @@
   subscriptions you already have.
 </p>
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/search-dark.jpg">
+    <img src="assets/screenshots/search-light.jpg" alt="Raiden searching for “notes”: the Notes app, three files and Ask AI" width="720">
+  </picture>
+</p>
+
 ---
 
 Press a hotkey, type a few letters, press Enter. Raiden opens apps and files, keeps what you copied,
 lists your pull requests, opens folders in your terminal, and answers questions about whatever is
 in front of you, all without leaving the keyboard.
 
-> **Status: experimental.** Raiden runs only on macOS and is built from source. Expect rough edges.
+> **Status: alpha.** Raiden works day to day, but expect rough edges, and features and settings may
+> still change. It runs only on macOS.
 
 ## Contents
 
@@ -34,6 +42,29 @@ in front of you, all without leaving the keyboard.
 - [License](#license)
 
 ## What it does
+
+<table>
+  <tr>
+    <td><picture>
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/ask-dark.jpg">
+        <img src="assets/screenshots/ask-light.jpg" alt="An AI answer with a code block, ready to paste into Zed">
+      </picture></td>
+    <td><picture>
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/clipboard-dark.jpg">
+        <img src="assets/screenshots/clipboard-light.jpg" alt="Clipboard history with text, a link, an image and a file">
+      </picture></td>
+  </tr>
+  <tr>
+    <td><picture>
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/pulls-dark.jpg">
+        <img src="assets/screenshots/pulls-light.jpg" alt="Open pull requests with their checks">
+      </picture></td>
+    <td><picture>
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/settings-dark.jpg">
+        <img src="assets/screenshots/settings-light.jpg" alt="Settings: hotkeys, open at login, terminal, Vim keys and where answers come from">
+      </picture></td>
+  </tr>
+</table>
 
 - **Search.** Apps, settings, Raiden's own commands and, from 3 letters on, files in your home
   folder through Spotlight's index. Results learn from what you pick.
@@ -54,7 +85,11 @@ in front of you, all without leaving the keyboard.
 
 ## Requirements
 
-- macOS. Raiden is built and tested on macOS 15 (Sequoia) on Apple silicon.
+- macOS. Raiden is built and tested on macOS 15 (Sequoia) on Apple silicon. The download is for
+  Apple silicon only.
+
+To build from source you also need:
+
 - Xcode Command Line Tools: `xcode-select --install`
 - [Homebrew](https://brew.sh), to install mise.
 - [mise](https://mise.jdx.dev), which installs the exact Rust, Node and pnpm versions Raiden builds
@@ -73,6 +108,14 @@ Optional, for the features that use them:
 - [GitHub CLI](https://cli.github.com), signed in with `gh auth login`, for Pull Requests.
 
 ## Install
+
+### Download
+
+Download `Raiden-arm64.dmg` from the [latest release](https://github.com/larsx2/raiden/releases/latest),
+open it and drag Raiden to Applications. It is signed and notarized by Apple, so it opens like any
+other app.
+
+### Build from source
 
 ```sh
 git clone https://github.com/larsx2/raiden.git
@@ -182,7 +225,8 @@ it had.
 
 ## Update and uninstall
 
-To update, pull and install again:
+If you downloaded Raiden, update by downloading the latest release and replacing the app in
+Applications. If you built it, pull and install again:
 
 ```sh
 git pull
@@ -190,9 +234,12 @@ mise install
 mise run install
 ```
 
-To uninstall, run `mise run uninstall`. It quits Raiden, removes the launch agent that starts it at
-login, and removes the app and the `raiden` command. To also remove your settings,
-history and the signing keychain:
+To uninstall a downloaded Raiden, turn off **Open at login** in its Settings, quit it, and move it
+from Applications to the Trash.
+
+To uninstall a Raiden you built, run `mise run uninstall`. It quits Raiden, removes the launch agent that starts it at
+login, and removes the app and the `raiden` command. To also remove your settings and
+history, and the signing keychain if you built Raiden:
 
 ```sh
 rm -rf ~/.config/raiden ~/Library/Application\ Support/raiden ~/Library/Logs/raiden ~/.raiden-dev
