@@ -6,8 +6,8 @@
 </p>
 
 <p align="center">
-  A fast, keyboard-first launcher for macOS, with AI answers from the Claude and ChatGPT
-  subscriptions you already have.
+  A keyboard-first, extensible macOS launcher for developers. Its AI knows what's in front of you
+  and runs on your existing subscriptions.
 </p>
 
 <p align="center">
