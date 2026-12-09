@@ -11,7 +11,7 @@ use memchr::memmem;
 
 use crate::files;
 use crate::probe::Drift;
-use crate::protected::{loosely, same_place};
+use crate::protected::{self, loosely, same_place};
 
 const NONE: u32 = u32::MAX;
 const MAGIC: &[u8; 8] = b"RAIDENNM";
@@ -1178,16 +1178,22 @@ impl Drift {
     pub fn confirmed(self, live: &Names) -> Self {
         let on_disk = |path: &String| std::fs::symlink_metadata(path).is_ok();
         let held = |path: &String| live.tracks(Path::new(path));
+        let unreadable = live.blocked();
+        let hidden = |path: &String| {
+            unreadable.iter().any(|folder| {
+                path != folder && protected::inside(Path::new(path), Path::new(folder))
+            })
+        };
         let before = self.missing.len() + self.extra.len();
         let missing: Vec<String> = self
             .missing
             .into_iter()
-            .filter(|path| on_disk(path) && !held(path))
+            .filter(|path| !hidden(path) && on_disk(path) && !held(path))
             .collect();
         let extra: Vec<String> = self
             .extra
             .into_iter()
-            .filter(|path| !on_disk(path) && held(path))
+            .filter(|path| !hidden(path) && !on_disk(path) && held(path))
             .collect();
         Self {
             cleared: self.cleared + before - missing.len() - extra.len(),
@@ -2603,6 +2609,27 @@ mod tests {
         assert_eq!(found.extra, [path("gone.txt")]);
         assert_eq!(found.entries, 3);
         assert!(fresh.drift(&fresh).is_clear());
+    }
+
+    #[test]
+    fn a_second_look_ignores_names_inside_a_folder_that_cannot_be_read() {
+        let home = Home::new("second-look-locked");
+        home.file("Locked/inside.txt");
+        let locked = home.0.join("Locked");
+        let mut names = Names::build(home.path());
+        set_mode(&locked, 0o000);
+        names.refresh(&locked, None);
+        let inside = format!("{}/inside.txt", locked.display());
+        let confirmed = Drift {
+            missing: vec![format!("{}/unseen.txt", locked.display())],
+            extra: vec![inside],
+            entries: 2,
+            cleared: 0,
+        }
+        .confirmed(&names);
+        set_mode(&locked, 0o755);
+        assert_eq!(names.blocked(), [locked.to_str().unwrap()]);
+        assert!(confirmed.is_clear(), "{confirmed:?}");
     }
 
     #[test]
