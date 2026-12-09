@@ -875,7 +875,8 @@ mod tests {
         let used = UsedDates::default();
         used.start_over(Some(&home));
         settled(&used);
-        assert!(used.seeded().is_some() || !crate::files::index_on());
+        let dated = crate::files::last_used_dates(&[home]).unwrap_or_default();
+        assert!(used.seeded().is_some() || dated.is_empty());
     }
 
     #[test]
