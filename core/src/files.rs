@@ -235,11 +235,27 @@ pub fn closeness_of_folded(name: &str, query: &str) -> u8 {
     if name.starts_with(query) {
         return 3;
     }
-    let all_words_start = words(query).iter().all(|word| {
-        name.match_indices(word)
-            .any(|(at, _)| starts_word(name, at))
-    });
+    let mut all_words_start = true;
+    for word in query.split_whitespace() {
+        match starts_a_word(name, word) {
+            None => return 0,
+            Some(starts) => all_words_start &= starts,
+        }
+    }
     if all_words_start { 2 } else { 1 }
+}
+
+fn starts_a_word(name: &str, word: &str) -> Option<bool> {
+    let mut from = 0;
+    let mut found = false;
+    while let Some(at) = memchr::memmem::find(&name.as_bytes()[from..], word.as_bytes()) {
+        if starts_word(name, from + at) {
+            return Some(true);
+        }
+        found = true;
+        from += at + 1;
+    }
+    found.then_some(false)
 }
 
 fn depth(path: &str) -> usize {
@@ -487,6 +503,27 @@ mod tests {
         assert_eq!(closeness("Résumé.pdf", "resume"), 3);
         assert_eq!(closeness("résumé", "RESUME"), 4);
         assert_eq!(closeness("İstanbul.pdf", "istanbul"), 3);
+    }
+
+    #[test]
+    fn a_name_missing_a_word_comes_after_names_holding_every_word() {
+        assert_eq!(closeness("README.md", "raiden readme"), 0);
+        let rows = ranked(
+            vec![
+                found("/Users/me/Code/raiden/README.md", Some(50.0)),
+                found("/Users/me/Notes/a/b/oldraidenreadme.txt", None),
+            ],
+            "raiden readme",
+            HOME,
+            |_| true,
+        );
+        assert_eq!(
+            paths(&rows),
+            [
+                "/Users/me/Notes/a/b/oldraidenreadme.txt",
+                "/Users/me/Code/raiden/README.md",
+            ]
+        );
     }
 
     #[test]

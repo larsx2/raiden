@@ -118,6 +118,47 @@ fn offset(length: usize) -> u32 {
 
 type Scored = (u8, usize, u32);
 
+struct Wanted<'a> {
+    words: &'a [memmem::Finder<'static>],
+    query: &'a str,
+    left_out: &'a [u32],
+}
+
+struct Above {
+    folder: u32,
+    depth: usize,
+    holds: Vec<bool>,
+    left_out: bool,
+}
+
+impl Default for Above {
+    fn default() -> Self {
+        Self {
+            folder: NONE,
+            depth: 0,
+            holds: Vec::new(),
+            left_out: false,
+        }
+    }
+}
+
+fn named_by(
+    name: &[u8],
+    scanned: usize,
+    words: &[memmem::Finder],
+    held_above: &[bool],
+) -> Option<bool> {
+    let mut all_in_name = true;
+    for (at, (word, held)) in words.iter().zip(held_above).enumerate() {
+        let here = at == scanned || word.find(name).is_some();
+        if !here && !held {
+            return None;
+        }
+        all_in_name &= here;
+    }
+    Some(all_in_name)
+}
+
 fn best_first(a: &Scored, b: &Scored) -> std::cmp::Ordering {
     b.0.cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2))
 }
@@ -255,13 +296,6 @@ impl Names {
         }
         parts.reverse();
         parts.join("/")
-    }
-
-    fn depth(&self, id: u32) -> usize {
-        std::iter::successors(Some(id), |at| {
-            Some(self.parent[*at as usize]).filter(|parent| *parent != NONE)
-        })
-        .count()
     }
 
     fn opens(&self, id: u32) -> bool {
@@ -570,41 +604,32 @@ impl Names {
     }
 
     pub fn search(&self, query: &str, most: usize, leave_out: &[String]) -> Vec<Hit> {
-        let left_out: HashSet<u32> = leave_out
+        let left_out: Vec<u32> = leave_out
             .iter()
             .map(|path| self.locate(Path::new(path)))
             .filter(|id| *id != NONE)
             .collect();
-        let words: Vec<String> = query
+        let mut seen = HashSet::new();
+        let words: Vec<memmem::Finder> = query
             .split_whitespace()
             .map(fold)
-            .filter(|word| !word.is_empty())
+            .filter(|word| !word.is_empty() && seen.insert(word.clone()))
+            .map(|word| memmem::Finder::new(word.as_bytes()).into_owned())
             .collect();
-        let Some(longest) = words.iter().max_by_key(|word| word.len()) else {
+        let Some(longest) = words.iter().map(|word| word.needle().len()).max() else {
             return Vec::new();
         };
-        let mut found: Vec<u32> = Vec::new();
-        for at in memmem::find_iter(&self.folded, longest.as_bytes()) {
-            let id = self.owner(at);
-            if found.last() == Some(&id) {
-                continue;
-            }
-            if self.alive(id)
-                && self.kind(id) != Kind::Root
-                && self.holds_all(id, &words)
-                && !self.inside_any(id, &left_out)
-            {
-                found.push(id);
+        let wanted = Wanted {
+            words: &words,
+            query: &fold(query),
+            left_out: &left_out,
+        };
+        let mut scored: Vec<Scored> = Vec::new();
+        for (at, word) in words.iter().enumerate() {
+            if word.needle().len() == longest {
+                self.scan_for(at, &wanted, &mut scored);
             }
         }
-        let query = fold(query);
-        let mut scored: Vec<Scored> = found
-            .into_iter()
-            .map(|id| {
-                let name = std::str::from_utf8(self.folded_name(id)).unwrap_or_default();
-                (files::closeness_of_folded(name, &query), self.depth(id), id)
-            })
-            .collect();
         if most > 0 && scored.len() > most {
             scored.select_nth_unstable_by(most - 1, best_first);
             scored.truncate(most);
@@ -620,30 +645,77 @@ impl Names {
             .collect()
     }
 
-    fn inside_any(&self, id: u32, folders: &HashSet<u32>) -> bool {
-        if folders.is_empty() {
-            return false;
-        }
-        std::iter::successors(Some(self.parent[id as usize]), |at| {
-            Some(self.parent[*at as usize]).filter(|parent| *parent != NONE)
-        })
-        .any(|folder| folders.contains(&folder))
-    }
-
-    fn owner(&self, at: usize) -> u32 {
-        let at = offset(at);
-        offset(
-            self.folded_at
-                .partition_point(|start| *start <= at)
-                .saturating_sub(1),
-        )
-    }
-
-    fn holds_all(&self, id: u32, words: &[String]) -> bool {
-        let name = self.folded_name(id);
-        words
+    fn scan_for(&self, at: usize, wanted: &Wanted, scored: &mut Vec<Scored>) {
+        let word = &wanted.words[at];
+        let earlier: Vec<&memmem::Finder> = wanted.words[..at]
             .iter()
-            .all(|word| memmem::find(name, word.as_bytes()).is_some())
+            .filter(|earlier| earlier.needle().len() == word.needle().len())
+            .collect();
+        let mut above = Above::default();
+        let mut end = 0;
+        let mut id = 0;
+        for found in word.find_iter(&self.folded) {
+            if found < end {
+                continue;
+            }
+            id = self.owner(id, found);
+            end = Self::span(&self.folded_at, self.folded.len(), id).end;
+            if found + word.needle().len() >= end || !self.alive(id) || self.kind(id) == Kind::Root
+            {
+                continue;
+            }
+            let name = self.folded_name(id);
+            if earlier.iter().any(|earlier| earlier.find(name).is_some()) {
+                continue;
+            }
+            let parent = self.parent[id as usize];
+            if above.folder != parent {
+                self.look_above(parent, wanted, &mut above);
+            }
+            if above.left_out {
+                continue;
+            }
+            let closeness = match named_by(name, at, wanted.words, &above.holds) {
+                Some(true) => {
+                    let name = std::str::from_utf8(name).unwrap_or_default();
+                    files::closeness_of_folded(name, wanted.query)
+                }
+                Some(false) => 0,
+                None => continue,
+            };
+            scored.push((closeness, above.depth + 1, id));
+        }
+    }
+
+    fn look_above(&self, folder: u32, wanted: &Wanted, above: &mut Above) {
+        above.folder = folder;
+        above.depth = 0;
+        above.left_out = false;
+        above.holds.clear();
+        above.holds.resize(wanted.words.len(), false);
+        let mut at = folder;
+        while at != NONE {
+            above.depth += 1;
+            above.left_out |= wanted.left_out.contains(&at);
+            if wanted.words.len() > 1 {
+                let name = self.folded_name(at);
+                for (word, held) in wanted.words.iter().zip(&mut above.holds) {
+                    *held = *held || word.find(name).is_some();
+                }
+            }
+            at = self.parent[at as usize];
+        }
+    }
+
+    fn owner(&self, after: u32, at: usize) -> u32 {
+        let at = offset(at);
+        let rest = &self.folded_at[after as usize..];
+        let near = rest.len().min(16);
+        let ahead = match rest[..near].partition_point(|start| *start <= at) {
+            inside if inside < near => inside,
+            _ => near + rest[near..].partition_point(|start| *start <= at),
+        };
+        after + offset(ahead.saturating_sub(1))
     }
 
     fn live_in_order(&self) -> (Vec<u32>, Vec<u32>) {
@@ -934,12 +1006,42 @@ mod tests {
     }
 
     #[test]
-    fn every_word_must_be_in_the_same_name() {
+    fn a_word_can_be_in_a_folder_above_when_the_longest_is_in_the_name() {
         let home = Home::new("words");
-        home.file("release/notes.md");
-        home.file("release notes.md");
+        home.file("Code/raiden/README.md");
+        home.file("Code/lantern/README.md");
+        home.file("Notes/deep/er/myraidenreadme.txt");
         let names = Names::build(home.path());
-        assert_eq!(found(&names, "notes release"), ["release notes.md"]);
+        let wanted = ["Notes/deep/er/myraidenreadme.txt", "Code/raiden/README.md"];
+        assert_eq!(found(&names, "raiden readme"), wanted);
+        assert_eq!(found(&names, "readme raiden"), wanted);
+        assert_eq!(found(&names, "lant readme"), ["Code/lantern/README.md"]);
+    }
+
+    #[test]
+    fn the_longest_word_must_be_in_the_name_itself() {
+        let home = Home::new("longest");
+        home.file("Code/raiden/notes.md");
+        home.file("Code/raiden/raiden.md");
+        let names = Names::build(home.path());
+        assert_eq!(found(&names, "raiden md"), ["Code/raiden/raiden.md"]);
+        assert!(found(&names, "notes raiden").is_empty());
+    }
+
+    #[test]
+    fn the_home_and_icloud_drive_names_never_count_as_folders_above() {
+        let home = Home::new("homeword");
+        home.file("notes.md");
+        home.file("Library/Mobile Documents/com~apple~CloudDocs/notes.md");
+        let names = Names::build(home.path());
+        for query in [
+            "homeword notes",
+            "clouddocs notes",
+            "mobile notes",
+            "library notes",
+        ] {
+            assert!(found(&names, query).is_empty(), "{query}");
+        }
     }
 
     #[test]
@@ -1564,6 +1666,73 @@ mod tests {
         let mut wrong_version = saved.clone();
         wrong_version[8] = 9;
         assert!(Names::read(wrong_version.as_slice()).is_err());
+    }
+
+    fn invented(count: usize) -> Names {
+        const STARTS: [&str; 16] = [
+            "b", "d", "f", "k", "l", "m", "n", "p", "r", "s", "t", "v", "z", "ch", "st", "gr",
+        ];
+        const VOWELS: [&str; 4] = ["a", "e", "i", "o"];
+        const ENDINGS: [&str; 8] = [".md", ".rs", ".pdf", ".jpg", ".txt", ".swift", ".json", ""];
+        let mut seed: u64 = 7;
+        let mut next = move |below: usize| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            usize::try_from(seed >> 33).unwrap() % below
+        };
+        let mut names = Names::new("/Users/someone");
+        let mut folders = std::collections::VecDeque::from([0]);
+        while names.parent.len() < count
+            && let Some(folder) = folders.pop_front()
+        {
+            for at in 0..24 {
+                let word: String = (0..2 + next(3))
+                    .map(|_| format!("{}{}", STARTS[next(16)], VOWELS[next(4)]))
+                    .collect();
+                if at < 4 {
+                    let inode = u64::try_from(names.parent.len()).unwrap();
+                    folders.push_back(names.push(folder, Kind::Folder, &word, inode));
+                } else {
+                    let name = format!("{word}-{}{}", next(1000), ENDINGS[next(8)]);
+                    names.push(folder, Kind::File, &name, 0);
+                }
+            }
+        }
+        names.shrink();
+        names
+    }
+
+    #[test]
+    #[ignore = "builds a million invented names; run in release with --ignored --nocapture"]
+    fn searching_a_million_names_takes_well_under_a_frame() {
+        let names = invented(1_000_000);
+        eprintln!(
+            "{} names, {:.1} MB in memory",
+            names.len(),
+            names.bytes() as f64 / 1e6
+        );
+        let mut slowest = std::time::Duration::ZERO;
+        for query in [
+            "ste",
+            "mira",
+            "kova md",
+            "tegra pdf",
+            "chi mira",
+            "kova lime",
+            "zzzqqq",
+        ] {
+            let mut best = std::time::Duration::MAX;
+            let mut count = 0;
+            for _ in 0..20 {
+                let started = std::time::Instant::now();
+                count = names.search(query, 5000, &[]).len();
+                best = best.min(started.elapsed());
+            }
+            eprintln!("{query:>10}: {count:>5} hits in {best:?}");
+            slowest = slowest.max(best);
+        }
+        assert!(slowest < std::time::Duration::from_millis(8), "{slowest:?}");
     }
 
     #[test]
