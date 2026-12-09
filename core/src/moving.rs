@@ -33,7 +33,7 @@ pub fn translocated(bundle: &Path) -> bool {
 }
 
 pub fn temporary(bundle: &Path, read_only_volume: bool) -> bool {
-    read_only_volume || translocated(bundle)
+    read_only_volume || bundle.starts_with("/Volumes") || translocated(bundle)
 }
 
 pub fn installed(bundle: &Path, home: &Path) -> bool {
@@ -147,7 +147,7 @@ mod tests {
             Path::new("/Users/me/Downloads/Raiden.app"),
             false
         ));
-        assert!(!temporary(
+        assert!(temporary(
             Path::new("/Volumes/SSD/Applications/Raiden.app"),
             false
         ));
