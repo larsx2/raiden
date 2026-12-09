@@ -227,13 +227,21 @@ pub fn closeness(name: &str, query: &str) -> u8 {
     closeness_of_folded(&fold(name), &fold(query))
 }
 
-pub fn closeness_of_folded(name: &str, query: &str) -> u8 {
-    let query = query.trim();
+pub fn closeness_at_most(name: &[u8], query: &str) -> u8 {
+    let query = query.trim().as_bytes();
     if name == query {
-        return 4;
+        4
+    } else if name.starts_with(query) {
+        3
+    } else {
+        2
     }
-    if name.starts_with(query) {
-        return 3;
+}
+
+pub fn closeness_of_folded(name: &str, query: &str) -> u8 {
+    let at_most = closeness_at_most(name.as_bytes(), query);
+    if at_most > 2 {
+        return at_most;
     }
     let mut all_words_start = true;
     for word in query.split_whitespace() {

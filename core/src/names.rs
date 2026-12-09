@@ -159,6 +159,34 @@ fn named_by(
     Some(all_in_name)
 }
 
+struct Best {
+    most: usize,
+    kept: Vec<Scored>,
+    worst: Option<Scored>,
+}
+
+impl Best {
+    fn would_keep(&self, scored: &Scored) -> bool {
+        self.worst
+            .is_none_or(|worst| best_first(scored, &worst).is_lt())
+    }
+
+    fn keep(&mut self, scored: Scored) {
+        self.kept.push(scored);
+        if self.most > 0 && self.kept.len() >= self.most.saturating_mul(2) {
+            self.trim();
+            self.worst = self.kept.last().copied();
+        }
+    }
+
+    fn trim(&mut self) {
+        if self.most > 0 && self.kept.len() > self.most {
+            self.kept.select_nth_unstable_by(self.most - 1, best_first);
+            self.kept.truncate(self.most);
+        }
+    }
+}
+
 fn best_first(a: &Scored, b: &Scored) -> std::cmp::Ordering {
     b.0.cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2))
 }
@@ -624,18 +652,19 @@ impl Names {
             query: &fold(query),
             left_out: &left_out,
         };
-        let mut scored: Vec<Scored> = Vec::new();
+        let mut best = Best {
+            most,
+            kept: Vec::new(),
+            worst: None,
+        };
         for (at, word) in words.iter().enumerate() {
             if word.needle().len() == longest {
-                self.scan_for(at, &wanted, &mut scored);
+                self.scan_for(at, &wanted, &mut best);
             }
         }
-        if most > 0 && scored.len() > most {
-            scored.select_nth_unstable_by(most - 1, best_first);
-            scored.truncate(most);
-        }
-        scored.sort_unstable_by(best_first);
-        scored
+        best.trim();
+        best.kept.sort_unstable_by(best_first);
+        best.kept
             .into_iter()
             .map(|(closeness, _, id)| Hit {
                 path: self.path(id),
@@ -645,7 +674,7 @@ impl Names {
             .collect()
     }
 
-    fn scan_for(&self, at: usize, wanted: &Wanted, scored: &mut Vec<Scored>) {
+    fn scan_for(&self, at: usize, wanted: &Wanted, best: &mut Best) {
         let word = &wanted.words[at];
         let earlier: Vec<&memmem::Finder> = wanted.words[..at]
             .iter()
@@ -675,15 +704,22 @@ impl Names {
             if above.left_out {
                 continue;
             }
-            let closeness = match named_by(name, at, wanted.words, &above.holds) {
-                Some(true) => {
-                    let name = std::str::from_utf8(name).unwrap_or_default();
-                    files::closeness_of_folded(name, wanted.query)
-                }
+            let at_most = match named_by(name, at, wanted.words, &above.holds) {
+                Some(true) => files::closeness_at_most(name, wanted.query),
                 Some(false) => 0,
                 None => continue,
             };
-            scored.push((closeness, above.depth + 1, id));
+            let depth = above.depth + 1;
+            if !best.would_keep(&(at_most, depth, id)) {
+                continue;
+            }
+            let closeness = if at_most == 2 {
+                let name = std::str::from_utf8(name).unwrap_or_default();
+                files::closeness_of_folded(name, wanted.query)
+            } else {
+                at_most
+            };
+            best.keep((closeness, depth, id));
         }
     }
 
@@ -1701,6 +1737,16 @@ mod tests {
         }
         names.shrink();
         names
+    }
+
+    #[test]
+    fn keeping_only_the_best_gives_the_top_of_the_full_list() {
+        let names = invented(20_000);
+        for query in ["ste", "ra", "ko md", "chi ra", "ra ste", "la ra"] {
+            let all = names.search(query, 0, &[]);
+            assert!(all.len() > 14, "{query}");
+            assert_eq!(names.search(query, 7, &[]), all[..7], "{query}");
+        }
     }
 
     #[test]
