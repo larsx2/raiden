@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
@@ -402,9 +402,10 @@ pub fn ranked(
             .then_with(|| a_depth.cmp(b_depth))
             .then_with(|| a.path.cmp(&b.path))
     });
-    scored.dedup_by(|(_, _, a), (_, _, b)| a.path == b.path);
+    let mut seen = HashSet::new();
     scored
         .into_iter()
+        .filter(|(_, _, item)| seen.insert(item.path.clone()))
         .take(SHOWN)
         .map(|(_, _, item)| FileRow {
             name: name_of(&item.path).to_owned(),
@@ -576,6 +577,17 @@ mod tests {
         let mut unique = paths(&rows);
         unique.dedup();
         assert_eq!(unique.len(), SHOWN);
+    }
+
+    #[test]
+    fn a_path_found_twice_with_different_dates_shows_once() {
+        let all = vec![
+            found("/Users/me/a/plan.md", Some(10.0)),
+            found("/Users/me/b/plan.md", Some(5.0)),
+            found("/Users/me/a/plan.md", None),
+        ];
+        let rows = ranked(all, "plan", HOME, &HashMap::new(), |_| Shape::File);
+        assert_eq!(paths(&rows), ["/Users/me/a/plan.md", "/Users/me/b/plan.md"]);
     }
 
     const DAY: u64 = 86_400;
