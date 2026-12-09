@@ -36,10 +36,30 @@ const listed = (lib) => {
 
 const sameExceptList = (base, head) => base.replace(LIST, "") === head.replace(LIST, "");
 
-const canonical = (capability) =>
-  JSON.stringify({ ...capability, permissions: [...(capability.permissions ?? [])].toSorted() });
+const stable = (value) =>
+  Array.isArray(value)
+    ? `[${value.map(stable).join(",")}]`
+    : value && typeof value === "object"
+      ? `{${Object.keys(value)
+          .toSorted()
+          .map((key) => `${JSON.stringify(key)}:${stable(value[key])}`)
+          .join(",")}}`
+      : JSON.stringify(value);
 
-const folderNamed = (body) => /^###\s*Folder\s*\n+\s*`?([\w-]+)`?\s*$/m.exec(body ?? "")?.[1];
+const canonical = (capability) =>
+  stable({
+    ...capability,
+    permissions: (capability.permissions ?? []).map(stable).toSorted(),
+  });
+
+const folderNamed = (body) =>
+  /^###\s*Folder\s*\n+\s*`?([a-z][a-z0-9_]*)`?\s*$/m.exec(body ?? "")?.[1];
+
+const approvedAsWritten = (issue) =>
+  issue.local === true &&
+  issue.labels.includes(APPROVED) &&
+  Boolean(issue.approvedAt) &&
+  (!issue.editedAt || Date.parse(issue.approvedAt) > Date.parse(issue.editedAt));
 
 export function problems({ files, complete, existing, issues, lib, capabilities }) {
   if (!complete) {
@@ -101,12 +121,11 @@ export function problems({ files, complete, existing, issues, lib, capabilities 
   }
 
   const approved = issues.some(
-    (issue) =>
-      issue.labels.includes(APPROVED) && folderNamed(issue.body) === name && issue.local === true,
+    (issue) => approvedAsWritten(issue) && folderNamed(issue.body) === name,
   );
   if (!approved) {
     found.push(
-      `Link the approved proposal for ${name}: write "Closes #<number>" in the description, for an issue made with the Extension form whose Folder is ${name} and that a maintainer has labeled ${APPROVED}. Then run this check again.`,
+      `Link the approved proposal for ${name}: write "Closes #<number>" in the description, for an issue made with the Extension form whose Folder is ${name} and that a maintainer has labeled ${APPROVED} since it was last edited. Then push again, or edit the description, to run this check again.`,
     );
   }
   return found;
@@ -150,7 +169,15 @@ export async function run({ github, context, core }) {
       repository(owner: $owner, name: $repo) {
         pullRequest(number: $number) {
           closingIssuesReferences(first: 10) {
-            nodes { body repository { nameWithOwner } labels(first: 20) { nodes { name } } }
+            nodes {
+              body
+              lastEditedAt
+              repository { nameWithOwner }
+              labels(first: 20) { nodes { name } }
+              timelineItems(itemTypes: [LABELED_EVENT], last: 50) {
+                nodes { ... on LabeledEvent { createdAt label { name } } }
+              }
+            }
           }
         }
       }
@@ -161,6 +188,11 @@ export async function run({ github, context, core }) {
     body: issue.body,
     local: issue.repository.nameWithOwner === `${owner}/${repo}`,
     labels: issue.labels.nodes.map((label) => label.name),
+    editedAt: issue.lastEditedAt,
+    approvedAt: issue.timelineItems.nodes
+      .filter((event) => event.label?.name === APPROVED)
+      .map((event) => event.createdAt)
+      .at(-1),
   }));
   const read = (path) =>
     Promise.all([
@@ -182,8 +214,10 @@ export async function run({ github, context, core }) {
     core.setFailed("This pull request adds an extension outside its scope.");
     return;
   }
-  if (files.some((file) => file.filename === "src/main.rs")) {
-    core.notice("Review src/main.rs by hand: this check can't tell what the extension added there.");
+  for (const path of ["src/main.rs", ...DEPENDENCIES]) {
+    if (files.some((file) => file.filename === path)) {
+      core.notice(`Review ${path} by hand: this check doesn't read what the extension changed there.`);
+    }
   }
   core.info("The new extension stays in its folder and is registered as expected.");
 }

@@ -73,10 +73,19 @@ fn called(source: &str) -> Vec<String> {
             };
             after = &generic[end + 1..];
         }
-        let Some(quoted) = after.strip_prefix("(\"") else {
+        let Some(opened) = after.strip_prefix('(') else {
             continue;
         };
-        if let Some(end) = quoted.find('"') {
+        let opened = opened.trim_start();
+        let Some(quote) = opened
+            .chars()
+            .next()
+            .filter(|letter| "\"'`".contains(*letter))
+        else {
+            continue;
+        };
+        let quoted = &opened[1..];
+        if let Some(end) = quoted.find(quote) {
             commands.push(quoted[..end].to_owned());
         }
     }
@@ -115,14 +124,12 @@ fn only_the_main_window_may_use_an_extension() {
         granted, wanted,
         "capabilities/extensions.json must grant exactly \"<name>:default\" for each extension in extensions/lib.rs"
     );
-    for entry in fs::read_dir(here().join("../capabilities")).expect("capabilities/ is readable") {
-        let path = entry.expect("an entry").path();
-        if path
-            .file_name()
-            .is_some_and(|name| name == "extensions.json")
-        {
-            continue;
-        }
+    let others = fs::read_dir(here().join("../capabilities"))
+        .expect("capabilities/ is readable")
+        .map(|entry| entry.expect("an entry").path())
+        .filter(|path| !path.ends_with("extensions.json"))
+        .chain([here().join("../tauri.conf.json")]);
+    for path in others {
         let text = fs::read_to_string(&path).expect("the capability is readable");
         for name in names() {
             assert!(
@@ -155,6 +162,24 @@ fn every_screen_calls_only_its_own_commands() {
 }
 
 #[test]
+fn every_command_is_called_by_its_screen() {
+    for (name, commands) in EXTENSIONS {
+        let mut sources = Vec::new();
+        screen_sources(&here().join(name), &mut sources);
+        let called: Vec<String> = sources
+            .iter()
+            .flat_map(|(_, source)| called(source))
+            .collect();
+        for command in *commands {
+            assert!(
+                called.iter().any(|one| one == command),
+                "nothing in extensions/{name}/ calls \"{command}\" as call(\"{command}\"): call it that way, or drop it from commands! in extensions/{name}/mod.rs"
+            );
+        }
+    }
+}
+
+#[test]
 fn reads_the_commands_a_screen_calls() {
     let source = r#"
         call("view");
@@ -162,6 +187,14 @@ fn reads_the_commands_a_screen_calls() {
         options.call<Array<Map<string, number>>>("pin", { repo });
         recall("missed");
         call(variable);
+        call<PullsView>(
+          'refresh',
+          { force },
+        );
+        call(`allow`);
     "#;
-    assert_eq!(called(source), ["view", "avatar", "pin"]);
+    assert_eq!(
+        called(source),
+        ["view", "avatar", "pin", "refresh", "allow"]
+    );
 }

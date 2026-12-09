@@ -59,7 +59,8 @@ Pull Requests, in `extensions/github/`, is the example to follow.
 
 **Propose it first**, with the Extension issue form, and build it only once a maintainer labels
 the issue `extension-approved`. Its pull request says "Closes #<number>" for that issue and adds
-that one extension and nothing else. A check run from `main` refuses it otherwise.
+that one extension and nothing else. A check run from `main` refuses it otherwise. Editing the
+issue after it is approved needs a new approval.
 
 **One folder holds all of it**, `extensions/<name>/`, which also names its Tauri plugin:
 
@@ -73,7 +74,7 @@ that one extension and nothing else. A check run from `main` refuses it otherwis
 - Its tests and fixtures, such as `pulls.test.ts`, `pulls.spec.ts` and `pulls.fixture.json`.
 
 Core finds its mode and scene in the folder. **Outside the folder**, add each of these beside
-GitHub's, and tests fail until you do:
+GitHub's. Tests fail until the first three are there:
 
 - [ ] `extensions/lib.rs`: its name in `extensions!(...)`, which makes its module and registers its
   commands.
@@ -89,13 +90,14 @@ are core settings, in `core/src/settings.rs` and `src/settings.rs`.
 
 **Rules.** Lint, tests and review hold extensions to these:
 
-- **Nothing from Tauri or `ui/`.** Lint refuses both imports. The frame's `call` reaches only the
-  extension's own plugin, by the command's bare name, such as `call("view")`. Its `openLink` and
-  `copyText` are the only ways into core.
+- **Nothing from Tauri or `ui/`.** Lint refuses both imports. The frame's methods are the only way
+  into core. Its `call` reaches only the extension's own plugin, by the command's bare name, such as
+  `call("view")`, and `openLink` and `copyText` open a link and copy text.
 - **No lint-disable comments** under `extensions/`. Change the rule in `.oxlintrc.json`, where
   review sees it.
 - **Commands are private and listed once**, in `mod.rs`'s `commands!`, which makes both the handler
-  and `COMMANDS`. A test fails when the screen calls a command that isn't there.
+  and `COMMANDS`. Call each one as `call("<command>")`, with its name written out: tests fail when
+  the screen calls a command that isn't listed, or never calls one that is.
 - **Its own attachment kind.** What the mode hands Ask AI carries its `attachmentKind`. Any kind
   but core's `window` and `selection` turns web search off for that conversation, so text from an
   outside account can't lead the AI to send it to the web.

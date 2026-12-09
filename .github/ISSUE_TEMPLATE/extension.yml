@@ -5,12 +5,12 @@ body:
   - type: markdown
     attributes:
       value: |
-        An extension is built only once a maintainer labels this issue `extension-approved`. Its pull request links this issue with "Closes #<number>", and a check refuses it otherwise.
+        An extension is built only once a maintainer labels this issue `extension-approved`. Its pull request links this issue with "Closes #<number>", and a check refuses it otherwise. Editing this issue after it is approved needs a new approval.
   - type: input
     id: folder
     attributes:
       label: Folder
-      description: The extension's folder under extensions/, which also names its plugin. Lowercase letters only, such as linear.
+      description: The extension's folder under extensions/, which also names its plugin. Lowercase letters, digits and underscores, starting with a letter, such as linear.
     validations:
       required: true
   - type: textarea

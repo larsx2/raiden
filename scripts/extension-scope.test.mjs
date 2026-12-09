@@ -10,6 +10,15 @@ const CAPABILITIES = JSON.stringify({
 });
 const PROPOSAL = "### What it does\n\nShows tickets.\n\n### Folder\n\nlinear\n";
 
+const approved = (more = {}) => ({
+  body: PROPOSAL,
+  local: true,
+  labels: [APPROVED],
+  approvedAt: "2026-12-02T10:00:00Z",
+  editedAt: "2026-12-01T10:00:00Z",
+  ...more,
+});
+
 const files = (...paths) => paths.map((filename) => ({ filename }));
 
 const adding = (more = {}) => ({
@@ -23,7 +32,7 @@ const adding = (more = {}) => ({
   ),
   complete: true,
   existing: ["github"],
-  issues: [{ body: PROPOSAL, local: true, labels: [APPROVED] }],
+  issues: [approved()],
   lib: { base: LIB, head: LIB.replace("(github)", "(github, linear)") },
   capabilities: {
     base: CAPABILITIES,
@@ -110,12 +119,27 @@ describe("a pull request that adds an extension", () => {
     }
   });
 
-  it("needs an approved proposal from this repository, for this folder", () => {
+  it("reads the capability as JSON, whatever the order of its keys", () => {
+    const head = JSON.stringify({
+      permissions: ["linear:default", "github:default"],
+      windows: ["main"],
+      identifier: "extensions",
+    });
+    assert.deepEqual(problems(adding({ capabilities: { base: CAPABILITIES, head } })), []);
+  });
+
+  it("takes an approval never edited since, as from a form never edited", () => {
+    assert.deepEqual(problems(adding({ issues: [approved({ editedAt: null })] })), []);
+  });
+
+  it("needs an approved proposal from this repository, for this folder, unchanged since", () => {
     for (const issues of [
       [],
-      [{ body: PROPOSAL, local: true, labels: ["enhancement"] }],
-      [{ body: PROPOSAL.replace("linear", "jira"), local: true, labels: [APPROVED] }],
-      [{ body: PROPOSAL, local: false, labels: [APPROVED] }],
+      [approved({ labels: ["enhancement"] })],
+      [approved({ body: PROPOSAL.replace("linear", "jira") })],
+      [approved({ local: false })],
+      [approved({ editedAt: "2026-12-03T10:00:00Z" })],
+      [approved({ approvedAt: undefined })],
     ]) {
       const found = problems(adding({ issues }));
       assert.equal(found.length, 1, JSON.stringify(issues));
