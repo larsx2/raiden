@@ -41,6 +41,8 @@ unsafe extern "C" {
         name: CFStringRef,
         index: isize,
     ) -> CFTypeRef;
+    fn MDQueryGetResultAtIndex(query: MDQueryRef, index: isize) -> *const c_void;
+    fn MDItemCopyAttribute(item: *const c_void, name: CFStringRef) -> CFTypeRef;
     static kMDItemPath: CFStringRef;
     static kMDItemLastUsedDate: CFStringRef;
 }
@@ -103,10 +105,22 @@ impl Query {
         unsafe { CFType::wrap_under_get_rule(value) }.downcast_into::<T>()
     }
 
+    fn path(&self, index: isize) -> Option<CFString> {
+        let item = unsafe { MDQueryGetResultAtIndex(self.raw(), index) };
+        if item.is_null() {
+            return None;
+        }
+        let path = unsafe { MDItemCopyAttribute(item, kMDItemPath) };
+        if path.is_null() {
+            return None;
+        }
+        unsafe { CFType::wrap_under_create_rule(path) }.downcast_into::<CFString>()
+    }
+
     fn found(&self) -> Vec<Found> {
         (0..self.count())
             .filter_map(|index| {
-                let path = self.typed::<CFString>(unsafe { kMDItemPath }, index)?;
+                let path = self.path(index)?;
                 let used_at = self
                     .typed::<CFDate>(unsafe { kMDItemLastUsedDate }, index)
                     .map(|used| used.abs_time());
@@ -186,7 +200,7 @@ pub fn search<T>(text: &str, home: &str, mut newer: impl FnMut() -> Option<T>) -
     let Some(spotlight) = files::spotlight_query(text) else {
         return Outcome::Done(answer(Vec::new(), false));
     };
-    let values = unsafe { [kMDItemPath, kMDItemLastUsedDate] };
+    let values = unsafe { [kMDItemLastUsedDate] };
     let Some(query) = Query::new(&spotlight, home, files::GATHERED, &values) else {
         return Outcome::Done(answer(Vec::new(), false));
     };
