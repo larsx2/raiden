@@ -1,0 +1,266 @@
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
+
+use raiden_core::names::Names;
+use raiden_core::probe::{self, Idle, Measured, Ready, SECOND_LOOK};
+
+use crate::{files, memory, names};
+
+const QUERIES: [&str; 12] = [
+    "doc",
+    "app",
+    "read",
+    "test",
+    "png",
+    "notes",
+    "screenshot",
+    "read me",
+    "project plan",
+    "résumé",
+    "canción",
+    "qzxjvwk",
+];
+const ROUNDS: usize = probe::SEARCHES.div_ceil(QUERIES.len());
+const LONGEST_READY: Duration = Duration::from_secs(15 * 60);
+const LONGEST_CHANGE: Duration = Duration::from_secs(10);
+const LOOK_EVERY: Duration = Duration::from_millis(10);
+
+pub fn measure(home: &str, state: &Path, quick: bool) -> Measured {
+    let started = Instant::now();
+    let index = names::start(home, state);
+    let home = names::real_home(home);
+    let ready = match ready(&index, started) {
+        Ok(ready) => ready,
+        Err(why) => return Measured::not_ready(why),
+    };
+    let (searches, spotlight) = searches(&home, &index);
+    let changes = freshness(&home, &index);
+    let index_bytes = index.with(Names::bytes).unwrap_or(0);
+    let footprint = memory::own_footprint();
+    let drift = drift(&home, &index);
+    let idle = (!quick).then(idle);
+    Measured {
+        ready: Ok(ready),
+        searches,
+        spotlight,
+        changes,
+        drift,
+        idle,
+        index_bytes,
+        footprint,
+    }
+}
+
+fn ready(index: &names::Index, started: Instant) -> Result<Ready, String> {
+    let mut took = None;
+    while started.elapsed() < LONGEST_READY {
+        if took.is_none() && index.with(|_| ()).is_some() {
+            took = Some(started.elapsed());
+        }
+        if let Some(took) = took
+            && index.caught_up()
+        {
+            return Ok(Ready {
+                built: index.built(),
+                took,
+                caught_up: started.elapsed(),
+                peak: memory::own_peak(),
+            });
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let stage = if took.is_some() {
+        "caught up with changes"
+    } else {
+        "ready"
+    };
+    Err(format!(
+        "the index was not {stage} after {} s",
+        LONGEST_READY.as_secs()
+    ))
+}
+
+fn searches(home: &str, index: &names::Index) -> (Vec<(String, f64)>, Vec<String>) {
+    let mut timed = Vec::with_capacity(ROUNDS * QUERIES.len());
+    for _ in 0..ROUNDS {
+        for query in QUERIES {
+            let started = Instant::now();
+            let _ =
+                objc2::rc::autoreleasepool(|_| files::search(query, home, index, || None::<()>));
+            timed.push((query.to_owned(), started.elapsed().as_secs_f64() * 1000.0));
+        }
+    }
+    let spotlight = index
+        .search("", 0)
+        .map(|lookup| lookup.blocked)
+        .unwrap_or_default();
+    (timed, spotlight)
+}
+
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn unique() -> String {
+    let nanos = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |since| since.subsec_nanos());
+    format!("rp{:x}{nanos:x}", std::process::id())
+}
+
+fn shows(index: &names::Index, path: &Path) -> bool {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    index
+        .search(name, 10)
+        .is_some_and(|lookup| lookup.hits.iter().any(|hit| Path::new(&hit.path) == path))
+}
+
+fn timed(change: std::io::Result<()>, seen: impl Fn() -> bool) -> Result<Duration, String> {
+    if let Err(error) = change {
+        return Err(format!("could not be made: {error}"));
+    }
+    let started = Instant::now();
+    while started.elapsed() < LONGEST_CHANGE {
+        if seen() {
+            return Ok(started.elapsed());
+        }
+        std::thread::sleep(LOOK_EVERY);
+    }
+    Err(format!("not seen within {} s", LONGEST_CHANGE.as_secs()))
+}
+
+fn freshness(home: &str, index: &names::Index) -> Vec<(String, Result<Duration, String>)> {
+    let id = unique();
+    let scratch = Scratch(Path::new(home).join(format!("Raiden probe {id}")));
+    if let Err(error) = std::fs::create_dir(&scratch.0) {
+        return vec![(
+            "scratch folder".to_owned(),
+            Err(format!("could not be made: {error}")),
+        )];
+    }
+    let new = scratch.0.join(format!("{id}-new.txt"));
+    let renamed = scratch.0.join(format!("{id}-renamed.txt"));
+    let nested = scratch
+        .0
+        .join(format!("Nested {id}/Deeper/{id}-nested.txt"));
+    let new_file = timed(std::fs::write(&new, "probe"), || shows(index, &new));
+    let rename = timed(std::fs::rename(&new, &renamed), || {
+        shows(index, &renamed) && !shows(index, &new)
+    });
+    let delete = timed(std::fs::remove_file(&renamed), || !shows(index, &renamed));
+    let made = nested
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(&nested, "probe"));
+    let new_folder = timed(made, || shows(index, &nested));
+    let folder_gone = timed(std::fs::remove_dir_all(&scratch.0), || {
+        !shows(index, &scratch.0) && !shows(index, &nested)
+    });
+    vec![
+        ("new file".to_owned(), new_file),
+        ("rename".to_owned(), rename),
+        ("delete".to_owned(), delete),
+        ("new folder".to_owned(), new_folder),
+        ("folder removed".to_owned(), folder_gone),
+    ]
+}
+
+fn drift(home: &str, index: &names::Index) -> Option<probe::Drift> {
+    let fresh = Names::build(home);
+    let found = index.with(|live| live.drift(&fresh))?;
+    drop(fresh);
+    if found.is_clear() {
+        return Some(found);
+    }
+    std::thread::sleep(SECOND_LOOK);
+    index.with(|live| found.confirmed(live))
+}
+
+fn cpu_time() -> Duration {
+    let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
+    if unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) } != 0 {
+        return Duration::ZERO;
+    }
+    let usage = unsafe { usage.assume_init() };
+    let of = |time: libc::timeval| {
+        Duration::from_secs(u64::try_from(time.tv_sec).unwrap_or(0))
+            + Duration::from_micros(u64::try_from(time.tv_usec).unwrap_or(0))
+    };
+    of(usage.ru_utime) + of(usage.ru_stime)
+}
+
+fn idle() -> Idle {
+    let before = cpu_time();
+    let started = Instant::now();
+    std::thread::sleep(probe::IDLE);
+    Idle {
+        cpu: cpu_time().saturating_sub(before),
+        over: started.elapsed(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Home(PathBuf);
+
+    impl Drop for Home {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_quick_files_check_of_a_small_home_passes_and_leaves_nothing_behind() {
+        let folder =
+            std::env::temp_dir().join(format!("raiden-probe-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let scratch = Home(folder);
+        let home = scratch.0.join("home");
+        for file in [
+            "Code/raiden/README.md",
+            "Code/raiden/test/plan.txt",
+            "Pictures/screenshot one.png",
+            "Música/canción.mp3",
+            "Notes/project plan.md",
+        ] {
+            let path = home.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        }
+        let measured = measure(home.to_str().unwrap(), &scratch.0.join("state"), true);
+        let outcome = probe::files(&measured);
+        eprint!("{}", outcome.output);
+        assert!(measured.idle.is_none());
+        assert!(measured.searches.len() >= probe::SEARCHES);
+        assert!(
+            probe::freshness_line(&measured.changes).1,
+            "{}",
+            outcome.output
+        );
+        assert!(
+            measured.drift.as_ref().is_some_and(probe::Drift::is_clear),
+            "{}",
+            outcome.output
+        );
+        let left: Vec<_> = std::fs::read_dir(&home)
+            .unwrap()
+            .flatten()
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("Raiden probe")
+            })
+            .collect();
+        assert!(left.is_empty(), "the scratch folder was left behind");
+    }
+}

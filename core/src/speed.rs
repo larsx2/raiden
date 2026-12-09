@@ -72,9 +72,20 @@ pub fn parse(log: &str) -> Vec<(Measure, f64)> {
 /// assert_eq!(percentile_95(&[]), None);
 /// ```
 pub fn percentile_95(values: &[f64]) -> Option<f64> {
+    percentile(values, 95)
+}
+
+/// ```
+/// use raiden_core::speed::percentile;
+/// let values: Vec<f64> = (1..=10).rev().map(f64::from).collect();
+/// assert_eq!(percentile(&values, 50), Some(5.0));
+/// assert_eq!(percentile(&values, 100), Some(10.0));
+/// assert_eq!(percentile(&[], 50), None);
+/// ```
+pub fn percentile(values: &[f64], percent: usize) -> Option<f64> {
     let mut sorted = values.to_vec();
     sorted.sort_by(f64::total_cmp);
-    let rank = (sorted.len() * 95).div_ceil(100);
+    let rank = (sorted.len() * percent).div_ceil(100);
     sorted.get(rank.checked_sub(1)?).copied()
 }
 
