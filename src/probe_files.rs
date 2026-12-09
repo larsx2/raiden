@@ -33,7 +33,8 @@ pub fn measure(home: &str, state: &Path, quick: bool) -> Measured {
         Ok(ready) => ready,
         Err(why) => return Measured::not_ready(why),
     };
-    let (searches, spotlight) = searches(&home, &index);
+    let picks = files::picks_in(&state.join("usage"), &home);
+    let (searches, spotlight) = searches(&home, &index, &picks);
     let changes = freshness(&home, &index);
     let index_bytes = index.with(Names::bytes).unwrap_or(0);
     let footprint = memory::own_footprint();
@@ -80,13 +81,19 @@ fn ready(index: &names::Index, started: Instant) -> Result<Ready, String> {
     ))
 }
 
-fn searches(home: &str, index: &names::Index) -> (Vec<(String, f64)>, Vec<String>) {
+fn searches(
+    home: &str,
+    index: &names::Index,
+    picks: &raiden_core::files::Picks,
+) -> (Vec<(String, f64)>, Vec<String>) {
     let mut timed = Vec::with_capacity(ROUNDS * QUERIES.len());
     for _ in 0..ROUNDS {
         for query in QUERIES {
             let started = Instant::now();
-            let _ =
-                objc2::rc::autoreleasepool(|_| files::search(query, home, index, || None::<()>));
+            let lifts = picks.lifts(query, crate::picks::now());
+            let _ = objc2::rc::autoreleasepool(|_| {
+                files::search(query, home, index, &lifts, || None::<()>)
+            });
             timed.push((query.to_owned(), started.elapsed().as_secs_f64() * 1000.0));
         }
     }

@@ -681,6 +681,7 @@ mod tests {
             ],
             "raiden readme",
             HOME,
+            &HashMap::new(),
             |_| true,
         );
         assert_eq!(

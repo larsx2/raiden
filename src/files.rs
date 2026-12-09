@@ -466,7 +466,7 @@ fn home() -> String {
     std::env::var("HOME").unwrap_or_default()
 }
 
-fn picks_in(usage: &Path, home: &str) -> Picks {
+pub fn picks_in(usage: &Path, home: &str) -> Picks {
     let mut picks = Picks::new(home);
     let text = std::fs::read_to_string(usage).unwrap_or_default();
     for pick in raiden_core::usage::parse(&text) {
