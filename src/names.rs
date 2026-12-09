@@ -114,12 +114,17 @@ impl Index {
         names.as_mut().is_some_and(|names| names.apply(changes))
     }
 
-    fn save(&self, stamp: &Stamp, to: &Path) {
+    fn save(&self, stamp: &Stamp, to: &Path) -> bool {
         let names = self.0.read().unwrap_or_else(PoisonError::into_inner);
-        if let Some(names) = names.as_ref()
-            && let Err(error) = write(names, stamp, to)
-        {
-            eprintln!("Raiden could not save its file index: {error}");
+        let Some(names) = names.as_ref() else {
+            return false;
+        };
+        match write(names, stamp, to) {
+            Ok(()) => true,
+            Err(error) => {
+                eprintln!("Raiden could not save its file index: {error}");
+                false
+            }
         }
     }
 }
@@ -212,17 +217,30 @@ fn swept_at(saved_to: &Path) -> SystemTime {
         .unwrap_or(SystemTime::UNIX_EPOCH)
 }
 
-fn mark_swept(saved_to: &Path) -> SystemTime {
-    let now = SystemTime::now();
-    let marked = File::create(swept_marker(saved_to)).and_then(|marker| marker.set_modified(now));
+fn mark_swept(saved_to: &Path, at: SystemTime) {
+    let marked = File::create(swept_marker(saved_to)).and_then(|marker| marker.set_modified(at));
     if let Err(error) = marked {
         eprintln!("Raiden could not note its last full file index read: {error}");
     }
-    now
 }
 
 fn due(swept_at: SystemTime) -> bool {
-    swept_at.elapsed().is_ok_and(|since| since >= SWEPT_EVERY)
+    match swept_at.elapsed() {
+        Ok(since) => since >= SWEPT_EVERY,
+        Err(_) => true,
+    }
+}
+
+fn folders_in(root: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(root)
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+                .map(|entry| entry.path())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn run_in_background() {
@@ -326,7 +344,7 @@ impl Watch {
         for (path, deep) in merged(events, &self.home, &root_path, lost_since) {
             self.changed |= self.index.refresh(&path, deep);
         }
-        if self.replaying == [false; 2] && due(self.swept_at) {
+        if !self.replaying[Root::Home.at()] && due(self.swept_at) {
             self.sweep();
         }
         self.heard_at[root.at()] = heard_at;
@@ -337,18 +355,24 @@ impl Watch {
 
     fn sweep(&mut self) {
         for root in [self.home.clone(), files::icloud_drive(&self.home)] {
-            self.changed |= self
-                .index
-                .refresh(Path::new(&root), Some(SystemTime::UNIX_EPOCH));
+            let root = Path::new(&root);
+            self.changed |= self.index.refresh(root, None);
+            for folder in folders_in(root) {
+                self.changed |= self.index.refresh(&folder, Some(SystemTime::UNIX_EPOCH));
+            }
         }
-        self.swept_at = mark_swept(&self.saved_to);
+        self.swept_at = SystemTime::now();
+        if self.save() {
+            mark_swept(&self.saved_to, self.swept_at);
+        }
     }
 
-    fn save(&mut self) {
+    fn save(&mut self) -> bool {
         self.stamp.at = seconds(self.heard_at[0].min(self.heard_at[1]));
-        self.index.save(&self.stamp, &self.saved_to);
+        let saved = self.index.save(&self.stamp, &self.saved_to);
         self.saved_at = Instant::now();
         self.changed = false;
+        saved
     }
 }
 
@@ -507,8 +531,10 @@ fn keep_current(index: &Arc<Index>, home: &str, saved_to: PathBuf) {
                 at: seconds(started),
                 history,
             };
-            index.save(&stamp, &saved_to);
-            swept_at = mark_swept(&saved_to);
+            swept_at = SystemTime::now();
+            if index.save(&stamp, &saved_to) {
+                mark_swept(&saved_to, swept_at);
+            }
             stamp
         }
     };
@@ -712,7 +738,7 @@ mod tests {
         };
         let saved = scratch.state().join("names.idx");
         write(&names, &stamp, &saved).unwrap();
-        mark_swept(&saved);
+        mark_swept(&saved, SystemTime::now());
         scratch.file("Documents/while-closed.txt");
         std::fs::remove_file(scratch.0.join("home/Documents/doomed.txt")).unwrap();
         scratch.file("Unrelated/after.txt");
@@ -768,6 +794,7 @@ mod tests {
         let home = scratch.home();
         let names = Names::build(&home);
         std::fs::remove_file(scratch.0.join("home/Elsewhere/only-in-the-saved-index.txt")).unwrap();
+        std::thread::sleep(Duration::from_secs(1));
         let now = unsafe { FSEventsGetCurrentEventId() };
         let stamp = Stamp {
             home: now,
@@ -777,11 +804,10 @@ mod tests {
         };
         let saved = scratch.state().join("names.idx");
         write(&names, &stamp, &saved).unwrap();
-        mark_swept(&saved);
-        File::open(swept_marker(&saved))
-            .unwrap()
-            .set_modified(SystemTime::now() - SWEPT_EVERY - Duration::from_secs(60))
-            .unwrap();
+        mark_swept(
+            &saved,
+            SystemTime::now() - SWEPT_EVERY - Duration::from_secs(60),
+        );
         assert!(due(swept_at(&saved)));
         let index = start(&home, &scratch.state());
         eventually(&index, "kept", true);
@@ -812,6 +838,17 @@ mod tests {
             Some(1)
         );
         watch.swept_at = SystemTime::now() - SWEPT_EVERY;
+        watch.replaying[Root::Home.at()] = true;
+        watch.took_in(Root::Home, &[]);
+        assert_eq!(
+            watch
+                .index
+                .search("missed", 10)
+                .map(|found| found.hits.len()),
+            Some(1),
+            "the weekly read ran before catching up"
+        );
+        watch.replaying[Root::Home.at()] = false;
         watch.took_in(Root::Home, &[]);
         assert_eq!(
             watch
@@ -821,6 +858,9 @@ mod tests {
             Some(0)
         );
         assert!(!due(watch.swept_at));
+        assert!(!due(swept_at(&watch.saved_to)));
+        let (saved, _) = Names::read(BufReader::new(File::open(&watch.saved_to).unwrap())).unwrap();
+        assert!(saved.search("missed", 10, &[]).is_empty());
     }
 
     fn watch(home: &str) -> Watch {
