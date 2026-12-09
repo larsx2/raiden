@@ -8,8 +8,13 @@ const DEPENDENCIES = [
   "pnpm-lock.yaml",
 ];
 const LIST = /extensions!\(([^)]*)\)/;
-const INSTRUCTIONS =
-  /(^|\/)(AGENTS\.md|AGENTS\.override\.md|CLAUDE\.md|CLAUDE\.local\.md|GEMINI\.md|\.cursorrules|\.windsurfrules|\.cursor|\.claude|\.codex|\.github)(\/|$)/;
+const isPlanted = (path) => {
+  const parts = path.split("/");
+  return (
+    parts[0]?.toLowerCase() === "extensions" &&
+    parts.slice(1).some((part) => part.startsWith(".") || /\.mdc?$/i.test(part))
+  );
+};
 
 const folderOf = (path) => /^extensions\/([^/]+)\/./.exec(path ?? "")?.[1];
 
@@ -89,13 +94,16 @@ export function problems({ files, complete, existing, issues, lib, capabilities 
   }
   const planted = [
     ...new Set(
-      pathsOf(files).filter((path) => path.startsWith("extensions/") && INSTRUCTIONS.test(path)),
+      files
+        .filter((file) => file.status !== "removed")
+        .map((file) => file.filename)
+        .filter(isPlanted),
     ),
   ];
   const instructions =
     planted.length > 0
       ? [
-          `Instructions for AI agents belong only at the root of the repository, where review sees them. Remove: ${planted.join(", ")}.`,
+          `Hidden files and Markdown don't belong under extensions/: instructions for AI agents belong only at the root of the repository, where review sees them, and docs in CONTRIBUTING.md. Remove: ${planted.join(", ")}.`,
         ]
       : [];
   const added = addedExtensions({ files, existing, lib, capabilities });
@@ -251,7 +259,7 @@ export async function run({ github, context, core }) {
     core.error(problem);
   }
   if (found.length > 0) {
-    core.setFailed("This pull request adds an extension outside its scope.");
+    core.setFailed("This pull request breaks the rules for extensions in CONTRIBUTING.md.");
     return;
   }
   for (const path of ["src/main.rs", ...DEPENDENCIES]) {

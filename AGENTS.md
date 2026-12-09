@@ -30,8 +30,9 @@ are the ones no check catches:
 - The screen can't reach the network or load remote images. The plugin fetches, and hands the
   screen data.
 - Start programs as `run` and `download_with` in `extensions/github/plugin.rs` do: no shell, each
-  value as its own argument, no input, a time limit, a cap on output, and no environment for
-  programs that don't need it, so no token leaks to them.
+  value as its own argument, no input and a time limit. Cap what you read from a program, as
+  `download_with` does, and give a program that needs no login an empty environment, as it does for
+  `curl`, so no token leaks to it.
 - Write test data by hand with invented names. Never paste what a real account returned.
 - When you finish, say what you didn't try in `mise run dev`. The person tries it and takes the
   screenshot.

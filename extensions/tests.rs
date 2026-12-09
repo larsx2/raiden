@@ -190,7 +190,7 @@ fn all_sources(folder: &Path, found: &mut Vec<PathBuf>) {
             if name != "node_modules" {
                 all_sources(&path, found);
             }
-        } else if [".ts", ".tsx", ".js", ".jsx", ".mjs"]
+        } else if [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]
             .iter()
             .any(|kind| name.ends_with(kind))
         {
@@ -227,11 +227,15 @@ fn no_extension_shows_text_as_html() {
             "innerHTML",
             "outerHTML",
             "insertAdjacentHTML",
+            "setHTMLUnsafe",
+            "createContextualFragment",
+            "DOMParser",
+            "srcdoc",
             "document.write",
         ] {
             assert!(
                 !text.contains(risky),
-                "{} uses {risky}, which shows text as HTML; put text in JSX, which Solid escapes",
+                "{} mentions {risky}, which shows text as HTML; put text in JSX, which Solid escapes (this test also reads comments and strings)",
                 path.display()
             );
         }
@@ -241,22 +245,12 @@ fn no_extension_shows_text_as_html() {
 fn instructions_in(folder: &Path, found: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(folder).expect("the folder is readable") {
         let path = entry.expect("an entry").path();
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        if [
-            "AGENTS.md",
-            "AGENTS.override.md",
-            "CLAUDE.md",
-            "CLAUDE.local.md",
-            "GEMINI.md",
-            ".cursorrules",
-            ".windsurfrules",
-            ".cursor",
-            ".claude",
-            ".codex",
-            ".github",
-        ]
-        .contains(&name.as_ref())
-        {
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_lowercase();
+        if name.starts_with('.') || name.ends_with(".md") || name.ends_with(".mdc") {
             found.push(path);
         } else if path.is_dir() && name != "node_modules" {
             instructions_in(&path, found);
@@ -270,7 +264,7 @@ fn no_extension_brings_instructions_for_agents() {
     instructions_in(&here(), &mut found);
     assert!(
         found.is_empty(),
-        "instructions for AI agents belong only at the root of the repository, where review sees them: {found:?}"
+        "hidden files and Markdown don't belong under extensions/: instructions for AI agents belong only at the root of the repository, where review sees them, and docs in CONTRIBUTING.md: {found:?}"
     );
 }
 

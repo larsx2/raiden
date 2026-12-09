@@ -105,8 +105,9 @@ are core settings, in `core/src/settings.rs` and `src/settings.rs`.
   outside account can't lead the AI to send it to the web.
 - **Text stays text.** Show what a service returns through JSX, which Solid escapes. A test
   refuses `innerHTML` and the like under `extensions/`.
-- **No instructions for AI agents** under `extensions/`. They belong in the root `AGENTS.md`, where
-  review sees them, and both a test and the check on pull requests refuse them.
+- **No hidden files or Markdown** under `extensions/`, so no extension brings instructions for AI
+  agents. Those belong in the root `AGENTS.md`, where review sees them. Both a test and the check on
+  pull requests refuse them.
 - **Styles live in its `style.css`**, which `index.tsx` imports. `ui/src/style.css` is core's.
 - **Tests come with it:** Rust tests that run without Tauri
   (`mise x -- cargo test -p raiden-extensions --features tauri`), unit tests in `*.test.ts` against a fake `Frame`,

@@ -89,6 +89,12 @@ describe("instructions for agents", () => {
       "extensions/AGENTS.md",
       "extensions/github/.cursor/rules/x.mdc",
       "extensions/github/.claude/settings.json",
+      "extensions/github/claude.md",
+      "Extensions/github/Agents.MD",
+      "extensions/github/.mcp.json",
+      "extensions/github/.gemini/settings.json",
+      "extensions/github/notes/README.md",
+      "extensions/github/rules.mdc",
     ]) {
       const found = problems(
         adding({
@@ -100,6 +106,22 @@ describe("instructions for agents", () => {
       assert.equal(found.length, 1, path);
       assert.match(found[0], /root of the repository/);
     }
+  });
+
+  it("may be removed or moved out", () => {
+    assert.deepEqual(
+      problems(
+        adding({
+          files: [
+            { filename: "extensions/github/AGENTS.md", status: "removed" },
+            { filename: "docs/notes.md", previous_filename: "extensions/github/CLAUDE.md" },
+          ],
+          lib: { base: LIB, head: LIB },
+          capabilities: { base: CAPABILITIES, head: CAPABILITIES },
+        }),
+      ),
+      [],
+    );
   });
 
   it("are refused in a pull request that adds an extension, beside its other problems", () => {
