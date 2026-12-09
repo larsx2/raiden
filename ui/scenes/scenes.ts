@@ -24,6 +24,8 @@ declare global {
     openClipboard?: (shown: boolean) => void;
     typedAhead?: Typed[][];
     answerPrompt?: (allowed: boolean) => void;
+    saveAnswer?: (allowed: boolean) => void;
+    markAnswer?: () => void;
   }
 }
 
@@ -68,7 +70,13 @@ export const FIXTURE_CLIPS: FixtureClip[] = [
     app: "Finder",
     minutesAgo: 31,
   },
-  { kind: "text", text: "just land", title: "just land", app: "Terminal", minutesAgo: 26 * 60 },
+  {
+    kind: "text",
+    text: "just land",
+    title: "just land",
+    app: "Terminal",
+    minutesAgo: 26 * 60,
+  },
   {
     kind: "text",
     text: "NSWindowCollectionBehavior.fullScreenAuxiliary",

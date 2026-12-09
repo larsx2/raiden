@@ -28,10 +28,16 @@ const viewOf = (states: FolderState[], extra: Partial<AccessView> = {}): AccessV
   answered: 0,
   offer: true,
   folderIcon: "/Users/me/Library/Application Support/raiden",
+  problem: null,
   ...extra,
 });
 
-const file = (path: string) => ({ name: path.split("/").at(-1) ?? "", path, folder: "", icon: "" });
+const file = (path: string) => ({
+  name: path.split("/").at(-1) ?? "",
+  path,
+  folder: "",
+  icon: "",
+});
 
 describe("naming folders", () => {
   it("joins two or more with and", () => {
@@ -113,7 +119,10 @@ describe("asking", () => {
     const { sent, call } = backend([
       viewOf(["asking", "waiting", "waiting"], { asking: true }),
       viewOf(["allowed", "asking", "waiting"], { asking: true, answered: 1 }),
-      viewOf(["allowed", "allowed", "declined"], { choice: "chosen", answered: 3 }),
+      viewOf(["allowed", "allowed", "declined"], {
+        choice: "chosen",
+        answered: 3,
+      }),
     ]);
     const access = createFileAccess({ call, wait: async () => undefined });
     await access.allow();
@@ -123,9 +132,54 @@ describe("asking", () => {
     expect(access.primary()?.title).toBe("Open System Settings");
   });
 
+  it("keeps following when one look at the answers fails", async () => {
+    const views: Array<AccessView | Error> = [
+      viewOf(["asking", "waiting", "waiting"], { asking: true }),
+      new Error("the look failed"),
+      viewOf(["allowed", "allowed", "allowed"], {
+        choice: "chosen",
+        answered: 3,
+      }),
+    ];
+    const sent: string[] = [];
+    const call = async <T>(command: string): Promise<T> => {
+      sent.push(command);
+      const next = views.shift();
+      if (next instanceof Error) {
+        throw next;
+      }
+      return (next ?? null) as T;
+    };
+    const access = createFileAccess({ call, wait: async () => undefined });
+    await access.allow();
+    expect(sent).toEqual(["allow_file_access", "file_access", "file_access"]);
+    expect(access.view()?.folders.map((row) => row.state)).toEqual([
+      "allowed",
+      "allowed",
+      "allowed",
+    ]);
+  });
+
+  it("says why a choice could not be kept once asking ends", async () => {
+    const { call } = backend([
+      viewOf(["allowed", "spotlight", "spotlight"], {
+        choice: "chosen",
+        answered: 1,
+        problem: "Raiden could not save its settings",
+      }),
+    ]);
+    const access = createFileAccess({ call });
+    await access.load();
+    expect(access.context()).toBe("Raiden could not save its settings");
+    expect(access.primary()?.title).toBe("Allow");
+  });
+
   it("Esc while asking stops after the current prompt and stays on the screen", async () => {
     const { sent, call } = backend([viewOf(["asking", "waiting", "waiting"], { asking: true })]);
-    const access = createFileAccess({ call, wait: () => new Promise(() => undefined) });
+    const access = createFileAccess({
+      call,
+      wait: () => new Promise(() => undefined),
+    });
     void access.allow();
     await vi.waitFor(() => expect(access.asking()).toBe(true));
     expect(access.back()).toBe(true);

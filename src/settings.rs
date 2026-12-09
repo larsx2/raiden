@@ -348,7 +348,13 @@ pub async fn settings_view(
         at_login: crate::login::at_login(live.files.development),
         file_access: app
             .try_state::<crate::file_access::FileAccess>()
-            .map(|access| access.view(current.file_access.as_deref())),
+            .map(|access| {
+                access.view(|| {
+                    live.file_access
+                        .lock()
+                        .map_or_else(|_| current.file_access.clone(), |chosen| chosen.clone())
+                })
+            }),
     })
 }
 

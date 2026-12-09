@@ -17,6 +17,7 @@ const READS_PER_READER: usize = 32;
 const READS_BETWEEN_LOOKS: usize = 16;
 
 pub fn last_used(path: &str) -> Option<f64> {
+    raiden_core::reads::item(Path::new(path));
     let path = CString::new(path).ok()?;
     let mut stamp = [0_u8; 16];
     let read = unsafe {
@@ -26,7 +27,7 @@ pub fn last_used(path: &str) -> Option<f64> {
             stamp.as_mut_ptr().cast(),
             stamp.len(),
             0,
-            0,
+            libc::XATTR_NOFOLLOW,
         )
     };
     if read < 8 {
@@ -249,6 +250,7 @@ fn run_in_background() {
 }
 
 fn read_folder(shared: &Shared, folder: &str, skip: &[String], home: &str) {
+    raiden_core::reads::listing(Path::new(folder));
     let Ok(entries) = std::fs::read_dir(folder) else {
         shared.kept().fill(folder, Vec::new());
         return;
@@ -601,6 +603,16 @@ mod tests {
     }
 
     #[test]
+    fn a_link_gives_no_date_and_never_reaches_what_it_points_to() {
+        let scratch = Scratch::new("link");
+        let target = scratch.file("Documents/notes.md", Some(EPOCH + 1000));
+        let link = scratch.0.join("notes link.md");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert_eq!(last_used(link.to_str().unwrap()), None);
+        assert_eq!(last_used(&target), Some(1000.0));
+    }
+
+    #[test]
     fn a_date_is_read_once_until_its_folder_is_forgotten() {
         let scratch = Scratch::new("kept");
         let file = scratch.file("a/report.txt", Some(EPOCH + 10));
@@ -826,6 +838,7 @@ mod tests {
         let shot = scratch.file("Desktop/shot.png", Some(EPOCH + 9));
         let notes = scratch.file("notes.md", Some(EPOCH + 7));
         mark_used(&desktop, EPOCH + 9);
+        let reads = raiden_core::reads::Watch::new(&desktop);
         let desktop = desktop.to_str().unwrap().to_owned();
         let used = UsedDates::default();
         used.start_over(scratch.0.to_str());
@@ -838,5 +851,6 @@ mod tests {
         assert_eq!(known(&used, &notes), Some(Some(7.0)));
         assert_eq!(known(&used, &desktop), Some(Some(3.0)));
         assert_eq!(known(&used, &shot), Some(Some(3.0)));
+        assert_eq!(reads.reads(), 0, "something inside Desktop was read");
     }
 }

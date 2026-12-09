@@ -1,9 +1,11 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
 
-use objc2_app_kit::NSWorkspace;
-use objc2_foundation::{NSString, NSURL};
+use block2::RcBlock;
+use objc2_app_kit::{NSWorkspace, NSWorkspaceDidActivateApplicationNotification};
+use objc2_foundation::{NSNotification, NSOperationQueue, NSString, NSURL};
 use raiden_core::protected::{self, Asking, Folder, Row};
 use tauri::{AppHandle, Manager, State};
 use tauri_nspanel::ManagerExt;
@@ -11,6 +13,7 @@ use tauri_nspanel::ManagerExt;
 use crate::names::{self, Index};
 
 const OFFERS: &str = "file-offers";
+const PROMPTS: &str = "com.apple.UserNotificationCenter";
 
 static ASKING: AtomicBool = AtomicBool::new(false);
 
@@ -41,10 +44,15 @@ pub struct View {
     answered: usize,
     offer: bool,
     folder_icon: String,
+    problem: Option<String>,
 }
 
 pub fn asking() -> bool {
     ASKING.load(Ordering::SeqCst)
+}
+
+pub fn hides_when_app_comes_forward(asking: bool, bundle: Option<&str>, ours: bool) -> bool {
+    asking && !ours && bundle != Some(PROMPTS)
 }
 
 pub fn withheld_at_launch(home: &str, allowed: Option<&[Folder]>) -> (Vec<PathBuf>, bool) {
@@ -82,7 +90,7 @@ impl FileAccess {
             || {
                 Folder::ALL
                     .iter()
-                    .map(|folder| folder.path(&self.home))
+                    .flat_map(|folder| folder.paths(&self.home))
                     .collect()
             },
             |()| self.index.withheld(),
@@ -119,24 +127,72 @@ impl FileAccess {
         )
     }
 
-    pub fn view(&self, allowed: Option<&[Folder]>) -> View {
+    pub fn view(&self, allowed: impl FnOnce() -> Option<Vec<Folder>>) -> View {
         let running = self
             .run
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        let asking = if running.asking() {
-            running
+        let allowed = allowed();
+        let allowed = allowed.as_deref();
+        let shown = if running.asking() {
+            running.clone()
         } else {
             self.fresh(allowed)
         };
         View {
             choice: choice_of(allowed, self.full_disk),
-            folders: asking.rows().to_vec(),
-            asking: asking.asking(),
-            answered: asking.answered(),
+            folders: shown.rows().to_vec(),
+            asking: shown.asking(),
+            answered: shown.answered(),
             offer: protected::offers(allowed, self.full_disk, self.offered()),
             folder_icon: self.folder_icon.clone(),
+            problem: running.problem().map(str::to_owned),
+        }
+    }
+
+    fn allow(
+        &self,
+        allowed: impl Fn() -> Option<Vec<Folder>>,
+        ask: impl FnMut(&Path) -> bool + Send + 'static,
+        save: impl FnMut(&[Folder]) -> Result<(), String> + Send + 'static,
+    ) -> (View, Option<JoinHandle<()>>) {
+        let running = self.ask(allowed(), ask, save);
+        (self.view(allowed), running)
+    }
+
+    fn ask(
+        &self,
+        allowed: Option<Vec<Folder>>,
+        ask: impl FnMut(&Path) -> bool + Send + 'static,
+        save: impl FnMut(&[Folder]) -> Result<(), String> + Send + 'static,
+    ) -> Option<JoinHandle<()>> {
+        let mut run = self.fresh(allowed.as_deref());
+        if !run.start() || ASKING.swap(true, Ordering::SeqCst) {
+            return None;
+        }
+        *self.run.lock().unwrap_or_else(PoisonError::into_inner) = run;
+        let shared = Arc::clone(&self.run);
+        let started = std::thread::Builder::new()
+            .name("file access".to_owned())
+            .spawn(move || {
+                names::keep_from_downloading();
+                let mut now = allowed.unwrap_or_default();
+                protected::ask_each(&shared, &mut now, ask, save);
+                ASKING.store(false, Ordering::SeqCst);
+            });
+        match started {
+            Ok(running) => Some(running),
+            Err(error) => {
+                self.run
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .give_up(format!(
+                        "Raiden could not ask macOS for its folders: {error}"
+                    ));
+                ASKING.store(false, Ordering::SeqCst);
+                None
+            }
         }
     }
 
@@ -148,10 +204,13 @@ impl FileAccess {
             |list: Option<&[Folder]>, folder: &Folder| list.unwrap_or_default().contains(folder);
         let mut opened = Vec::new();
         for folder in Folder::ALL {
-            let path = folder.path(&self.home);
             match (held(before, &folder), held(after, &folder)) {
-                (false, true) => opened.push(path),
-                (true, false) => self.index.withhold(&path),
+                (false, true) => opened.extend(folder.paths(&self.home)),
+                (true, false) => {
+                    for path in folder.paths(&self.home) {
+                        self.index.withhold(&path);
+                    }
+                }
                 _ => {}
             }
         }
@@ -180,6 +239,33 @@ pub fn stop_on_hide(app: &AppHandle) {
     }
 }
 
+pub fn hide_when_another_app_comes_forward(app: &AppHandle) {
+    let handle = app.clone();
+    let block = RcBlock::new(move |_: std::ptr::NonNull<NSNotification>| {
+        let front = NSWorkspace::sharedWorkspace().frontmostApplication();
+        let bundle = front
+            .as_ref()
+            .and_then(|front| front.bundleIdentifier())
+            .map(|bundle| bundle.to_string());
+        let ours = front.as_ref().is_some_and(|front| {
+            u32::try_from(front.processIdentifier()).is_ok_and(|pid| pid == std::process::id())
+        });
+        if hides_when_app_comes_forward(asking(), bundle.as_deref(), ours) {
+            crate::hide_panel_keeping_questions(&handle);
+        }
+    });
+    let center = NSWorkspace::sharedWorkspace().notificationCenter();
+    let observer = unsafe {
+        center.addObserverForName_object_queue_usingBlock(
+            Some(NSWorkspaceDidActivateApplicationNotification),
+            None,
+            Some(&NSOperationQueue::mainQueue()),
+            &block,
+        )
+    };
+    std::mem::forget(observer);
+}
+
 fn bring_back(app: &AppHandle) {
     crate::on_main_thread(app, |app| {
         if let Ok(panel) = app.get_webview_panel(crate::PANEL)
@@ -192,46 +278,24 @@ fn bring_back(app: &AppHandle) {
 
 #[tauri::command]
 pub fn file_access(app: AppHandle, access: State<'_, FileAccess>) -> View {
-    access.view(crate::settings::file_access(&app).as_deref())
+    access.view(|| crate::settings::file_access(&app))
 }
 
 #[tauri::command]
 pub fn allow_file_access(app: AppHandle, access: State<'_, FileAccess>) -> View {
-    let allowed = crate::settings::file_access(&app);
-    let mut run = access.fresh(allowed.as_deref());
-    if !run.start() || ASKING.swap(true, Ordering::SeqCst) {
-        return access.view(allowed.as_deref());
-    }
-    *access.run.lock().unwrap_or_else(PoisonError::into_inner) = run;
-    let shared = Arc::clone(&access.run);
-    let handle = app.clone();
-    let before = allowed.clone();
-    let started = std::thread::Builder::new()
-        .name("file access".to_owned())
-        .spawn(move || {
-            names::keep_from_downloading();
-            let mut now = allowed.unwrap_or_default();
-            protected::ask_each(
-                &shared,
-                &mut now,
-                |folder| {
-                    let granted = protected::readable(folder);
-                    bring_back(&handle);
-                    granted
-                },
-                |now| {
-                    if let Err(why) = crate::settings::set_file_access(&handle, now) {
-                        eprintln!("{why}");
-                    }
-                },
-            );
-            ASKING.store(false, Ordering::SeqCst);
-        });
-    if let Err(error) = started {
-        eprintln!("Raiden could not ask macOS for its folders: {error}");
-        ASKING.store(false, Ordering::SeqCst);
-    }
-    access.view(before.as_deref())
+    let asked = app.clone();
+    let saving = app.clone();
+    access
+        .allow(
+            || crate::settings::file_access(&app),
+            move |folder| {
+                let granted = protected::readable(folder);
+                bring_back(&asked);
+                granted
+            },
+            move |now| crate::settings::set_file_access(&saving, now),
+        )
+        .0
 }
 
 #[tauri::command]
@@ -317,8 +381,17 @@ mod tests {
         view.folders.iter().map(|row| row.state).collect()
     }
 
+    static ONE_RUN_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+    fn one_run() -> std::sync::MutexGuard<'static, ()> {
+        ONE_RUN_AT_A_TIME
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     #[test]
     fn the_panel_stays_while_macos_asks_about_a_folder() {
+        let _one = one_run();
         assert!(crate::hides_on_resign());
         ASKING.store(true, Ordering::SeqCst);
         let stays = !crate::hides_on_resign();
@@ -327,21 +400,174 @@ mod tests {
     }
 
     #[test]
+    fn while_asking_the_panel_hides_for_another_app_but_not_for_the_prompt() {
+        assert!(hides_when_app_comes_forward(
+            true,
+            Some("com.apple.Safari"),
+            false
+        ));
+        assert!(hides_when_app_comes_forward(true, None, false));
+        assert!(!hides_when_app_comes_forward(true, Some(PROMPTS), false));
+        assert!(!hides_when_app_comes_forward(
+            true,
+            Some("com.larsx2.raiden"),
+            true
+        ));
+        assert!(!hides_when_app_comes_forward(
+            false,
+            Some("com.apple.Safari"),
+            false
+        ));
+    }
+
+    type Saved = Arc<Mutex<Option<Vec<Folder>>>>;
+
+    fn saving_into(saved: &Saved) -> impl FnMut(&[Folder]) -> Result<(), String> + Send + 'static {
+        let saved = Arc::clone(saved);
+        move |now| {
+            *saved.lock().unwrap() = Some(now.to_vec());
+            Ok(())
+        }
+    }
+
+    fn read(saved: &Saved) -> impl Fn() -> Option<Vec<Folder>> + '_ {
+        || saved.lock().unwrap().clone()
+    }
+
+    #[test]
+    fn folders_macos_already_allows_never_come_back_as_spotlight() {
+        let _one = one_run();
+        let scratch = Scratch::new("granted");
+        let access = access(&scratch, false);
+        for _ in 0..100 {
+            let saved = Saved::default();
+            let (reply, running) =
+                access.allow(read(&saved), protected::readable, saving_into(&saved));
+            assert!(
+                !states(&reply).contains(&Shown::Spotlight),
+                "{:?}",
+                states(&reply)
+            );
+            assert_eq!(reply.asking, states(&reply) != [Shown::Allowed; 3]);
+            running.expect("asking starts").join().unwrap();
+            let view = access.view(read(&saved));
+            assert_eq!(states(&view), [Shown::Allowed; 3]);
+            assert!(!view.asking);
+            assert_eq!(view.choice, Choice::Chosen);
+        }
+    }
+
+    #[test]
+    fn a_look_reads_the_settings_only_after_it_has_seen_the_run() {
+        let _one = one_run();
+        let scratch = Scratch::new("look-order");
+        let access = access(&scratch, false);
+        let saved = Saved::default();
+        let (answer, answered) = std::sync::mpsc::channel::<()>();
+        let (asking, asked) = std::sync::mpsc::channel::<()>();
+        let running = access
+            .ask(
+                None,
+                move |_| {
+                    asking.send(()).unwrap();
+                    answered.recv().is_ok()
+                },
+                saving_into(&saved),
+            )
+            .expect("asking starts");
+        for _ in 0..2 {
+            asked.recv().unwrap();
+            answer.send(()).unwrap();
+        }
+        asked.recv().unwrap();
+        let mut running = Some(running);
+        let view = access.view(|| {
+            let before = saved.lock().unwrap().clone();
+            answer.send(()).unwrap();
+            running.take().unwrap().join().unwrap();
+            before
+        });
+        assert!(view.asking);
+        assert_eq!(view.folders[2].state, Shown::Asking);
+        assert_eq!(states(&access.view(read(&saved))), [Shown::Allowed; 3]);
+    }
+
+    #[test]
+    fn a_look_while_an_answer_is_being_saved_never_shows_that_folder_as_spotlight() {
+        let _one = one_run();
+        let scratch = Scratch::new("mid-answer");
+        let access = access(&scratch, false);
+        let saved = Saved::default();
+        let (saving, being_saved) = std::sync::mpsc::channel();
+        let (go_on, wait) = std::sync::mpsc::channel::<()>();
+        let into = Arc::clone(&saved);
+        let running = access
+            .ask(
+                None,
+                |_| true,
+                move |now| {
+                    *into.lock().unwrap() = Some(now.to_vec());
+                    saving.send(now.len()).unwrap();
+                    wait.recv().unwrap();
+                    Ok(())
+                },
+            )
+            .expect("asking starts");
+        for count in 1..=3 {
+            assert_eq!(being_saved.recv().unwrap(), count);
+            let view = access.view(read(&saved));
+            assert!(view.asking, "answer {count}");
+            assert_eq!(
+                view.folders[count - 1].state,
+                Shown::Asking,
+                "answer {count}"
+            );
+            go_on.send(()).unwrap();
+        }
+        running.join().unwrap();
+        assert_eq!(states(&access.view(read(&saved))), [Shown::Allowed; 3]);
+    }
+
+    #[test]
+    fn a_choice_that_cannot_be_saved_is_reported_and_leaves_the_rest_to_spotlight() {
+        let _one = one_run();
+        let scratch = Scratch::new("unsaved");
+        let access = access(&scratch, false);
+        let running = access
+            .ask(
+                None,
+                |_| true,
+                |_| Err("Raiden could not save its settings".to_owned()),
+            )
+            .expect("asking starts");
+        running.join().unwrap();
+        let view = access.view(|| None);
+        assert_eq!(states(&view), [Shown::Spotlight; 3]);
+        assert!(!view.asking);
+        assert_eq!(
+            view.problem.as_deref(),
+            Some("Raiden could not save its settings")
+        );
+        access.stop();
+        assert_eq!(access.view(|| None).problem, None);
+    }
+
+    #[test]
     fn the_offer_shows_on_three_searches_at_most_and_never_after_not_now() {
         let scratch = Scratch::new("offers");
         let access = access(&scratch, false);
-        let view = access.view(None);
+        let view = access.view(|| None);
         assert_eq!(view.choice, Choice::NotAsked);
         assert_eq!(states(&view), [Shown::Spotlight; 3]);
         assert!(view.offer);
         for _ in 0..2 {
             access.note_offer().unwrap();
         }
-        assert!(access.view(None).offer);
+        assert!(access.view(|| None).offer);
         access.note_offer().unwrap();
-        assert!(!access.view(None).offer);
+        assert!(!access.view(|| None).offer);
         let fresh = Scratch::new("offers-not-now");
-        let not_now = self::access(&fresh, false).view(Some(&[]));
+        let not_now = self::access(&fresh, false).view(|| Some(Vec::new()));
         assert_eq!(not_now.choice, Choice::NotNow);
         assert!(!not_now.offer);
     }
@@ -349,7 +575,7 @@ mod tests {
     #[test]
     fn with_full_disk_access_every_folder_is_allowed_and_nothing_is_offered() {
         let scratch = Scratch::new("full-disk");
-        let view = access(&scratch, true).view(None);
+        let view = access(&scratch, true).view(|| None);
         assert_eq!(view.choice, Choice::FullDisk);
         assert_eq!(states(&view), [Shown::Allowed; 3]);
         assert!(!view.offer);
@@ -370,6 +596,46 @@ mod tests {
             "{query:?} was never {}",
             if wanted { "found" } else { "gone" }
         );
+    }
+
+    #[test]
+    fn allowing_only_icloud_drive_leaves_the_desktop_kept_in_it_unread() {
+        let scratch = Scratch::new("drive-desktop");
+        let drive = "Library/Mobile Documents/com~apple~CloudDocs";
+        scratch.file(&format!("{drive}/Desktop/drive-desktop-secret.txt"));
+        scratch.file(&format!("{drive}/drive-kept.txt"));
+        let home = scratch.home();
+        let reads =
+            raiden_core::reads::Watch::new(&Folder::IcloudDrive.path(&home).join("Desktop"));
+        let (withheld, _) = withheld_at_launch(&home, Some(&[Folder::IcloudDrive]));
+        let index = names::start_withholding(&home, &scratch.0.join("state"), withheld);
+        eventually(&index, "drive-kept", true);
+        assert!(
+            index
+                .search("drive-desktop-secret", 10)
+                .unwrap()
+                .hits
+                .is_empty()
+        );
+        while index.used.busy() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            reads.reads(),
+            0,
+            "something inside iCloud Drive's Desktop was read"
+        );
+        let access = FileAccess::new(Arc::clone(&index), &home, &scratch.0.join("state"), false);
+        access.follow(
+            Some(&[Folder::IcloudDrive]),
+            Some(&[Folder::IcloudDrive, Folder::Desktop]),
+        );
+        eventually(&index, "drive-desktop-secret", true);
+        access.follow(
+            Some(&[Folder::IcloudDrive, Folder::Desktop]),
+            Some(&[Folder::IcloudDrive]),
+        );
+        eventually(&index, "drive-desktop-secret", false);
     }
 
     #[test]

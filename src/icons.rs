@@ -10,7 +10,8 @@ use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize, NSString};
 use objc2_uniform_type_identifiers::UTType;
 
 const SIZE: f64 = 64.0;
-const ANY_ITEM: &str = "public.item";
+const ANY_ITEM: &str = raiden_core::files::ANY_ITEM;
+const ANY_FOLDER: &str = "public.folder";
 
 static CACHE: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
 
@@ -29,13 +30,13 @@ fn drawn<'a>(key: &'a str, withheld: &[PathBuf]) -> Drawn<'a> {
         return Drawn::Kind(key);
     }
     let path = Path::new(key);
-    let inside = withheld
-        .iter()
-        .any(|folder| path != folder && path.starts_with(folder));
-    if !inside {
+    let name = key.rsplit('/').next().unwrap_or(key);
+    if withheld.iter().any(|folder| path == folder) {
+        return Drawn::Kind(special_folder(name));
+    }
+    if !withheld.iter().any(|folder| path.starts_with(folder)) {
         return Drawn::File(key);
     }
-    let name = key.rsplit('/').next().unwrap_or(key);
     match name.rsplit_once('.') {
         Some((stem, extension)) if !stem.is_empty() && !extension.is_empty() => {
             Drawn::Extension(extension)
@@ -44,10 +45,23 @@ fn drawn<'a>(key: &'a str, withheld: &[PathBuf]) -> Drawn<'a> {
     }
 }
 
+fn special_folder(name: &str) -> &'static str {
+    match name {
+        "Desktop" => "com.apple.desktop-folder",
+        "Documents" => "com.apple.documents-folder",
+        "Downloads" => "com.apple.downloads-folder",
+        "com~apple~CloudDocs" => "com.apple.iCloud",
+        _ => ANY_FOLDER,
+    }
+}
+
 fn image(drawn: &Drawn<'_>) -> Option<Retained<NSImage>> {
     let workspace = NSWorkspace::sharedWorkspace();
     let kind = match drawn {
-        Drawn::File(path) => return Some(workspace.iconForFile(&NSString::from_str(path))),
+        Drawn::File(path) => {
+            raiden_core::reads::item(Path::new(path));
+            return Some(workspace.iconForFile(&NSString::from_str(path)));
+        }
         Drawn::Extension(extension) => {
             UTType::typeWithFilenameExtension(&NSString::from_str(extension))
         }
@@ -117,13 +131,38 @@ mod tests {
             Drawn::Kind(ANY_ITEM)
         );
         assert_eq!(
-            drawn("/Users/me/Desktop", &withheld),
-            Drawn::File("/Users/me/Desktop")
+            drawn("/Users/me/Desktop copy", &withheld),
+            Drawn::File("/Users/me/Desktop copy")
         );
         assert_eq!(
             drawn("/Users/me/Desktop copy/a", &withheld),
             Drawn::File("/Users/me/Desktop copy/a")
         );
+    }
+
+    #[test]
+    fn a_withheld_folder_itself_gets_the_systems_icon_for_its_kind_without_a_look_inside() {
+        let home = "/Users/me";
+        let withheld: Vec<PathBuf> = raiden_core::protected::withheld(home, None, false);
+        let drive = raiden_core::files::icloud_drive(home);
+        for (path, kind) in [
+            ("/Users/me/Desktop", "com.apple.desktop-folder"),
+            ("/Users/me/Documents", "com.apple.documents-folder"),
+            ("/Users/me/Downloads", "com.apple.downloads-folder"),
+            (drive.as_str(), "com.apple.iCloud"),
+        ] {
+            assert_eq!(drawn(path, &withheld), Drawn::Kind(kind), "{path}");
+        }
+        let plain = data_url(ANY_FOLDER, &[]);
+        assert!(plain.is_some());
+        for kind in [
+            "com.apple.desktop-folder",
+            "com.apple.documents-folder",
+            "com.apple.downloads-folder",
+            "com.apple.iCloud",
+        ] {
+            assert_ne!(data_url(kind, &[]), plain, "{kind} draws a plain folder");
+        }
     }
 
     #[test]
