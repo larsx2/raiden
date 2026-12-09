@@ -485,6 +485,12 @@ fn run_in_background() {
     }
 }
 
+fn run_promptly() {
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
+    }
+}
+
 fn never_download() {
     let set = unsafe { setiopolicy_np(MATERIALIZE_DATALESS_FILES, THIS_THREAD, MATERIALIZE_OFF) };
     if set != 0 {
@@ -1332,6 +1338,7 @@ fn keep_current(index: &Arc<Index>, home: &str, saved_to: PathBuf, withheld: &[P
     let mut watch = Watch::new(Arc::clone(index), home, saved_to, stamp);
     watch.swept_at = swept_at;
     watch.launched_from = launched_from;
+    run_promptly();
     follow(watch);
 }
 
@@ -1791,6 +1798,35 @@ mod tests {
 
     fn found_in(index: &Index, query: &str) -> usize {
         index.search(query, 10).map_or(0, |found| found.hits.len())
+    }
+
+    #[test]
+    fn changes_are_taken_in_at_utility_priority_so_a_busy_mac_cannot_starve_them() {
+        let scratch = Scratch::new("promptly");
+        scratch.file("Notes/old.md");
+        let home = scratch.home();
+        let index = start(&home, &scratch.state());
+        eventually(&index, "old", true);
+        let notes = PathBuf::from(format!("{home}/Notes"));
+        let (seen, priority) = std::sync::mpsc::channel();
+        let seen = Mutex::new(seen);
+        *index.before_listing.lock().unwrap() = Some(Arc::new(move |path: &Path| {
+            if path == notes {
+                let mut class = libc::qos_class_t::QOS_CLASS_UNSPECIFIED;
+                let mut relative = 0;
+                unsafe {
+                    libc::pthread_get_qos_class_np(
+                        libc::pthread_self(),
+                        &raw mut class,
+                        &raw mut relative,
+                    );
+                }
+                let _ = seen.lock().unwrap().send(class as u32);
+            }
+        }));
+        scratch.file("Notes/new.md");
+        let class = priority.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(class, libc::qos_class_t::QOS_CLASS_UTILITY as u32);
     }
 
     fn pause_listing(index: &Index, folder: PathBuf) -> (Receiver<()>, Sender<()>) {
