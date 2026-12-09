@@ -1,0 +1,41 @@
+name: Extension
+description: Propose an extension, before building it
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        An extension is built only once a maintainer labels this issue `extension-approved`. Its pull request links this issue with "Closes #<number>", and a check refuses it otherwise.
+  - type: input
+    id: folder
+    attributes:
+      label: Folder
+      description: The extension's folder under extensions/, which also names its plugin. Lowercase letters only, such as linear.
+    validations:
+      required: true
+  - type: textarea
+    id: does
+    attributes:
+      label: What it does
+      description: What the user sees and does in it, keys included.
+    validations:
+      required: true
+  - type: textarea
+    id: service
+    attributes:
+      label: The account or service it uses
+      description: The tool the user installs or signs in to, and what the extension reads from it.
+    validations:
+      required: true
+  - type: textarea
+    id: runs
+    attributes:
+      label: Programs it runs
+      description: Every program it starts, such as gh or curl, and what it sends to the network.
+    validations:
+      required: true
+  - type: textarea
+    id: ask
+    attributes:
+      label: What it hands Ask AI
+      description: What text the extension attaches when the user asks AI about it, if anything.

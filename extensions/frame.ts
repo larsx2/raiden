@@ -35,6 +35,8 @@ export type Chip = { label: string; clear: () => void };
 
 export type Frame = {
   call: Call;
+  openLink: (url: string) => Promise<void>;
+  copyText: (text: string) => Promise<void>;
   setQuery: (text: string) => void;
   menuOpen: () => boolean;
   showMenu: (menu: Menu) => void;
@@ -67,6 +69,7 @@ export type Screen = {
 
 export type Mode = {
   id: string;
+  plugin: string;
   title: string;
   placeholder: string;
   attachmentKind: string;

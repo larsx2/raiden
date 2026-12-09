@@ -216,8 +216,10 @@ export function App(props: {
     showMenu: (shown) => showMenu(shown),
   });
   const clip = createClipboard({ call: props.call });
-  const frame: Frame = {
-    call: props.call,
+  const frameFor = (mode: Mode): Frame => ({
+    call: (command, args) => props.call(`plugin:${mode.plugin}|${command}`, args),
+    openLink: (url) => props.call("open_link", { url }),
+    copyText: (text) => props.call("copy_text", { text }),
     setQuery: (text) => {
       if (field) {
         field.value = text;
@@ -231,8 +233,8 @@ export function App(props: {
     },
     ask: (attachment) => askWith(attachment),
     rowsPerPage: (rows, rowHeight) => rowsPerPage(rows, rowHeight),
-  };
-  const screens: Entered[] = MODES.map((mode) => ({ mode, screen: mode.create(frame) }));
+  });
+  const screens: Entered[] = MODES.map((mode) => ({ mode, screen: mode.create(frameFor(mode)) }));
   const screenFor = (id: string | undefined) => screens.find((one) => one.mode.id === id);
   const [entered, setEntered] = createSignal<Entered | null>(null);
   let returnTo = "";

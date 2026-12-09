@@ -73,6 +73,7 @@ run = [
   "sh scripts/pr-title.test.sh",
   "sh scripts/lint-directives.test.sh",
   "sh scripts/restart.test.sh",
+  "node --test scripts/extension-scope.test.mjs",
 ]
 
 [tasks.lint]

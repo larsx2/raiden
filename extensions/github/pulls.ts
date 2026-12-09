@@ -1,6 +1,6 @@
 import { batch, createMemo, createSignal } from "solid-js";
 import { clamp } from "../clamp";
-import type { Action, Call, Picked, Start } from "../frame";
+import type { Action, Frame, Picked, Start } from "../frame";
 
 const STILL_READING_MS = 2000;
 
@@ -241,8 +241,8 @@ export function quickFilterKeys(at: number): string {
 const problemOf = (error: unknown) =>
   error instanceof Error ? error.message : typeof error === "string" ? error : String(error);
 
-export function createPulls(options: { call: Call }) {
-  const { call } = options;
+export function createPulls(options: Pick<Frame, "call" | "openLink" | "copyText">) {
+  const { call, openLink, copyText } = options;
   const [open, setOpen] = createSignal(false);
   const [view, setView] = createSignal<PullsView | null>(null);
   const [tab, setTab] = createSignal<Tab>("all");
@@ -307,7 +307,7 @@ export function createPulls(options: { call: Call }) {
       return;
     }
     avatarAsked = opened;
-    call<string | null>("plugin:github|avatar").then(
+    call<string | null>("avatar").then(
       (image) => {
         if (image?.startsWith("data:image/")) {
           setFace({ login, image });
@@ -343,7 +343,7 @@ export function createPulls(options: { call: Call }) {
       setView({ ...current, refreshing: true });
     }
     try {
-      const next = await call<PullsView>("plugin:github|refresh", { force });
+      const next = await call<PullsView>("refresh", { force });
       if (mine === refreshes && session === opened && open()) {
         take(next);
       }
@@ -369,7 +369,7 @@ export function createPulls(options: { call: Call }) {
   const read = async (picked?: Picked) => {
     const mine = opened;
     setUnread(null);
-    const found = await call<PullsView>("plugin:github|view", picked).catch((error: unknown) => {
+    const found = await call<PullsView>("view", picked).catch((error: unknown) => {
       if (mine === opened) {
         setUnread(problemOf(error));
       }
@@ -453,7 +453,7 @@ export function createPulls(options: { call: Call }) {
 
   const openPull = (pull: Pull | undefined) => {
     if (pull) {
-      call("open_link", { url: pull.url }).catch((error: unknown) => setNotice(problemOf(error)));
+      openLink(pull.url).catch((error: unknown) => setNotice(problemOf(error)));
     }
   };
 
@@ -461,7 +461,7 @@ export function createPulls(options: { call: Call }) {
 
   const copyLink = (pull: Pull | undefined) => {
     if (pull) {
-      call("copy_text", { text: pull.url }).then(
+      copyText(pull.url).then(
         () => setNotice("Copied the link"),
         (error: unknown) => setNotice(problemOf(error)),
       );
@@ -471,7 +471,7 @@ export function createPulls(options: { call: Call }) {
   const allow = () => {
     const session = opened;
     const current = () => session === opened && open();
-    call<PullsView>("plugin:github|allow").then(
+    call<PullsView>("allow").then(
       (next) => {
         if (current()) {
           take(next);
@@ -487,7 +487,7 @@ export function createPulls(options: { call: Call }) {
   };
 
   const copySignIn = () => {
-    call("copy_text", { text: SIGN_IN_COMMAND }).then(
+    copyText(SIGN_IN_COMMAND).then(
       () => setNotice(`Copied ${SIGN_IN_COMMAND}. Run it in Terminal, then open this again.`),
       (error: unknown) => setNotice(problemOf(error)),
     );
@@ -495,7 +495,7 @@ export function createPulls(options: { call: Call }) {
 
   const pin = (repo: string, on: boolean) => {
     const session = opened;
-    call<string[]>("plugin:github|pin", { repo, pin: on }).then(
+    call<string[]>("pin", { repo, pin: on }).then(
       (pinned) => {
         const current = view();
         if (session === opened && current && Array.isArray(pinned)) {
@@ -698,7 +698,7 @@ export function createPulls(options: { call: Call }) {
       only() === asked.only &&
       query() === asked.query;
     try {
-      const context = await call<PullsContext>("plugin:github|context", askArgs());
+      const context = await call<PullsContext>("context", askArgs());
       return current() ? context : null;
     } catch (error) {
       if (current()) {

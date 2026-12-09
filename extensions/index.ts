@@ -1,4 +1,5 @@
 import type { Mode } from "./frame";
-import { github } from "./github";
 
-export const MODES: Mode[] = [github];
+export const MODES: Mode[] = Object.values(
+  import.meta.glob<Mode>("./*/index.tsx", { eager: true, import: "mode" }),
+);

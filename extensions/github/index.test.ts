@@ -1,7 +1,7 @@
 import { createRoot } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type { Frame } from "../frame";
-import { github } from ".";
+import { mode } from ".";
 import { fixturePullsAt } from "./fixture";
 import fixture from "./pulls.fixture.json";
 import type { PullsView } from "./pulls";
@@ -24,12 +24,14 @@ const viewOf = (more: Partial<PullsView> = {}): PullsView => ({
 
 const enter = (view: PullsView = viewOf()) => {
   const answers: Record<string, unknown> = {
-    "plugin:github|view": view,
-    "plugin:github|refresh": view,
-    "plugin:github|context": { label: "Open pull requests", text: "#169" },
+    view: view,
+    refresh: view,
+    context: { label: "Open pull requests", text: "#169" },
   };
   const frame = {
     call: async <T>(command: string) => (answers[command] ?? null) as T,
+    openLink: vi.fn(async () => undefined),
+    copyText: vi.fn(async () => undefined),
     setQuery: vi.fn(),
     menuOpen: () => false,
     showMenu: vi.fn(),
@@ -40,7 +42,7 @@ const enter = (view: PullsView = viewOf()) => {
   let dispose = () => undefined as void;
   const screen = createRoot((done) => {
     dispose = done;
-    return github.create(frame);
+    return mode.create(frame);
   });
   const leave = () => {
     screen.hide();

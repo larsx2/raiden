@@ -1,5 +1,5 @@
 import type { Scene } from "../scenes";
-import { github } from ".";
+import { mode } from ".";
 import { fixturePullsAt } from "./fixture";
 import pullsFixture from "./pulls.fixture.json";
 import type { Problem, ProblemKind, PullsView, Tab } from "./pulls";
@@ -143,7 +143,7 @@ export const scene: Scene = {
   fixture: "pulls",
   row: {
     name: "Pull Requests",
-    path: github.id,
+    path: mode.id,
     under: "GitHub",
     accessory: "1 needs your review",
   },

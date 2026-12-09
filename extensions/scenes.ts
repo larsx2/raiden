@@ -1,4 +1,3 @@
-import { scene as github } from "./github/scene";
 import type { Start } from "./frame";
 
 export type Scene = {
@@ -9,4 +8,6 @@ export type Scene = {
   call: (command: string, args?: Record<string, unknown>) => Promise<unknown>;
 };
 
-export const SCENES: Scene[] = [github];
+export const SCENES: Scene[] = Object.values(
+  import.meta.glob<Scene>("./*/scene.ts", { eager: true, import: "scene" }),
+);

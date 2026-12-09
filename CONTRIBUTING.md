@@ -57,28 +57,30 @@ meets core only at the contract in `extensions/frame.ts`.
 anything core can, so review is the control. Extensions arrive by pull request like any change.
 Pull Requests, in `extensions/github/`, is the example to follow.
 
+**Propose it first**, with the Extension issue form, and build it only once a maintainer labels
+the issue `extension-approved`. Its pull request says "Closes #<number>" for that issue and adds
+that one extension and nothing else. A check run from `main` refuses it otherwise.
+
 **One folder holds all of it**, `extensions/<name>/`, which also names its Tauri plugin:
 
-- `index.tsx`: the `Mode` core hosts. Its `create` takes core's `Frame` and returns the `Screen`
-  core drives.
+- `index.tsx`: exports `mode`, the `Mode` core hosts, whose `plugin` is the folder's name. Its
+  `create` takes core's `Frame` and returns the `Screen` core drives.
 - The screen's logic, views and `style.css`, such as `pulls.ts` and `PullsList.tsx`.
 - `mod.rs`: the Rust module and its commands. `plugin.rs` is the Tauri plugin; the rest, such as
   `pulls.rs`, builds without Tauri.
-- `scene.ts`: the search row, fixture and fake commands the scene harness runs it with, and
-  `window.ts` for what its scene adds to `window`.
+- `scene.ts`: exports `scene`, the search row, fixture and fake commands the scene harness runs it
+  with, and `window.ts` for what its scene adds to `window`.
 - Its tests and fixtures, such as `pulls.test.ts`, `pulls.spec.ts` and `pulls.fixture.json`.
 
-**Outside the folder**, add each of these beside GitHub's:
+Core finds its mode and scene in the folder. **Outside the folder**, add each of these beside
+GitHub's, and tests fail until you do:
 
-- [ ] `extensions/index.ts`: the mode, in `MODES`.
-- [ ] `extensions/scenes.ts`: its scene, in `SCENES`.
-- [ ] `extensions/lib.rs`: `pub mod <name>;`.
-- [ ] `build.rs`: one more `.plugin("<name>", ...)` with its `COMMANDS`.
+- [ ] `extensions/lib.rs`: its name in `extensions!(...)`, which makes its module and registers its
+  commands.
 - [ ] `capabilities/extensions.json`: `"<name>:default"` in `permissions`, which only the main
   window gets.
 - [ ] `src/main.rs`: `.plugin(raiden_extensions::<name>::init(...))`, handed what it needs from the
-  app; its search row in `apps`, whose `path` is the mode's `id`; and a copy of the test that every
-  GitHub command is registered and reachable from the main window only.
+  app, and its search row in `apps`, whose `path` is the mode's `id`.
 - [ ] `extensions/Cargo.toml` or `extensions/package.json`: any new dependency, with Rust ones only
   the plugin uses behind the `tauri` feature.
 
@@ -87,12 +89,13 @@ are core settings, in `core/src/settings.rs` and `src/settings.rs`.
 
 **Rules.** Lint, tests and review hold extensions to these:
 
-- **Nothing from Tauri or `ui/`.** The screen reaches its plugin only through the frame's `call`,
-  as `plugin:<name>|<command>`. Lint refuses both imports.
+- **Nothing from Tauri or `ui/`.** Lint refuses both imports. The frame's `call` reaches only the
+  extension's own plugin, by the command's bare name, such as `call("view")`. Its `openLink` and
+  `copyText` are the only ways into core.
 - **No lint-disable comments** under `extensions/`. Change the rule in `.oxlintrc.json`, where
   review sees it.
 - **Commands are private and listed once**, in `mod.rs`'s `commands!`, which makes both the handler
-  and `COMMANDS`. Bring GitHub's tests that the screen calls exactly those commands.
+  and `COMMANDS`. A test fails when the screen calls a command that isn't there.
 - **Its own attachment kind.** What the mode hands Ask AI carries its `attachmentKind`. Any kind
   but core's `window` and `selection` turns web search off for that conversation, so text from an
   outside account can't lead the AI to send it to the web.
