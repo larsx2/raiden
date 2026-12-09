@@ -1,11 +1,10 @@
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirEntryExt, MetadataExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, OnceLock};
-use std::time::SystemTime;
 
 use memchr::memmem;
 
@@ -15,7 +14,7 @@ use unicode_normalization::UnicodeNormalization;
 
 const NONE: u32 = u32::MAX;
 const MAGIC: &[u8; 8] = b"RAIDENNM";
-const VERSION: u32 = 6;
+const VERSION: u32 = 7;
 const SEPARATOR: u8 = b'/';
 const NEVER_INDEX: &str = ".metadata_never_index";
 
@@ -80,7 +79,6 @@ pub struct Names {
 pub struct Stamp {
     pub home: u64,
     pub drive: u64,
-    pub at: u64,
     pub history: String,
 }
 
@@ -92,12 +90,22 @@ pub struct Hit {
 }
 
 #[derive(Debug, Default)]
-pub struct Changes(Vec<Compared>, u64);
+pub struct Changes(Vec<Compared>, u64, Vec<(PathBuf, bool)>);
 
 pub trait Look {
     fn look<T>(&self, at: impl FnOnce(&Names) -> T) -> Option<T>;
 
     fn listing(&self, _folder: &Path) {}
+}
+
+impl Changes {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn also_read(&self) -> &[(PathBuf, bool)] {
+        &self.2
+    }
 }
 
 impl Look for Names {
@@ -115,26 +123,31 @@ struct Facts {
     blocked: bool,
     root: bool,
     listed_at: u64,
-    folders: Vec<u32>,
+}
+
+struct OnDisk {
+    folder: bool,
+    foreign: bool,
+    changed_at: u64,
+    changed_itself: bool,
 }
 
 impl Facts {
-    fn now_foreign(&self, device: u64) -> bool {
-        !self.root && std::fs::symlink_metadata(&self.path).is_ok_and(|found| found.dev() != device)
+    fn on_disk(&self, device: u64) -> OnDisk {
+        let found = std::fs::symlink_metadata(&self.path).ok();
+        let folder = found.as_ref().is_some_and(std::fs::Metadata::is_dir);
+        OnDisk {
+            folder,
+            foreign: !self.root && found.as_ref().is_some_and(|found| found.dev() != device),
+            changed_at: found.as_ref().filter(|_| folder).map_or(0, stamp),
+            changed_itself: found.as_ref().is_some_and(changed_itself),
+        }
     }
+}
 
-    fn unchanged(&self) -> bool {
-        self.listed_at != 0 && changed_now(Path::new(&self.path)) == self.listed_at
-    }
-
-    fn modified_since(&self, since: Option<SystemTime>) -> bool {
-        let Some(since) = since else {
-            return false;
-        };
-        std::fs::metadata(&self.path)
-            .and_then(|found| found.modified())
-            .ok()
-            .is_none_or(|modified| modified >= since)
+impl OnDisk {
+    fn changed_since(&self, listed_at: u64) -> bool {
+        listed_at == 0 || self.changed_at != listed_at
     }
 }
 
@@ -643,7 +656,7 @@ impl Names {
         })
     }
 
-    fn facts(&self, folder: u32, deep: bool) -> Facts {
+    fn facts(&self, folder: u32) -> Facts {
         Facts {
             path: self.path(folder),
             alive: self.alive(folder),
@@ -653,46 +666,43 @@ impl Names {
             blocked: self.blocked_at(folder),
             root: self.kind(folder) == Kind::Root,
             listed_at: self.changed_when_listed(folder),
-            folders: if deep {
-                self.children(folder)
-                    .filter(|child| self.kind(*child) == Kind::Folder)
-                    .collect()
-            } else {
-                Vec::new()
-            },
         }
     }
 
-    fn known_inside(&self, folder: u32) -> HashSet<Listed> {
+    fn subfolders(&self, folder: u32) -> Vec<u32> {
         self.children(folder)
-            .map(|child| self.listed(child))
+            .filter(|child| self.kind(*child) == Kind::Folder)
             .collect()
     }
 
-    pub fn refresh(&mut self, path: &Path, deep: Option<SystemTime>) -> bool {
+    fn known_inside(&self, folder: u32) -> HashMap<Listed, (u32, Option<u64>)> {
+        self.children(folder)
+            .map(|child| {
+                let listed_at = (!self.blocked_at(child)).then(|| self.changed_when_listed(child));
+                (self.listed(child), (child, listed_at))
+            })
+            .collect()
+    }
+
+    pub fn refresh(&mut self, path: &Path, deep: bool) -> bool {
         let changes = self.changes(path, deep);
         self.apply(changes)
     }
 
     pub fn recheck(&mut self, path: &Path) -> bool {
-        let changes = Self::changes_through(self, path, None, false);
+        let changes = Self::changes_through(self, path, false, false);
         self.apply(changes)
     }
 
-    pub fn changes(&self, path: &Path, deep: Option<SystemTime>) -> Changes {
+    pub fn changes(&self, path: &Path, deep: bool) -> Changes {
         Self::changes_in(self, path, deep)
     }
 
-    pub fn changes_in(view: &impl Look, path: &Path, deep: Option<SystemTime>) -> Changes {
+    pub fn changes_in(view: &impl Look, path: &Path, deep: bool) -> Changes {
         Self::changes_through(view, path, deep, true)
     }
 
-    fn changes_through(
-        view: &impl Look,
-        path: &Path,
-        deep: Option<SystemTime>,
-        trusting_dates: bool,
-    ) -> Changes {
+    fn changes_through(view: &impl Look, path: &Path, deep: bool, trusting_dates: bool) -> Changes {
         let Some(Start {
             generation,
             device,
@@ -709,20 +719,18 @@ impl Names {
             withheld: &withheld,
         };
         let mut compared = Vec::new();
-        let mut waiting = vec![first];
-        while let Some(folder) = waiting.pop() {
-            let Some(facts) = view.look(|names| names.facts(folder, deep.is_some())) else {
+        let mut also_read = Vec::new();
+        let mut waiting = vec![(first, deep)];
+        while let Some((folder, inherited)) = waiting.pop() {
+            let Some(facts) = view.look(|names| names.facts(folder)) else {
                 break;
             };
             if facts.withheld {
                 continue;
             }
-            if facts.foreign
-                && facts.alive
-                && !facts.now_foreign(device)
-                && still_a_folder(&facts.path)
-            {
-                let mut again = reader.compare(folder, &facts);
+            let on_disk = facts.on_disk(device);
+            if facts.foreign && facts.alive && !on_disk.foreign && on_disk.folder {
+                let (mut again, _) = reader.compare(folder, &facts);
                 again.anew = true;
                 again.local = true;
                 compared.push(again);
@@ -731,7 +739,7 @@ impl Names {
             if !facts.opens {
                 continue;
             }
-            if facts.now_foreign(device) {
+            if on_disk.foreign {
                 compared.push(Compared {
                     folder,
                     changed_at: 0,
@@ -742,14 +750,27 @@ impl Names {
                 });
                 continue;
             }
-            let reported =
-                folder == first && (deep.is_some() || !trusting_dates || !facts.unchanged());
-            if reported || facts.blocked || facts.modified_since(deep) {
-                compared.push(reader.compare(folder, &facts));
+            let changed = on_disk.changed_since(facts.listed_at);
+            let deep_here = inherited || (changed && on_disk.changed_itself);
+            let reported = folder == first && (deep || !trusting_dates);
+            let mut readable = true;
+            if reported || changed || facts.blocked {
+                let (read, changed_inside) = reader.compare(folder, &facts);
+                readable = read.on_disk.is_some();
+                compared.push(read);
+                if !deep_here {
+                    waiting.extend(changed_inside.into_iter().map(|child| (child, false)));
+                }
+                if !inherited && (folder != first || deep_here) {
+                    also_read.push((PathBuf::from(facts.path), deep_here));
+                }
             }
-            waiting.extend(facts.folders);
+            if deep_here && readable {
+                let inside = view.look(|names| names.subfolders(folder));
+                waiting.extend(inside.into_iter().flatten().map(|child| (child, true)));
+            }
         }
-        Changes(compared, generation)
+        Changes(compared, generation, also_read)
     }
 
     fn blocked_at(&self, id: u32) -> bool {
@@ -1083,7 +1104,6 @@ impl Names {
         let (order, renumbered) = self.live_in_order();
         out.write_all(&stamp.home.to_le_bytes())?;
         out.write_all(&stamp.drive.to_le_bytes())?;
-        out.write_all(&stamp.at.to_le_bytes())?;
         out.write_all(&offset(stamp.history.len()).to_le_bytes())?;
         out.write_all(stamp.history.as_bytes())?;
         out.write_all(&offset(order.len()).to_le_bytes())?;
@@ -1131,12 +1151,10 @@ impl Names {
     fn read_body(mut from: &mut &[u8]) -> io::Result<(Self, Stamp)> {
         let home = read_u64(&mut from)?;
         let drive = read_u64(&mut from)?;
-        let at = read_u64(&mut from)?;
         let history = read_string(&mut from)?;
         let stamp = Stamp {
             home,
             drive,
-            at,
             history,
         };
         let count = read_u32(&mut from)?;
@@ -1240,6 +1258,10 @@ fn stamp(found: &std::fs::Metadata) -> u64 {
         .cast_unsigned()
         .wrapping_mul(1_000_000_000)
         .wrapping_add(found.ctime_nsec().cast_unsigned())
+}
+
+fn changed_itself(found: &std::fs::Metadata) -> bool {
+    (found.ctime(), found.ctime_nsec()) != (found.mtime(), found.mtime_nsec())
 }
 
 fn changed_now(folder: &Path) -> u64 {
@@ -1365,13 +1387,13 @@ fn first_on_disk(chain: &[(u32, String)]) -> u32 {
 }
 
 impl<V: Look> Reader<'_, V> {
-    fn compare(&self, folder: u32, facts: &Facts) -> Compared {
+    fn compare(&self, folder: u32, facts: &Facts) -> (Compared, Vec<u32>) {
         let path = Path::new(&facts.path);
         let anew = facts.blocked;
         self.view.listing(path);
         let changed_at = changed_now(path);
         let Some(listed) = listing(path, folder == 0, self.device) else {
-            return Compared {
+            let unreadable = Compared {
                 folder,
                 changed_at: 0,
                 on_disk: None,
@@ -1379,18 +1401,26 @@ impl<V: Look> Reader<'_, V> {
                 foreign: false,
                 local: false,
             };
+            return (unreadable, Vec::new());
         };
         let known = if anew {
-            HashSet::new()
+            HashMap::new()
         } else {
             self.view
                 .look(|names| names.known_inside(folder))
                 .unwrap_or_default()
         };
+        let mut changed_inside = Vec::new();
         let on_disk = listed
             .into_iter()
             .map(|(listed, changed_at)| {
-                if descends(&listed) && !known.contains(&listed) {
+                if let Some(&(child, listed_at)) = known.get(&listed) {
+                    if descends(&listed) && listed_at.is_some_and(|at| at != changed_at) {
+                        changed_inside.push(child);
+                    }
+                    return Tree::empty(listed);
+                }
+                if descends(&listed) {
                     let inside = path.join(&listed.name);
                     if self.withheld.contains(&inside) {
                         return Tree::withheld(listed);
@@ -1406,14 +1436,15 @@ impl<V: Look> Reader<'_, V> {
                 }
             })
             .collect();
-        Compared {
+        let read = Compared {
             folder,
             changed_at,
             on_disk: Some(on_disk),
             anew,
             foreign: false,
             local: false,
-        }
+        };
+        (read, changed_inside)
     }
 }
 
@@ -1444,6 +1475,7 @@ mod tests {
     use super::*;
     use std::fs;
     use std::path::PathBuf;
+    use std::time::SystemTime;
 
     struct Home(PathBuf);
 
@@ -1575,13 +1607,13 @@ mod tests {
         let mut names = Names::build(home.path());
         assert!(names.blocked().is_empty());
         set_mode(&documents, 0o000);
-        names.refresh(&documents, None);
+        names.refresh(&documents, false);
         let blocked = names.blocked();
         set_mode(&documents, 0o755);
         assert_eq!(blocked, [documents.to_str().unwrap()]);
         assert_eq!(found(&names, "plan"), ["Documents/plan.txt"]);
         home.file("Documents/later.txt");
-        names.refresh(&documents, None);
+        names.refresh(&documents, false);
         assert!(names.blocked().is_empty());
         assert_eq!(found(&names, "later"), ["Documents/later.txt"]);
     }
@@ -1608,7 +1640,7 @@ mod tests {
         let mut names = Names::build(home.path());
         fs::remove_file(home.0.join("Docs/old.txt")).unwrap();
         home.file("Docs/Sub/new.txt");
-        let changes = names.changes(&home.0.join("Docs"), None);
+        let changes = names.changes(&home.0.join("Docs"), false);
         assert_eq!(found(&names, "old"), ["Docs/old.txt"]);
         assert!(found(&names, "new").is_empty());
         names.apply(changes);
@@ -1626,7 +1658,7 @@ mod tests {
         for at in (0..2000).step_by(2) {
             fs::remove_file(home.0.join(format!("Photos/img-{at:04}.jpg"))).unwrap();
         }
-        names.refresh(&home.0.join("Photos"), None);
+        names.refresh(&home.0.join("Photos"), false);
         let mut left: Vec<String> = found(&names, "img-");
         left.sort();
         let wanted: Vec<String> = (1..2000)
@@ -1646,21 +1678,113 @@ mod tests {
     }
 
     #[test]
-    fn a_deep_check_reads_again_only_folders_changed_since_events_were_lost() {
+    fn a_deep_check_reads_again_every_folder_whose_change_time_moved_and_no_other() {
         let home = Home::new("pruned");
         home.file("Code/old/a.rs");
         home.file("Code/new/b.rs");
+        home.file("Code/quiet/Deeper/c.rs");
         let mut names = Names::build(home.path());
-        let lost_at = SystemTime::now() - std::time::Duration::from_secs(5);
         home.file("Code/old/unseen.rs");
         home.file("Code/new/seen.rs");
         age(&home.0.join("Code/old"));
-        names.refresh(&home.0.join("Code"), Some(lost_at));
-        assert_eq!(found(&names, "seen.rs"), ["Code/new/seen.rs"]);
-        names.refresh(&home.0.join("Code"), Some(SystemTime::UNIX_EPOCH));
+        forget_listed();
+        names.refresh(&home.0.join("Code"), true);
         let mut both = found(&names, "seen.rs");
         both.sort();
         assert_eq!(both, ["Code/new/seen.rs", "Code/old/unseen.rs"]);
+        assert_eq!(
+            listed_inside(&home.0.join("Code/quiet")),
+            Vec::<PathBuf>::new()
+        );
+    }
+
+    #[test]
+    fn a_folder_moved_out_changed_and_moved_back_is_read_again_with_its_parent() {
+        let home = Home::new("out-and-back");
+        home.file("A/Quick/d1/old.txt");
+        home.file("A/Quick/d2/Deeper/deep-old.txt");
+        home.file("A/Quick/still/Deeper/untouched.txt");
+        let away = home.0.with_extension("away");
+        let mut names = Names::build(home.path());
+        let quick = home.0.join("A/Quick");
+        fs::rename(&quick, &away).unwrap();
+        fs::File::create(away.join("d1/shallow-added.txt")).unwrap();
+        fs::File::create(away.join("d2/Deeper/deep-added.txt")).unwrap();
+        fs::create_dir(away.join("Brand new")).unwrap();
+        fs::remove_file(away.join("d1/old.txt")).unwrap();
+        fs::rename(&away, &quick).unwrap();
+        forget_listed();
+        names.refresh(&home.0.join("A"), false);
+        assert_eq!(
+            found(&names, "shallow-added"),
+            ["A/Quick/d1/shallow-added.txt"]
+        );
+        assert_eq!(
+            found(&names, "deep-added"),
+            ["A/Quick/d2/Deeper/deep-added.txt"]
+        );
+        assert_eq!(found(&names, "brand new"), ["A/Quick/Brand new"]);
+        assert_eq!(found(&names, "old.txt"), ["A/Quick/d2/Deeper/deep-old.txt"]);
+        assert_eq!(
+            listed_inside(&quick.join("still")),
+            Vec::<PathBuf>::new(),
+            "an unchanged folder inside was read again"
+        );
+    }
+
+    struct MovedAwayWhileListed<'a> {
+        names: &'a Names,
+        folder: PathBuf,
+        away: PathBuf,
+    }
+
+    impl Look for MovedAwayWhileListed<'_> {
+        fn look<T>(&self, at: impl FnOnce(&Names) -> T) -> Option<T> {
+            Some(at(self.names))
+        }
+
+        fn listing(&self, folder: &Path) {
+            if folder == self.folder {
+                fs::rename(&self.folder, &self.away).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn a_folder_that_vanished_while_it_was_read_is_read_again_with_its_parent() {
+        let home = Home::new("vanished");
+        home.file("A/Quick/kept.txt");
+        let quick = home.0.join("A/Quick");
+        let away = home.0.with_extension("away");
+        let mut names = Names::build(home.path());
+        home.file("A/Quick/added.txt");
+        let moving = MovedAwayWhileListed {
+            names: &names,
+            folder: quick.clone(),
+            away: away.clone(),
+        };
+        let changes = Names::changes_in(&moving, &quick, false);
+        fs::rename(&away, &quick).unwrap();
+        names.apply(changes);
+        assert!(found(&names, "kept").is_empty());
+        names.refresh(&home.0.join("A"), false);
+        assert_eq!(found(&names, "kept"), ["A/Quick/kept.txt"]);
+        assert_eq!(found(&names, "added"), ["A/Quick/added.txt"]);
+    }
+
+    #[test]
+    fn a_folder_locked_since_it_was_read_is_noticed_by_a_deep_check() {
+        let home = Home::new("locked-later");
+        home.file("Code/pgdata/base/x");
+        let pgdata = home.0.join("Code/pgdata");
+        age(&pgdata);
+        let mut names = Names::build(home.path());
+        set_mode(&pgdata, 0o000);
+        names.refresh(&home.0.join("Code"), true);
+        let readable = names.readable(&pgdata);
+        set_mode(&pgdata, 0o755);
+        assert_eq!(readable, Some(false));
+        assert_eq!(names.blocked(), [pgdata.to_str().unwrap()]);
     }
 
     #[test]
@@ -1673,7 +1797,7 @@ mod tests {
         fs::rename(project.join("build"), project.join("build.old")).unwrap();
         fs::rename(project.join("build.new"), project.join("build")).unwrap();
         fs::remove_dir_all(project.join("build.old")).unwrap();
-        names.refresh(&project, None);
+        names.refresh(&project, false);
         assert!(found(&names, "stale").is_empty());
         assert_eq!(found(&names, "fresh"), ["Project/build/fresh.o"]);
     }
@@ -1686,7 +1810,7 @@ mod tests {
         let mut names = Names::build(home.path());
         set_mode(&documents, 0o755);
         home.file("Documents/Taxes/2026/return.pdf");
-        names.refresh(&documents, None);
+        names.refresh(&documents, false);
         assert!(names.blocked().is_empty());
         assert_eq!(found(&names, "return"), ["Documents/Taxes/2026/return.pdf"]);
     }
@@ -1713,11 +1837,11 @@ mod tests {
         let home = Home::new("changed");
         home.file("Docs/a.txt");
         let mut names = Names::build(home.path());
-        assert!(!names.refresh(&home.0.join("Docs"), None));
+        assert!(!names.refresh(&home.0.join("Docs"), false));
         home.file("Docs/b.txt");
-        assert!(names.refresh(&home.0.join("Docs"), None));
+        assert!(names.refresh(&home.0.join("Docs"), false));
         fs::remove_file(home.0.join("Docs/a.txt")).unwrap();
-        assert!(names.refresh(&home.0.join("Docs"), None));
+        assert!(names.refresh(&home.0.join("Docs"), false));
     }
 
     #[test]
@@ -1780,7 +1904,7 @@ mod tests {
         let mut names = Names::build(home.path());
         assert_eq!(found(&names, "team"), ["Shares/team"]);
         assert!(found(&names, "remote-report").is_empty());
-        names.refresh(&volume.0, Some(SystemTime::UNIX_EPOCH));
+        names.refresh(&volume.0, true);
         assert!(found(&names, "remote-report").is_empty());
         assert_eq!(found(&names, "local-note"), ["Shares/local-note.txt"]);
         drop(volume);
@@ -1800,7 +1924,7 @@ mod tests {
             return;
         };
         fs::write(volume.0.join("remote.txt"), "").unwrap();
-        names.refresh(&team, None);
+        names.refresh(&team, false);
         assert!(found(&names, "remote").is_empty());
         assert!(found(&names, "old-local").is_empty());
         assert_eq!(found(&names, "team"), ["Shares/team"]);
@@ -1816,7 +1940,7 @@ mod tests {
         let mut names = Names::build(home.path());
         fs::remove_dir_all(home.0.join("Work")).unwrap();
         std::os::unix::fs::symlink(home.0.join("Elsewhere"), home.0.join("Work")).unwrap();
-        names.refresh(&home.0.join("Work"), None);
+        names.refresh(&home.0.join("Work"), false);
         assert!(found(&names, "kept").is_empty());
         assert_eq!(found(&names, "secret"), ["Elsewhere/secret.txt"]);
         let work = names.search("work", 10, &[]);
@@ -1861,11 +1985,11 @@ mod tests {
             eprintln!("hdiutil could not mount a test volume here, so this check cannot run.");
             return;
         };
-        names.refresh(&team, None);
+        names.refresh(&team, false);
         assert!(found(&names, "old-local").is_empty());
         drop(volume);
         let _ = fs::remove_file(scratch.with_extension("dmg"));
-        names.refresh(&team, None);
+        names.refresh(&team, false);
         assert_eq!(found(&names, "old-local"), ["Shares/team/old-local.txt"]);
     }
 
@@ -1877,7 +2001,7 @@ mod tests {
         let mut names = Names::build(home.path());
         fs::remove_dir_all(home.0.join("Work")).unwrap();
         std::os::unix::fs::symlink(home.0.join("Elsewhere"), home.0.join("Work")).unwrap();
-        names.refresh(&home.0.join("Work/sub"), None);
+        names.refresh(&home.0.join("Work/sub"), false);
         assert_eq!(found(&names, "theirs"), ["Elsewhere/sub/theirs.txt"]);
         assert!(found(&names, "mine").is_empty());
     }
@@ -1888,7 +2012,7 @@ mod tests {
         home.file("Code/old.rs");
         let mut names = Names::build(home.path());
         home.file("Code/Deep/new.rs");
-        names.refresh(&home.0.join("code/deep"), None);
+        names.refresh(&home.0.join("code/deep"), false);
         assert_eq!(found(&names, "new.rs"), ["Code/Deep/new.rs"]);
     }
 
@@ -1931,17 +2055,17 @@ mod tests {
         forget_listed();
         let mut names = Names::build_withholding(home.path(), std::slice::from_ref(&documents));
         home.file("Documents/Taxes/new-secret.pdf");
-        names.refresh(&documents.join("Taxes"), None);
-        names.refresh(&documents.join("Taxes/new-secret.pdf"), None);
-        names.refresh(&documents, Some(SystemTime::UNIX_EPOCH));
+        names.refresh(&documents.join("Taxes"), false);
+        names.refresh(&documents.join("Taxes/new-secret.pdf"), false);
+        names.refresh(&documents, true);
         names.recheck(&documents);
-        names.refresh(&home.0, Some(SystemTime::UNIX_EPOCH));
+        names.refresh(&home.0, true);
         names.recheck(&home.0);
         assert_eq!(names.folders_in(&home.0), [home.0.join("Code")]);
         fs::remove_dir_all(&documents).unwrap();
         home.file("Documents/Taxes/after-a-swap.pdf");
-        names.refresh(&home.0, None);
-        names.refresh(&home.0, Some(SystemTime::UNIX_EPOCH));
+        names.refresh(&home.0, false);
+        names.refresh(&home.0, true);
         assert_eq!(listed_inside(&documents), Vec::<PathBuf>::new());
         assert!(found(&names, "secret").is_empty());
         assert!(found(&names, "after-a-swap").is_empty());
@@ -1956,8 +2080,8 @@ mod tests {
         let drive = PathBuf::from(files::icloud_drive(home.path()));
         forget_listed();
         let mut names = Names::build_withholding(home.path(), std::slice::from_ref(&drive));
-        names.refresh(&drive, Some(SystemTime::UNIX_EPOCH));
-        names.refresh(&drive.join("Work"), None);
+        names.refresh(&drive, true);
+        names.refresh(&drive.join("Work"), false);
         assert_eq!(listed_inside(&drive), Vec::<PathBuf>::new());
         assert!(found(&names, "plan").is_empty());
         assert_eq!(names.blocked(), [drive.to_str().unwrap()]);
@@ -1972,7 +2096,7 @@ mod tests {
         assert!(found(&names, "invoice").is_empty());
         names.allow(&downloads);
         assert!(names.withheld().is_empty());
-        names.refresh(&downloads, None);
+        names.refresh(&downloads, false);
         assert_eq!(
             found(&names, "invoice"),
             ["Downloads/Invoices", "Downloads/Invoices/invoice-2026.pdf"]
@@ -1989,8 +2113,8 @@ mod tests {
         assert_eq!(found(&names, "totals"), ["Desktop/Q3 totals.numbers"]);
         names.withhold(&desktop);
         forget_listed();
-        names.refresh(&desktop, Some(SystemTime::UNIX_EPOCH));
-        names.refresh(&home.0, Some(SystemTime::UNIX_EPOCH));
+        names.refresh(&desktop, true);
+        names.refresh(&home.0, true);
         assert_eq!(listed_inside(&desktop), Vec::<PathBuf>::new());
         assert!(found(&names, "totals").is_empty());
         assert_eq!(names.blocked(), [desktop.to_str().unwrap()]);
@@ -2004,7 +2128,7 @@ mod tests {
         let mut names = Names::build_withholding(home.path(), std::slice::from_ref(&desktop));
         home.file("Desktop/new-on-desktop.txt");
         forget_listed();
-        names.refresh(&home.0, None);
+        names.refresh(&home.0, false);
         assert_eq!(listed_inside(&desktop), Vec::<PathBuf>::new());
         assert!(found(&names, "new-on-desktop").is_empty());
         assert_eq!(names.blocked(), [desktop.to_str().unwrap()]);
@@ -2021,7 +2145,7 @@ mod tests {
         let (mut loaded, _) = Names::read(saved.as_slice()).unwrap();
         assert_eq!(loaded.withheld(), std::slice::from_ref(&documents));
         forget_listed();
-        loaded.refresh(&documents, Some(SystemTime::UNIX_EPOCH));
+        loaded.refresh(&documents, true);
         assert_eq!(listed_inside(&documents), Vec::<PathBuf>::new());
         assert!(found(&loaded, "secret").is_empty());
     }
@@ -2056,7 +2180,7 @@ mod tests {
         let home = Home::new("top-level");
         let mut names = Names::build(home.path());
         home.file("new-at-home.txt");
-        assert!(names.refresh(&home.0, None));
+        assert!(names.refresh(&home.0, false));
         assert_eq!(found(&names, "new-at-home"), ["new-at-home.txt"]);
     }
 
@@ -2148,7 +2272,7 @@ mod tests {
         let mut names = Names::build(home.path());
         home.file("Documents/minutes.txt");
         assert!(found(&names, "minutes").is_empty());
-        names.refresh(&folder, None);
+        names.refresh(&folder, false);
         assert_eq!(found(&names, "minutes"), ["Documents/minutes.txt"]);
     }
 
@@ -2157,7 +2281,7 @@ mod tests {
         let home = Home::new("new-folder");
         let mut names = Names::build(home.path());
         home.file("Projects/raiden/src/main.rs");
-        names.refresh(&home.0.join("Projects/raiden/src"), None);
+        names.refresh(&home.0.join("Projects/raiden/src"), false);
         assert_eq!(found(&names, "main.rs"), ["Projects/raiden/src/main.rs"]);
         assert_eq!(found(&names, "raiden"), ["Projects/raiden"]);
     }
@@ -2169,7 +2293,7 @@ mod tests {
         home.file("Old/b/two.txt");
         let mut names = Names::build(home.path());
         fs::remove_dir_all(home.0.join("Old")).unwrap();
-        names.refresh(&home.0.join("Old"), None);
+        names.refresh(&home.0.join("Old"), false);
         assert!(found(&names, "one").is_empty());
         assert!(found(&names, "two").is_empty());
         assert!(found(&names, "old").is_empty());
@@ -2181,7 +2305,7 @@ mod tests {
         home.file("Docs/draft.txt");
         let mut names = Names::build(home.path());
         fs::rename(home.0.join("Docs/draft.txt"), home.0.join("Docs/final.txt")).unwrap();
-        names.refresh(&home.0.join("Docs"), None);
+        names.refresh(&home.0.join("Docs"), false);
         assert!(found(&names, "draft").is_empty());
         assert_eq!(found(&names, "final"), ["Docs/final.txt"]);
     }
@@ -2193,9 +2317,9 @@ mod tests {
         let mut names = Names::build(home.path());
         fs::remove_file(home.0.join("Code/app/src/old.rs")).unwrap();
         home.file("Code/app/src/new.rs");
-        names.refresh(&home.0.join("Code"), None);
+        names.refresh(&home.0.join("Code"), false);
         assert_eq!(found(&names, "old.rs"), ["Code/app/src/old.rs"]);
-        names.refresh(&home.0.join("Code"), Some(SystemTime::UNIX_EPOCH));
+        names.refresh(&home.0.join("Code"), true);
         assert!(found(&names, "old.rs").is_empty());
         assert_eq!(found(&names, "new.rs"), ["Code/app/src/new.rs"]);
     }
@@ -2207,7 +2331,7 @@ mod tests {
         let mut names = Names::build(home.path());
         fs::remove_file(home.0.join("thing")).unwrap();
         home.file("thing/inside.txt");
-        names.refresh(&home.0, None);
+        names.refresh(&home.0, false);
         let hits = names.search("thing", 10, &[]);
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].shape, files::Shape::Folder);
@@ -2220,11 +2344,8 @@ mod tests {
         home.file("Code/web/node_modules/pkg/index.js");
         let mut names = Names::build(home.path());
         let before = names.len();
-        names.refresh(Path::new("/private/var"), Some(SystemTime::UNIX_EPOCH));
-        names.refresh(
-            &home.0.join("Code/web/node_modules/pkg"),
-            Some(SystemTime::UNIX_EPOCH),
-        );
+        names.refresh(Path::new("/private/var"), true);
+        names.refresh(&home.0.join("Code/web/node_modules/pkg"), true);
         assert_eq!(names.len(), before);
         assert!(found(&names, "index").is_empty());
     }
@@ -2237,8 +2358,8 @@ mod tests {
         home.file("unseen.txt");
         home.file(".cache/new/blob");
         home.file("Library/Caches/blob");
-        names.refresh(&home.0.join(".cache/new"), None);
-        names.refresh(&home.0.join("Library/Caches"), Some(SystemTime::UNIX_EPOCH));
+        names.refresh(&home.0.join(".cache/new"), false);
+        names.refresh(&home.0.join("Library/Caches"), true);
         assert!(found(&names, "unseen").is_empty());
     }
 
@@ -2251,7 +2372,7 @@ mod tests {
         home.file("Keep/kept.txt");
         let mut names = Names::build(home.path());
         fs::remove_dir_all(home.0.join("Temp")).unwrap();
-        names.refresh(&home.0, None);
+        names.refresh(&home.0, false);
         assert_eq!(names.dead, 0);
         assert_eq!(found(&names, "kept"), ["Keep/kept.txt"]);
         assert!(found(&names, "file").is_empty());
@@ -2263,19 +2384,19 @@ mod tests {
         for at in 0..40 {
             home.file(&format!("Temp/file {at}.txt"));
         }
-        home.file("Notes/old.md");
+        home.file("Notes/Sub/old.md");
         let mut names = Names::build(home.path());
-        let notes = home.0.join("Notes");
-        home.file("Notes/new.md");
-        let stale = names.changes(&notes, None);
+        let notes = home.0.join("Notes/Sub");
+        home.file("Notes/Sub/new.md");
+        let stale = names.changes(&notes, false);
         fs::remove_dir_all(home.0.join("Temp")).unwrap();
-        names.refresh(&home.0, None);
+        names.refresh(&home.0, false);
         assert_eq!(names.dead, 0, "the refresh did not compact");
         assert!(!names.apply(stale));
         assert!(found(&names, "new.md").is_empty());
-        assert_eq!(found(&names, "old.md"), ["Notes/old.md"]);
-        names.refresh(&notes, None);
-        assert_eq!(found(&names, "new.md"), ["Notes/new.md"]);
+        assert_eq!(found(&names, "old.md"), ["Notes/Sub/old.md"]);
+        names.refresh(&notes, false);
+        assert_eq!(found(&names, "new.md"), ["Notes/Sub/new.md"]);
     }
 
     fn blocked_by_scan(names: &Names) -> Vec<String> {
@@ -2316,7 +2437,7 @@ mod tests {
         };
         check(&names, 0);
         set_mode(&private, 0o000);
-        names.refresh(&private, None);
+        names.refresh(&private, false);
         set_mode(&private, 0o755);
         check(&names, 1);
         names.withhold(&documents);
@@ -2324,13 +2445,13 @@ mod tests {
         check(&names, 3);
         fs::remove_dir_all(home.0.join("Code")).unwrap();
         fs::remove_dir_all(home.0.join("Temp")).unwrap();
-        names.refresh(&home.0, None);
+        names.refresh(&home.0, false);
         assert_eq!(names.dead, 0, "the refresh did not compact");
         check(&names, 2);
-        names.refresh(&desktop, None);
+        names.refresh(&desktop, false);
         check(&names, 1);
         names.allow(&documents);
-        names.refresh(&documents, None);
+        names.refresh(&documents, false);
         check(&names, 0);
         names.withhold(&documents);
         let mut saved = Vec::new();
@@ -2370,11 +2491,10 @@ mod tests {
         home.file("Gone/x.txt");
         let mut names = Names::build(home.path());
         fs::remove_dir_all(home.0.join("Gone")).unwrap();
-        names.refresh(&home.0, None);
+        names.refresh(&home.0, false);
         let stamp = Stamp {
             home: 123_456_789,
             drive: 123_000_000,
-            at: 1_790_000_000,
             history: "6F9C2A1E".to_owned(),
         };
         let mut saved = Vec::new();
@@ -2388,7 +2508,7 @@ mod tests {
         assert!(found(&loaded, "x.txt").is_empty());
         let mut loaded = loaded;
         home.file("Code/added.txt");
-        loaded.refresh(&home.0.join("Code"), None);
+        loaded.refresh(&home.0.join("Code"), false);
         assert_eq!(found(&loaded, "added"), ["Code/added.txt"]);
     }
 
@@ -2399,12 +2519,12 @@ mod tests {
         let docs = home.0.join("Docs");
         let mut names = Names::build(home.path());
         fs::write(docs.join("log.txt"), "more").unwrap();
-        assert!(names.changes(&docs, None).0.is_empty());
+        assert!(names.changes(&docs, false).0.is_empty());
         home.file("Docs/added.txt");
-        assert_eq!(names.changes(&docs, None).0.len(), 1);
-        names.refresh(&docs, None);
+        assert_eq!(names.changes(&docs, false).0.len(), 1);
+        names.refresh(&docs, false);
         assert_eq!(found(&names, "added"), ["Docs/added.txt"]);
-        assert!(names.changes(&docs, None).0.is_empty());
+        assert!(names.changes(&docs, false).0.is_empty());
     }
 
     #[test]
@@ -2418,7 +2538,7 @@ mod tests {
             .unwrap();
         let (loaded, _) = Names::read(saved.as_slice()).unwrap();
         fs::write(docs.join("log.txt"), "more").unwrap();
-        assert!(loaded.changes(&docs, None).0.is_empty());
+        assert!(loaded.changes(&docs, false).0.is_empty());
     }
 
     #[test]
@@ -2430,11 +2550,11 @@ mod tests {
         home.file("Docs/unseen.txt");
         for index in [&mut names, &mut deep] {
             index.note_changed(index.locate(&docs), changed_now(&docs));
-            index.refresh(&docs, None);
+            index.refresh(&docs, false);
             assert!(found(index, "unseen").is_empty());
         }
         names.recheck(&docs);
-        deep.refresh(&docs, Some(SystemTime::now()));
+        deep.refresh(&docs, true);
         assert_eq!(found(&names, "unseen"), ["Docs/unseen.txt"]);
         assert_eq!(found(&deep, "unseen"), ["Docs/unseen.txt"]);
     }
@@ -2447,7 +2567,7 @@ mod tests {
         Names::build(home.path())
             .write(&Stamp::default(), &mut saved)
             .unwrap();
-        saved[8..12].copy_from_slice(&5_u32.to_le_bytes());
+        saved[8..12].copy_from_slice(&6_u32.to_le_bytes());
         assert!(Names::read(saved.as_slice()).is_err());
     }
 
