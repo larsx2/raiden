@@ -159,6 +159,39 @@ impl Kept {
             }
         }
         self.count += added;
+        let known_without_a_mark =
+            self.seeded && !self.seeding.iter().any(|root| under(folder, root));
+        if known_without_a_mark {
+            self.unmark(folder);
+        }
+    }
+
+    fn shrink(&mut self) {
+        if self.by_folder.capacity() > 2 * self.by_folder.len() + 64 {
+            self.by_folder.shrink_to_fit();
+        }
+    }
+
+    fn unmark(&mut self, folder: &str) {
+        let Some(kept) = self.by_folder.get_mut(folder) else {
+            return;
+        };
+        kept.held = Held::Seeded;
+        if kept.names.is_empty() {
+            self.by_folder.remove(folder);
+            self.count -= 1;
+        }
+    }
+
+    fn bytes(&self) -> usize {
+        let folders = table_bytes::<(Box<str>, Folder)>(self.by_folder.capacity());
+        let inside: usize = self
+            .by_folder
+            .iter()
+            .map(|(folder, kept)| folder.len() + kept.names.capacity() * size_of::<(u64, u32)>())
+            .sum();
+        let seeding: usize = self.seeding.iter().map(String::capacity).sum();
+        folders + inside + seeding + self.seeding.capacity() * size_of::<String>()
     }
 
     fn drop_folder(&mut self, folder: &str, kept_names: &[u64]) {
@@ -270,6 +303,14 @@ fn read_folder(shared: &Shared, folder: &str, skip: &[String], home: &str) {
     shared.kept().fill(folder, names);
 }
 
+fn table_bytes<T>(capacity: usize) -> usize {
+    if capacity == 0 {
+        return 0;
+    }
+    let buckets = (capacity * 8).div_ceil(7).next_power_of_two();
+    buckets * (size_of::<T>() + 1)
+}
+
 fn thread_cpu() -> Duration {
     let mut time = libc::timespec {
         tv_sec: 0,
@@ -339,6 +380,31 @@ impl Work {
         self.waiting = VecDeque::new();
         self.queued = HashSet::new();
     }
+
+    fn bytes(&self) -> usize {
+        let jobs: usize = self
+            .waiting
+            .iter()
+            .map(|job| match job {
+                Job::Read(folder) => folder.capacity(),
+                Job::Seed(roots) => roots
+                    .iter()
+                    .map(|root| root.capacity() + size_of::<String>())
+                    .sum(),
+            })
+            .sum();
+        let queued: usize = self.queued.iter().map(String::capacity).sum();
+        let withheld: usize = self
+            .withheld
+            .iter()
+            .map(|folder| folder.capacity() + size_of::<String>())
+            .sum();
+        self.waiting.capacity() * size_of::<Job>()
+            + jobs
+            + table_bytes::<String>(self.queued.capacity())
+            + queued
+            + withheld
+    }
 }
 
 fn work_through(shared: &Arc<Shared>) {
@@ -348,6 +414,8 @@ fn work_through(shared: &Arc<Shared>) {
             let mut work = shared.work();
             let Some((job, skip)) = work.next() else {
                 work.drained();
+                drop(work);
+                shared.kept().shrink();
                 return;
             };
             (job, skip, work.home.clone())
@@ -478,14 +546,8 @@ impl UsedDates {
     }
 
     pub fn bytes(&self) -> usize {
-        let kept = self.kept();
-        let folders = kept.by_folder.capacity() * (size_of::<(Box<str>, Folder)>() + 1);
-        let names: usize = kept
-            .by_folder
-            .iter()
-            .map(|(folder, kept)| folder.len() + kept.names.capacity() * size_of::<(u64, u32)>())
-            .sum();
-        folders + names
+        let kept = self.kept().bytes();
+        kept + self.shared.work().bytes()
     }
 
     #[cfg(test)]
@@ -905,6 +967,50 @@ mod tests {
         assert_eq!(used.shared.work().waiting.len(), 100_000);
         assert_eq!(used.reads_queued(), 100_000);
         assert!(took < Duration::from_secs(2), "{took:?}");
+    }
+
+    #[test]
+    fn folders_read_again_once_spotlight_gave_the_dates_keep_only_their_dates() {
+        let scratch = Scratch::new("marks");
+        let dated = scratch.file("dated/report.txt", Some(EPOCH + 5));
+        let folders: Vec<std::path::PathBuf> = (0..50)
+            .map(|at| {
+                let folder = scratch.0.join(format!("undated {at}"));
+                scratch.file(&format!("undated {at}/draft.txt"), None);
+                folder
+            })
+            .collect();
+        let used = UsedDates::default();
+        used.seeded_from(&[(&dated, 5.0)]);
+        for folder in &folders {
+            used.forget(folder, false);
+        }
+        used.forget(&scratch.0.join("dated"), false);
+        settled(&used);
+        assert_eq!(used.kept().by_folder.len(), 1);
+        assert_eq!(used.kept().count, 2);
+        assert_eq!(known(&used, &dated), Some(Some(5.0)));
+        let draft = folders[7].join("draft.txt");
+        assert_eq!(known(&used, draft.to_str().unwrap()), Some(None));
+    }
+
+    #[test]
+    fn the_size_of_the_dates_counts_what_waits_to_be_read() {
+        let used = UsedDates::default();
+        used.seeded_from(&[("/elsewhere/report.txt", 1.0)]);
+        used.shared.work().reading = true;
+        let empty = used.bytes();
+        for at in 0..10_000 {
+            used.forget(Path::new(&format!("/nowhere/folder {at}")), false);
+        }
+        let waiting = used.bytes();
+        assert!(waiting >= empty + 10_000 * 100, "{empty} then {waiting}");
+        work_through(&used.shared);
+        assert!(
+            used.bytes() < waiting / 4,
+            "{waiting} then {}",
+            used.bytes()
+        );
     }
 
     #[test]
