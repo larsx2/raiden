@@ -23,7 +23,7 @@ use core_foundation::runloop::{
 use core_foundation::string::{CFString, CFStringRef};
 use raiden_core::files;
 use raiden_core::names::{Hit, Look, Names, Stamp};
-use raiden_core::protected::Folder;
+use raiden_core::protected::{self, Folder, same_place};
 
 use crate::used::UsedDates;
 
@@ -216,9 +216,11 @@ impl Index {
             if !withholding.is_empty() {
                 let mut more = blocked.to_vec();
                 for folder in &withholding {
-                    let folder = folder.to_string_lossy();
-                    if !more.iter().any(|known| *known == folder) {
-                        more.push(folder.into_owned());
+                    if !more
+                        .iter()
+                        .any(|known| same_place(Path::new(known), folder))
+                    {
+                        more.push(folder.to_string_lossy().into_owned());
                     }
                 }
                 blocked = more.into();
@@ -316,7 +318,7 @@ impl Index {
         let withholding = self.withholding();
         let mut withheld = self.applied_withheld();
         for folder in withholding {
-            if !withheld.contains(&folder) {
+            if !withheld.iter().any(|kept| same_place(kept, &folder)) {
                 withheld.push(folder);
             }
         }
@@ -326,6 +328,10 @@ impl Index {
     fn applied_withheld(&self) -> Vec<PathBuf> {
         self.with(|names| names.withheld().to_vec())
             .unwrap_or_default()
+    }
+
+    fn withheld_as_listed(&self) -> Vec<PathBuf> {
+        self.with(Names::withheld_as_listed).unwrap_or_default()
     }
 
     fn block(&self, path: &Path) {
@@ -736,6 +742,9 @@ impl Watch {
             Root::Drive => files::icloud_drive(&self.home),
         };
         for (path, deep) in merged(events, &self.home, &root_path, lost_since) {
+            if root == Root::Home && path == Path::new(&self.home) {
+                self.look_at_exclusions_soon();
+            }
             match deep {
                 None => self.changed |= self.index.refresh(&path, None, Dates::Forget),
                 Some(since) => {
@@ -1001,13 +1010,13 @@ impl Watch {
     }
 
     fn begin(&mut self) -> bool {
-        let withheld = self.index.applied_withheld();
+        let withheld = self.index.withheld_as_listed();
         self.excluded = excluded_from_home(&self.home, &withheld);
         if !self.start_stream(Root::Home, self.stamp.home) {
             return false;
         }
         let drive = PathBuf::from(files::icloud_drive(&self.home));
-        if withheld.contains(&drive) {
+        if withheld.iter().any(|kept| same_place(kept, &drive)) {
             self.drive_watched = false;
             self.replaying[Root::Drive.at()] = false;
         } else if !self.start_stream(Root::Drive, self.stamp.drive) {
@@ -1041,6 +1050,7 @@ impl Watch {
             }
             return;
         }
+        self.leave_out_withheld();
         let mut last = HashMap::new();
         for (at, (folder, _)) in wanted.iter().enumerate() {
             last.insert(folder.clone(), at);
@@ -1064,16 +1074,17 @@ impl Watch {
 
     fn withhold(&mut self, folder: &Path) {
         if let Some(pass) = self.pass.as_mut() {
-            pass.waiting.retain(|waiting| !waiting.starts_with(folder));
+            pass.waiting
+                .retain(|waiting| !protected::inside(waiting, folder));
         }
         for held in &mut self.held {
-            held.retain(|waiting, _| !waiting.starts_with(folder));
+            held.retain(|waiting, _| !protected::inside(waiting, folder));
         }
         self.index.used.withhold(folder);
         self.index.change(|names| names.withhold(folder));
         self.index.withheld_now(folder);
         self.changed = true;
-        if folder == Path::new(&files::icloud_drive(&self.home)) {
+        if same_place(folder, Path::new(&files::icloud_drive(&self.home))) {
             self.retire(Root::Drive);
             self.drive_watched = false;
             self.replaying[Root::Drive.at()] = false;
@@ -1088,7 +1099,7 @@ impl Watch {
         self.index.used.allow(folder);
         self.leave_out_withheld();
         let drive = files::icloud_drive(&self.home);
-        if folder == Path::new(&drive) && self.streams[Root::Drive.at()].is_null() {
+        if same_place(folder, Path::new(&drive)) && self.streams[Root::Drive.at()].is_null() {
             let now = unsafe { FSEventsGetCurrentEventId() };
             if self.start_stream(Root::Drive, now) {
                 self.stamp.drive = now;
@@ -1102,8 +1113,14 @@ impl Watch {
         self.changed |= self.index.refresh(folder, None, Dates::Forget);
     }
 
+    fn look_at_exclusions_soon(&self) {
+        if !self.source.is_null() {
+            unsafe { CFRunLoopSourceSignal(self.source) };
+        }
+    }
+
     fn leave_out_withheld(&mut self) {
-        let excluded = excluded_from_home(&self.home, &self.index.applied_withheld());
+        let excluded = excluded_from_home(&self.home, &self.index.withheld_as_listed());
         if excluded == self.excluded || self.streams[Root::Home.at()].is_null() {
             return;
         }

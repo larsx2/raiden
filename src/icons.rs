@@ -8,6 +8,7 @@ use objc2::rc::Retained;
 use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSImage, NSWorkspace};
 use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize, NSString};
 use objc2_uniform_type_identifiers::UTType;
+use raiden_core::protected::{inside, same_place};
 
 const SIZE: f64 = 64.0;
 const ANY_ITEM: &str = raiden_core::files::ANY_ITEM;
@@ -31,10 +32,10 @@ fn drawn<'a>(key: &'a str, withheld: &[PathBuf]) -> Drawn<'a> {
     }
     let path = Path::new(key);
     let name = key.rsplit('/').next().unwrap_or(key);
-    if withheld.iter().any(|folder| path == folder) {
+    if withheld.iter().any(|folder| same_place(path, folder)) {
         return Drawn::Kind(special_folder(name));
     }
-    if !withheld.iter().any(|folder| path.starts_with(folder)) {
+    if !withheld.iter().any(|folder| inside(path, folder)) {
         return Drawn::File(key);
     }
     match name.rsplit_once('.') {
@@ -137,6 +138,14 @@ mod tests {
         assert_eq!(
             drawn("/Users/me/Desktop copy/a", &withheld),
             Drawn::File("/Users/me/Desktop copy/a")
+        );
+        assert_eq!(
+            drawn("/Users/me/desktop/Invoice.PDF", &withheld),
+            Drawn::Extension("PDF")
+        );
+        assert_ne!(
+            drawn("/Users/me/DESKTOP", &withheld),
+            Drawn::File("/Users/me/DESKTOP")
         );
     }
 

@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use raiden_core::files;
+use raiden_core::protected::{self, same_place};
 
 pub const LAST_USED: &CStr = c"com.apple.lastuseddate#PS";
 const SECONDS_FROM_1970_TO_2001: f64 = 978_307_200.0;
@@ -45,6 +46,10 @@ fn split(path: &str) -> (&str, &str) {
 fn under(path: &str, folder: &str) -> bool {
     path.strip_prefix(folder)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+fn held_back(path: &str, folder: &str) -> bool {
+    protected::inside(Path::new(path), Path::new(folder))
 }
 
 fn named(name: &str) -> u64 {
@@ -295,7 +300,7 @@ fn read_folder(shared: &Shared, folder: &str, skip: &[String], home: &str) {
             continue;
         };
         let path = format!("{folder}/{name}");
-        if !files::listed(&name, folder == home) || skip.iter().any(|kept| under(&path, kept)) {
+        if !files::listed(&name, folder == home) || skip.iter().any(|kept| held_back(&path, kept)) {
             continue;
         }
         names.push((named(&name), stored(last_used(&path))));
@@ -340,7 +345,7 @@ fn seed(shared: &Shared, roots: &[String]) {
 
 impl Work {
     fn withholds(&self, path: &str) -> bool {
-        self.withheld.iter().any(|folder| under(path, folder))
+        self.withheld.iter().any(|folder| held_back(path, folder))
     }
 
     fn next(&mut self) -> Option<(Job, Vec<String>)> {
@@ -366,7 +371,7 @@ impl Work {
                 Job::Read(folder) => self
                     .withheld
                     .iter()
-                    .filter(|kept| split(kept).0 == folder)
+                    .filter(|kept| same_place(Path::new(split(kept).0), Path::new(folder)))
                     .cloned()
                     .collect(),
                 Job::Seed(_) => Vec::new(),
@@ -475,7 +480,7 @@ impl UsedDates {
             }
             work.withheld
                 .iter()
-                .filter(|kept| split(kept).0 == folder)
+                .filter(|kept| same_place(Path::new(split(kept).0), Path::new(folder)))
                 .cloned()
                 .collect()
         };
@@ -503,17 +508,21 @@ impl UsedDates {
             waiting, queued, ..
         } = &mut *work;
         waiting.retain_mut(|job| match job {
-            Job::Read(inside) if under(inside, &folder) => {
+            Job::Read(inside) if held_back(inside, &folder) => {
                 queued.remove(inside.as_str());
                 false
             }
             Job::Read(_) => true,
             Job::Seed(roots) => {
-                roots.retain(|root| !under(root, &folder));
+                roots.retain(|root| !held_back(root, &folder));
                 !roots.is_empty()
             }
         });
-        if !work.withheld.contains(&folder) {
+        if !work
+            .withheld
+            .iter()
+            .any(|kept| same_place(Path::new(kept), Path::new(&folder)))
+        {
             work.withheld.push(folder);
         }
     }
@@ -523,7 +532,10 @@ impl UsedDates {
             return;
         };
         let folder = folder.trim_end_matches('/');
-        self.shared.work().withheld.retain(|kept| kept != folder);
+        self.shared
+            .work()
+            .withheld
+            .retain(|kept| !same_place(Path::new(kept), Path::new(folder)));
     }
 
     pub fn start_over(&self, home: Option<&str>) {
@@ -1059,6 +1071,25 @@ mod tests {
         assert_eq!(known(&used, &notes), Some(Some(7.0)));
         assert_eq!(known(&used, &desktop), Some(Some(3.0)));
         assert_eq!(known(&used, &shot), Some(Some(3.0)));
+        assert_eq!(reads.reads(), 0, "something inside Desktop was read");
+    }
+
+    #[test]
+    fn a_withheld_folder_named_in_another_case_is_never_read() {
+        let scratch = Scratch::new("withheld-case");
+        let desktop = scratch.0.join("Desktop");
+        scratch.file("Desktop/Shots/shot.png", Some(EPOCH + 9));
+        let notes = scratch.file("notes.md", Some(EPOCH + 7));
+        let reads = raiden_core::reads::Watch::new(&desktop);
+        let used = UsedDates::default();
+        used.start_over(scratch.0.to_str());
+        settled(&used);
+        used.withhold(&scratch.0.join("DESKTOP"));
+        used.forget(&desktop.join("Shots"), false);
+        used.forget(&desktop, true);
+        used.forget(&scratch.0, false);
+        settled(&used);
+        assert_eq!(known(&used, &notes), Some(Some(7.0)));
         assert_eq!(reads.reads(), 0, "something inside Desktop was read");
     }
 }

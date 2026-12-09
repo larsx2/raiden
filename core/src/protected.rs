@@ -1,4 +1,6 @@
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+
+use unicode_normalization::UnicodeNormalization;
 
 use crate::files;
 
@@ -102,6 +104,55 @@ pub fn withheld(home: &str, allowed: Option<&[Folder]>, full_disk: bool) -> Vec<
         .filter(|folder| !allowed.unwrap_or_default().contains(folder))
         .flat_map(|folder| folder.paths(home))
         .collect()
+}
+
+pub(crate) fn loosely(name: &str) -> String {
+    name.nfc().flat_map(char::to_lowercase).collect()
+}
+
+fn same_part(a: Component, b: Component) -> bool {
+    if a == b {
+        return true;
+    }
+    match (a.as_os_str().to_str(), b.as_os_str().to_str()) {
+        (Some(a), Some(b)) if a.is_ascii() && b.is_ascii() => a.eq_ignore_ascii_case(b),
+        (Some(a), Some(b)) => loosely(a) == loosely(b),
+        _ => false,
+    }
+}
+
+/// ```
+/// use std::path::Path;
+/// use raiden_core::protected::same_place;
+/// assert!(same_place(Path::new("/Users/me/documents"), Path::new("/Users/me/Documents/")));
+/// assert!(same_place(Path::new("/Users/me/Cafe\u{301}"), Path::new("/Users/me/CAFÉ")));
+/// assert!(!same_place(Path::new("/Users/me/Documents 2"), Path::new("/Users/me/Documents")));
+/// ```
+pub fn same_place(a: &Path, b: &Path) -> bool {
+    let (mut a, mut b) = (a.components(), b.components());
+    loop {
+        match (a.next_back(), b.next_back()) {
+            (None, None) => return true,
+            (Some(a), Some(b)) if same_part(a, b) => {}
+            _ => return false,
+        }
+    }
+}
+
+/// ```
+/// use std::path::Path;
+/// use raiden_core::protected::inside;
+/// let documents = Path::new("/Users/me/Documents");
+/// assert!(inside(Path::new("/Users/me/DOCUMENTS/Taxes/return.pdf"), documents));
+/// assert!(inside(Path::new("/Users/me/documents"), documents));
+/// assert!(!inside(Path::new("/Users/me/Documents copy/a.txt"), documents));
+/// assert!(!inside(Path::new("/Users/me"), documents));
+/// ```
+pub fn inside(path: &Path, folder: &Path) -> bool {
+    let mut path = path.components();
+    folder
+        .components()
+        .all(|part| path.next().is_some_and(|own| same_part(own, part)))
 }
 
 pub fn full_disk_access(home: &Path) -> bool {
