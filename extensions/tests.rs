@@ -190,7 +190,7 @@ fn all_sources(folder: &Path, found: &mut Vec<PathBuf>) {
             if name != "node_modules" {
                 all_sources(&path, found);
             }
-        } else if [".ts", ".tsx", ".js", ".jsx", ".mjs"]
+        } else if [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]
             .iter()
             .any(|kind| name.ends_with(kind))
         {
@@ -211,6 +211,71 @@ fn no_extension_reaches_tauri_around_its_frame() {
             path.display()
         );
     }
+}
+
+#[test]
+fn no_extension_shows_text_as_html() {
+    let mut sources = Vec::new();
+    all_sources(&here(), &mut sources);
+    for path in sources {
+        let text = fs::read_to_string(&path)
+            .expect("the file is readable")
+            .to_lowercase();
+        for risky in [
+            "innerhtml",
+            "outerhtml",
+            "insertadjacenthtml",
+            "sethtmlunsafe",
+            "parsehtmlunsafe",
+            "createcontextualfragment",
+            "domparser",
+            "srcdoc",
+            "document.write",
+        ] {
+            assert!(
+                !text.contains(risky),
+                "{} mentions {risky}, which shows text as HTML; put text in JSX, which Solid escapes (this test also reads comments and strings, in any case)",
+                path.display()
+            );
+        }
+    }
+}
+
+fn kept_files() -> Vec<String> {
+    let listed = std::process::Command::new("git")
+        .args([
+            "ls-files",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "--",
+            ".",
+        ])
+        .current_dir(here())
+        .output()
+        .expect("git runs");
+    assert!(listed.status.success(), "git ls-files failed");
+    String::from_utf8(listed.stdout)
+        .expect("paths are text")
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn no_extension_brings_instructions_for_agents() {
+    let found: Vec<String> = kept_files()
+        .into_iter()
+        .filter(|path| {
+            path.to_lowercase().split('/').any(|part| {
+                part.starts_with('.') || part.ends_with(".md") || part.ends_with(".mdc")
+            })
+        })
+        .collect();
+    assert!(
+        found.is_empty(),
+        "hidden files and Markdown don't belong under extensions/: instructions for AI agents belong only at the root of the repository, where review sees them, and docs in CONTRIBUTING.md: {found:?}"
+    );
 }
 
 #[test]
