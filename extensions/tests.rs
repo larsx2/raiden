@@ -242,7 +242,15 @@ fn no_extension_shows_text_as_html() {
 }
 
 fn kept_files() -> Vec<String> {
-    let listed = std::process::Command::new("git")
+    let local = std::process::Command::new("git")
+        .args(["rev-parse", "--local-env-vars"])
+        .output()
+        .expect("git runs");
+    let mut git = std::process::Command::new("git");
+    for name in String::from_utf8_lossy(&local.stdout).lines() {
+        git.env_remove(name);
+    }
+    let listed = git
         .args([
             "ls-files",
             "--cached",
