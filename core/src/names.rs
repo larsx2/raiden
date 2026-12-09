@@ -3,7 +3,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirEntryExt, MetadataExt};
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
 use memchr::memmem;
@@ -422,6 +422,17 @@ impl Names {
     pub fn tracks(&self, path: &Path) -> bool {
         let found = self.locate(path);
         found != NONE && Path::new(&self.path(found)) == path
+    }
+
+    pub fn folders_in(&self, path: &Path) -> Vec<PathBuf> {
+        let found = self.locate(path);
+        if found == NONE || Path::new(&self.path(found)) != path {
+            return Vec::new();
+        }
+        self.children(found)
+            .filter(|child| self.kind(*child) == Kind::Folder && files::opened(self.name(*child)))
+            .map(|child| path.join(self.name(child)))
+            .collect()
     }
 
     fn locate(&self, path: &Path) -> u32 {
@@ -1616,6 +1627,21 @@ mod tests {
         names.block(&documents);
         names.block(&home.0.join("Documents/not-there"));
         assert_eq!(names.blocked(), [documents.to_str().unwrap()]);
+    }
+
+    #[test]
+    fn a_folder_lists_only_the_folders_inside_it_that_are_read() {
+        let home = Home::new("folders-in");
+        home.file("Code/app/src/main.rs");
+        home.file("Code/app/node_modules/x/index.js");
+        home.file("Code/notes.md");
+        let names = Names::build(home.path());
+        let mut inside = names.folders_in(&home.0.join("Code/app"));
+        inside.sort();
+        assert_eq!(inside, [home.0.join("Code/app/src")]);
+        assert_eq!(names.folders_in(&home.0), [home.0.join("Code")]);
+        assert!(names.folders_in(&home.0.join("Code/notes.md")).is_empty());
+        assert!(names.folders_in(&home.0.join("Elsewhere")).is_empty());
     }
 
     #[test]

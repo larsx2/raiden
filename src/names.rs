@@ -1,16 +1,22 @@
-use std::collections::HashMap;
-use std::ffi::{CStr, c_char, c_void};
+use std::collections::{HashMap, HashSet};
+use std::ffi::{CStr, c_char, c_int, c_void};
 use std::fs::File;
-use std::io::{BufReader, BufWriter, Write as _};
+use std::io::{BufReader, Write as _};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
 use core_foundation::array::{CFArray, CFArrayRef};
 use core_foundation::base::{CFAllocatorRef, CFTypeRef, TCFType};
-use core_foundation::runloop::{CFRunLoop, CFRunLoopRef, kCFRunLoopDefaultMode};
+use core_foundation::date::CFAbsoluteTimeGetCurrent;
+use core_foundation::runloop::{
+    CFRunLoop, CFRunLoopRef, CFRunLoopTimer, CFRunLoopTimerContext, CFRunLoopTimerInvalidate,
+    CFRunLoopTimerRef, CFRunLoopTimerSetNextFireDate, kCFRunLoopDefaultMode,
+};
 use core_foundation::string::{CFString, CFStringRef};
 use raiden_core::files;
 use raiden_core::names::{Hit, Names, Stamp};
@@ -19,12 +25,24 @@ type StreamRef = *mut c_void;
 
 const SINCE_NOW: u64 = u64::MAX;
 const LATENCY: f64 = 1.0;
-const SAVED_AT_MOST_EVERY: Duration = Duration::from_secs(10 * 60);
+const SAVED_AT_MOST_EVERY: Duration = Duration::from_secs(60 * 60);
+const CAUGHT_UP_AT_MOST_EVERY: Duration = Duration::from_secs(30);
+const SLICE: Duration = Duration::from_millis(50);
+const BETWEEN_SLICES: Duration = Duration::from_millis(5);
+const LOOKED_AT_EVERY: Duration = Duration::from_secs(60 * 60);
 const MOST_EXCLUDED: usize = 8;
+const NO_DEFER: u32 = 0x0000_0002;
 const WATCH_ROOT: u32 = 0x0000_0004;
 const SLACK: Duration = Duration::from_secs(10);
 const SWEPT_EVERY: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+const SWEPT_AT_NIGHT_AFTER: Duration = Duration::from_secs(6 * 24 * 60 * 60);
+const NIGHT: std::ops::Range<i32> = 2..5;
 const PROTECTED: [&str; 3] = ["Desktop", "Documents", "Downloads"];
+const THREAD: &str = "file index";
+
+const MATERIALIZE_DATALESS_FILES: c_int = 3;
+const THIS_THREAD: c_int = 1;
+const MATERIALIZE_OFF: c_int = 1;
 
 const MUST_SCAN_SUBDIRS: u32 = 0x0000_0001;
 const USER_DROPPED: u32 = 0x0000_0002;
@@ -63,6 +81,9 @@ unsafe extern "C" {
         mode: CFStringRef,
     );
     fn FSEventStreamStart(stream: StreamRef) -> u8;
+    fn FSEventStreamStop(stream: StreamRef);
+    fn FSEventStreamInvalidate(stream: StreamRef);
+    fn FSEventStreamRelease(stream: StreamRef);
     fn FSEventsGetCurrentEventId() -> u64;
     fn FSEventsCopyUUIDForDevice(device: libc::dev_t) -> CFTypeRef;
 }
@@ -70,6 +91,10 @@ unsafe extern "C" {
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
     fn CFUUIDCreateString(allocator: CFAllocatorRef, uuid: CFTypeRef) -> CFStringRef;
+}
+
+unsafe extern "C" {
+    fn setiopolicy_np(kind: c_int, scope: c_int, policy: c_int) -> c_int;
 }
 
 #[derive(Default)]
@@ -109,9 +134,16 @@ impl Index {
         self.caught_up.load(Ordering::Relaxed)
     }
 
-    fn tracks(&self, path: &Path) -> bool {
+    fn folders_in(&self, path: &Path) -> Vec<PathBuf> {
         let names = self.names.read().unwrap_or_else(PoisonError::into_inner);
-        names.as_ref().is_some_and(|names| names.tracks(path))
+        names
+            .as_ref()
+            .map_or_else(Vec::new, |names| names.folders_in(path))
+    }
+
+    fn blocked(&self) -> Vec<String> {
+        let names = self.names.read().unwrap_or_else(PoisonError::into_inner);
+        names.as_ref().map_or_else(Vec::new, Names::blocked)
     }
 
     fn block(&self, path: &Path) {
@@ -137,39 +169,41 @@ impl Index {
         names.as_mut().is_some_and(|names| names.apply(changes))
     }
 
-    fn save(&self, stamp: &Stamp, to: &Path) -> bool {
+    fn snapshot(&self, stamp: &Stamp) -> Option<Vec<u8>> {
         let names = self.names.read().unwrap_or_else(PoisonError::into_inner);
-        let Some(names) = names.as_ref() else {
-            return false;
-        };
-        match write(names, stamp, to) {
-            Ok(()) => true,
-            Err(error) => {
-                eprintln!("Raiden could not save its file index: {error}");
-                false
-            }
+        let mut bytes = Vec::new();
+        names.as_ref()?.write(stamp, &mut bytes).ok()?;
+        Some(bytes)
+    }
+
+    fn save(&self, stamp: &Stamp, to: &Path) -> bool {
+        self.snapshot(stamp).is_some_and(|bytes| stored(&bytes, to))
+    }
+}
+
+fn stored(bytes: &[u8], to: &Path) -> bool {
+    match put(bytes, to) {
+        Ok(()) => true,
+        Err(error) => {
+            eprintln!("Raiden could not save its file index: {error}");
+            false
         }
     }
 }
 
-fn write(names: &Names, stamp: &Stamp, to: &Path) -> std::io::Result<()> {
+fn put(bytes: &[u8], to: &Path) -> std::io::Result<()> {
     if let Some(folder) = to.parent() {
         std::fs::create_dir_all(folder)?;
     }
     let writing = to.with_extension("writing");
-    let mut out = BufWriter::new(
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&writing)?,
-    );
-    names.write(stamp, &mut out)?;
-    out.flush()?;
-    out.into_inner()
-        .map_err(std::io::IntoInnerError::into_error)?
-        .sync_all()?;
+    let mut out = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&writing)?;
+    out.write_all(bytes)?;
+    out.sync_all()?;
     std::fs::rename(writing, to)
 }
 
@@ -197,13 +231,15 @@ fn protected_among(home: &str, blocked: Vec<String>) -> Vec<String> {
         .collect()
 }
 
-fn read(from: &Path, home: &str, history: &str) -> Option<(Names, Stamp)> {
+fn read(from: &Path, home: &str, history: &str, now: u64) -> Option<(Names, Stamp)> {
     let (names, stamp) = Names::read(BufReader::new(File::open(from).ok()?)).ok()?;
     let current = names.home() == home.trim_end_matches('/')
         && !history.is_empty()
         && stamp.history == history
         && stamp.home > 0
         && stamp.drive > 0
+        && stamp.home <= now
+        && stamp.drive <= now
         && stamp.at > 0
         && SystemTime::UNIX_EPOCH
             .checked_add(Duration::from_secs(stamp.at))
@@ -247,28 +283,39 @@ fn mark_swept(saved_to: &Path, at: SystemTime) {
     }
 }
 
-fn due(swept_at: SystemTime) -> bool {
-    match swept_at.elapsed() {
-        Ok(since) => since >= SWEPT_EVERY,
+fn due(swept_at: SystemTime, now: SystemTime, hour: i32) -> bool {
+    match now.duration_since(swept_at) {
+        Ok(since) => {
+            since >= SWEPT_EVERY || (since >= SWEPT_AT_NIGHT_AFTER && NIGHT.contains(&hour))
+        }
         Err(_) => true,
     }
 }
 
-fn folders_in(root: &Path) -> Vec<PathBuf> {
-    std::fs::read_dir(root)
-        .map(|entries| {
-            entries
-                .flatten()
-                .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-                .map(|entry| entry.path())
-                .collect()
-        })
-        .unwrap_or_default()
+fn local_hour(at: SystemTime) -> i32 {
+    let Ok(at) = libc::time_t::try_from(seconds(at)) else {
+        return 0;
+    };
+    let mut local: libc::tm = unsafe { std::mem::zeroed() };
+    if unsafe { libc::localtime_r(&raw const at, &raw mut local) }.is_null() {
+        return 0;
+    }
+    local.tm_hour
 }
 
 fn run_in_background() {
     unsafe {
         libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_BACKGROUND, 0);
+    }
+}
+
+fn never_download() {
+    let set = unsafe { setiopolicy_np(MATERIALIZE_DATALESS_FILES, THIS_THREAD, MATERIALIZE_OFF) };
+    if set != 0 {
+        eprintln!(
+            "Raiden could not keep its file index from downloading iCloud files: {}",
+            std::io::Error::last_os_error()
+        );
     }
 }
 
@@ -278,20 +325,6 @@ enum Root {
     Drive,
 }
 
-struct Watch {
-    index: Arc<Index>,
-    home: String,
-    drive_stream: StreamRef,
-    saved_to: PathBuf,
-    stamp: Stamp,
-    heard_at: [SystemTime; 2],
-    replaying: [bool; 2],
-    saved_at: Instant,
-    changed: bool,
-    swept_at: SystemTime,
-    drive_watched: bool,
-}
-
 impl Root {
     fn at(self) -> usize {
         match self {
@@ -299,6 +332,63 @@ impl Root {
             Self::Drive => 1,
         }
     }
+
+    fn flags(self) -> u32 {
+        match self {
+            Self::Home => NO_DEFER,
+            Self::Drive => NO_DEFER | WATCH_ROOT,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    Everything,
+    ChangedSince(SystemTime),
+}
+
+struct Pass {
+    reading: Reading,
+    waiting: Vec<PathBuf>,
+    blocked: HashSet<PathBuf>,
+}
+
+impl Pass {
+    fn wants(&self, folder: &Path) -> bool {
+        match self.reading {
+            Reading::Everything => true,
+            Reading::ChangedSince(since) => {
+                self.blocked.contains(folder)
+                    || std::fs::metadata(folder)
+                        .and_then(|found| found.modified())
+                        .ok()
+                        .is_none_or(|modified| modified >= since)
+            }
+        }
+    }
+}
+
+struct Watch {
+    index: Arc<Index>,
+    home: String,
+    streams: [StreamRef; 2],
+    timer: CFRunLoopTimerRef,
+    saved_to: PathBuf,
+    stamp: Stamp,
+    heard_at: [SystemTime; 2],
+    replaying: [bool; 2],
+    held: [HashMap<PathBuf, SystemTime>; 2],
+    caught_up_at: [Option<Instant>; 2],
+    launched_from: Option<SystemTime>,
+    pass: Option<Pass>,
+    slice: Duration,
+    saved_at: Instant,
+    saving: Option<JoinHandle<()>>,
+    changed: bool,
+    swept_at: SystemTime,
+    hour_of: fn(SystemTime) -> i32,
+    drive_watched: bool,
+    stopped: bool,
 }
 
 fn seconds(at: SystemTime) -> u64 {
@@ -341,6 +431,34 @@ fn merged(
 }
 
 impl Watch {
+    fn new(index: Arc<Index>, home: &str, saved_to: PathBuf, stamp: Stamp) -> Self {
+        let heard_at = SystemTime::UNIX_EPOCH
+            .checked_add(Duration::from_secs(stamp.at))
+            .unwrap_or(SystemTime::UNIX_EPOCH);
+        Self {
+            index,
+            home: home.to_owned(),
+            streams: [std::ptr::null_mut(); 2],
+            timer: std::ptr::null_mut(),
+            saved_to,
+            stamp,
+            heard_at: [heard_at; 2],
+            replaying: [true; 2],
+            held: [HashMap::new(), HashMap::new()],
+            caught_up_at: [None; 2],
+            launched_from: None,
+            pass: None,
+            slice: SLICE,
+            saved_at: Instant::now(),
+            saving: None,
+            changed: false,
+            swept_at: SystemTime::now(),
+            hour_of: local_hour,
+            drive_watched: true,
+            stopped: false,
+        }
+    }
+
     fn took_in(&mut self, root: Root, events: &[(String, u32, u64)]) {
         let heard_at = SystemTime::now();
         let settled = if self.replaying[root.at()] {
@@ -349,8 +467,12 @@ impl Watch {
             self.heard_at[root.at()]
         };
         let lost_since = settled.checked_sub(SLACK).unwrap_or(SystemTime::UNIX_EPOCH);
+        let mut replayed = false;
+        let mut lost = false;
         for (_, flags, event) in events {
+            lost |= flags & LOST_TRACK != 0;
             if flags & HISTORY_DONE != 0 {
+                replayed |= self.replaying[root.at()];
                 self.replaying[root.at()] = false;
             }
             if flags & HISTORY_DONE != 0 || *event == 0 {
@@ -366,15 +488,23 @@ impl Watch {
             Root::Drive => files::icloud_drive(&self.home),
         };
         for (path, deep) in merged(events, &self.home, &root_path, lost_since) {
-            self.changed |= self.index.refresh(&path, deep);
+            match deep {
+                None => self.changed |= self.index.refresh(&path, None),
+                Some(since) => {
+                    let held = self.held[root.at()].entry(path).or_insert(since);
+                    *held = (*held).min(since);
+                }
+            }
         }
-        if !self.replaying[Root::Home.at()] && due(self.swept_at) {
-            self.sweep();
+        self.catch_up(root);
+        if lost {
+            self.sweep_soon();
+        }
+        if replayed && root == Root::Home {
+            self.launched();
         }
         self.heard_at[root.at()] = heard_at;
-        if self.changed && self.saved_at.elapsed() >= SAVED_AT_MOST_EVERY {
-            self.save();
-        }
+        self.look_around();
         if !self.replaying[Root::Home.at()]
             && (!self.replaying[Root::Drive.at()] || !self.drive_watched)
         {
@@ -382,33 +512,215 @@ impl Watch {
         }
     }
 
-    fn sweep(&mut self) {
-        let mut roots = vec![self.home.clone()];
-        if self.drive_watched {
-            roots.push(files::icloud_drive(&self.home));
+    fn turn(&mut self) {
+        self.catch_up(Root::Home);
+        self.catch_up(Root::Drive);
+        self.read_a_slice();
+        self.look_around();
+    }
+
+    fn may_catch_up(&self, root: Root) -> bool {
+        self.caught_up_at[root.at()].is_none_or(|at| at.elapsed() >= CAUGHT_UP_AT_MOST_EVERY)
+    }
+
+    fn catch_up(&mut self, root: Root) {
+        if self.held[root.at()].is_empty() || !self.may_catch_up(root) {
+            return;
         }
-        for root in roots {
-            let root = Path::new(&root);
-            self.changed |= self.index.refresh(root, None);
-            for folder in folders_in(root) {
-                if self.index.tracks(&folder) {
-                    self.changed |= self.index.refresh(&folder, Some(SystemTime::UNIX_EPOCH));
-                }
-            }
-        }
-        self.swept_at = SystemTime::now();
-        if self.save() {
-            mark_swept(&self.saved_to, self.swept_at);
+        self.caught_up_at[root.at()] = Some(Instant::now());
+        for (path, since) in std::mem::take(&mut self.held[root.at()]) {
+            self.changed |= self.index.refresh(&path, Some(since));
         }
     }
 
-    fn save(&mut self) -> bool {
-        self.stamp.at = seconds(self.heard_at[0].min(self.heard_at[1]));
-        let saved = self.index.save(&self.stamp, &self.saved_to);
+    fn sweep_soon(&mut self) {
+        let Some(soon) = SystemTime::now().checked_sub(SWEPT_AT_NIGHT_AFTER) else {
+            return;
+        };
+        if self.swept_at > soon {
+            self.swept_at = soon;
+            mark_swept(&self.saved_to, soon);
+        }
+    }
+
+    fn due(&self) -> bool {
+        let now = SystemTime::now();
+        due(self.swept_at, now, (self.hour_of)(now))
+    }
+
+    fn launched(&mut self) {
+        let Some(saved_at) = self.launched_from.take() else {
+            return;
+        };
+        if self.pass.is_some() {
+            return;
+        }
+        let reading = if self.due() {
+            Reading::Everything
+        } else {
+            Reading::ChangedSince(
+                saved_at
+                    .checked_sub(SLACK)
+                    .unwrap_or(SystemTime::UNIX_EPOCH),
+            )
+        };
+        self.read_again(reading);
+    }
+
+    fn look_around(&mut self) {
+        if self.pass.is_none() && !self.replaying[Root::Home.at()] && self.due() {
+            self.read_again(Reading::Everything);
+        }
+        if self.changed && self.saved_at.elapsed() >= SAVED_AT_MOST_EVERY {
+            self.save(None);
+        }
+    }
+
+    fn read_again(&mut self, reading: Reading) {
+        let mut waiting = Vec::new();
+        if self.drive_watched {
+            waiting.push(PathBuf::from(files::icloud_drive(&self.home)));
+        }
+        waiting.push(PathBuf::from(&self.home));
+        let blocked = match reading {
+            Reading::Everything => HashSet::new(),
+            Reading::ChangedSince(_) => self
+                .index
+                .blocked()
+                .into_iter()
+                .map(PathBuf::from)
+                .collect(),
+        };
+        self.pass = Some(Pass {
+            reading,
+            waiting,
+            blocked,
+        });
+    }
+
+    fn read_a_slice(&mut self) {
+        let Some(pass) = self.pass.as_mut() else {
+            return;
+        };
+        let started = Instant::now();
+        while let Some(folder) = pass.waiting.pop() {
+            if pass.wants(&folder) {
+                self.changed |= self.index.refresh(&folder, None);
+            }
+            pass.waiting.extend(self.index.folders_in(&folder));
+            if started.elapsed() >= self.slice {
+                break;
+            }
+        }
+        if !pass.waiting.is_empty() {
+            return;
+        }
+        let reading = pass.reading;
+        self.pass = None;
+        match reading {
+            Reading::Everything => {
+                self.swept_at = SystemTime::now();
+                self.save(Some(self.swept_at));
+            }
+            Reading::ChangedSince(_) => self.save(None),
+        }
+    }
+
+    fn wait(&self) -> Duration {
+        if self.pass.is_some() {
+            return BETWEEN_SLICES;
+        }
+        [Root::Home, Root::Drive]
+            .into_iter()
+            .filter(|root| !self.held[root.at()].is_empty())
+            .map(|root| {
+                self.caught_up_at[root.at()].map_or(Duration::ZERO, |at| {
+                    CAUGHT_UP_AT_MOST_EVERY.saturating_sub(at.elapsed())
+                })
+            })
+            .fold(LOOKED_AT_EVERY, Duration::min)
+    }
+
+    fn settled_at(&self) -> SystemTime {
+        let held = self.held.iter().flat_map(HashMap::values).copied();
+        let checking = match self.pass.as_ref().map(|pass| pass.reading) {
+            Some(Reading::ChangedSince(since)) => Some(since),
+            _ => None,
+        };
+        held.chain(checking)
+            .fold(self.heard_at[0].min(self.heard_at[1]), SystemTime::min)
+    }
+
+    fn save(&mut self, swept: Option<SystemTime>) {
+        self.stamp.at = seconds(self.settled_at());
         self.saved_at = Instant::now();
         self.changed = false;
-        saved
+        let Some(bytes) = self.index.snapshot(&self.stamp) else {
+            return;
+        };
+        self.saved();
+        let to = self.saved_to.clone();
+        let saving = std::thread::Builder::new()
+            .name(format!("{THREAD} save"))
+            .spawn(move || {
+                run_in_background();
+                if stored(&bytes, &to)
+                    && let Some(at) = swept
+                {
+                    mark_swept(&to, at);
+                }
+            });
+        match saving {
+            Ok(saving) => self.saving = Some(saving),
+            Err(error) => eprintln!("Raiden could not save its file index: {error}"),
+        }
     }
+
+    fn saved(&mut self) {
+        if let Some(saving) = self.saving.take() {
+            let _ = saving.join();
+        }
+    }
+
+    fn stop(&mut self) {
+        self.stopped = true;
+        self.pass = None;
+        self.held = [HashMap::new(), HashMap::new()];
+        self.index.set(None);
+        for stream in self.streams {
+            if !stream.is_null() {
+                unsafe {
+                    FSEventStreamStop(stream);
+                    FSEventStreamInvalidate(stream);
+                }
+            }
+        }
+        if !self.timer.is_null() {
+            unsafe { CFRunLoopTimerInvalidate(self.timer) };
+        }
+    }
+
+    fn wake_later(&self) {
+        if !self.timer.is_null() {
+            let at = unsafe { CFAbsoluteTimeGetCurrent() } + self.wait().as_secs_f64();
+            unsafe { CFRunLoopTimerSetNextFireDate(self.timer, at) };
+        }
+    }
+}
+
+fn guarded(watch: &mut Watch, work: impl FnOnce(&mut Watch)) {
+    if watch.stopped {
+        return;
+    }
+    if catch_unwind(AssertUnwindSafe(|| work(watch))).is_ok() {
+        watch.wake_later();
+        return;
+    }
+    let _ = writeln!(
+        std::io::stderr(),
+        "Raiden's file index failed, so file search uses Spotlight."
+    );
+    watch.stop();
 }
 
 extern "C" fn heard(
@@ -420,26 +732,33 @@ extern "C" fn heard(
     ids: *const u64,
 ) {
     let watch = unsafe { &mut *info.cast::<Watch>() };
-    let paths = unsafe { std::slice::from_raw_parts(paths.cast::<*const c_char>(), count) };
-    let flags = unsafe { std::slice::from_raw_parts(flags, count) };
-    let ids = unsafe { std::slice::from_raw_parts(ids, count) };
-    let events: Vec<(String, u32, u64)> = paths
-        .iter()
-        .zip(flags)
-        .zip(ids)
-        .map(|((path, flags), id)| {
-            let path = unsafe { CStr::from_ptr(*path) }
-                .to_string_lossy()
-                .into_owned();
-            (path, *flags, *id)
-        })
-        .collect();
-    let root = if stream == watch.drive_stream {
-        Root::Drive
-    } else {
-        Root::Home
-    };
-    watch.took_in(root, &events);
+    guarded(watch, |watch| {
+        let paths = unsafe { std::slice::from_raw_parts(paths.cast::<*const c_char>(), count) };
+        let flags = unsafe { std::slice::from_raw_parts(flags, count) };
+        let ids = unsafe { std::slice::from_raw_parts(ids, count) };
+        let events: Vec<(String, u32, u64)> = paths
+            .iter()
+            .zip(flags)
+            .zip(ids)
+            .map(|((path, flags), id)| {
+                let path = unsafe { CStr::from_ptr(*path) }
+                    .to_string_lossy()
+                    .into_owned();
+                (path, *flags, *id)
+            })
+            .collect();
+        let root = if stream == watch.streams[Root::Drive.at()] {
+            Root::Drive
+        } else {
+            Root::Home
+        };
+        watch.took_in(root, &events);
+    });
+}
+
+extern "C" fn ticked(_: CFRunLoopTimerRef, info: *mut c_void) {
+    let watch = unsafe { &mut *info.cast::<Watch>() };
+    guarded(watch, Watch::turn);
 }
 
 fn under(path: &str, folder: &str) -> bool {
@@ -520,23 +839,55 @@ fn follow(watch: Watch) {
     let (home_since, drive_since) = (watch.stamp.home, watch.stamp.drive);
     let watch = Box::into_raw(Box::new(watch));
     let info: *mut c_void = watch.cast();
-    let home_stream = stream(info, &home, home_since, &left_out(&home), 0);
     let drive = files::icloud_drive(&home);
-    let drive_stream = stream(info, &drive, drive_since, &[], WATCH_ROOT);
-    unsafe { (*watch).drive_stream = drive_stream };
-    if !run(home_stream) {
+    let streams = [
+        stream(
+            info,
+            &home,
+            home_since,
+            &left_out(&home),
+            Root::Home.flags(),
+        ),
+        stream(info, &drive, drive_since, &[], Root::Drive.flags()),
+    ];
+    let mut context = CFRunLoopTimerContext {
+        version: 0,
+        info,
+        retain: None,
+        release: None,
+        copyDescription: None,
+    };
+    let every = LOOKED_AT_EVERY.as_secs_f64();
+    let timer = CFRunLoopTimer::new(
+        unsafe { CFAbsoluteTimeGetCurrent() } + every,
+        every,
+        0,
+        0,
+        ticked,
+        &raw mut context,
+    );
+    unsafe {
+        (*watch).streams = streams;
+        (*watch).timer = timer.as_concrete_TypeRef();
+    }
+    if !run(streams[Root::Home.at()]) {
         eprintln!("Raiden could not watch the home folder, so file search uses Spotlight.");
         unsafe { (*watch).index.set(None) };
         return;
     }
-    if !run(drive_stream) {
+    if !run(streams[Root::Drive.at()]) {
         eprintln!("Raiden could not watch iCloud Drive, so Spotlight searches it.");
         unsafe {
             (*watch).drive_watched = false;
             (*watch).index.block(Path::new(&drive));
         }
     }
+    CFRunLoop::get_current().add_timer(&timer, unsafe { kCFRunLoopDefaultMode });
     CFRunLoop::run_current();
+    for stream in streams.into_iter().filter(|stream| !stream.is_null()) {
+        unsafe { FSEventStreamRelease(stream) };
+    }
+    drop(unsafe { Box::from_raw(watch) });
 }
 
 fn recheck_access(names: &mut Names, home: &str) {
@@ -547,13 +898,16 @@ fn recheck_access(names: &mut Names, home: &str) {
 
 fn keep_current(index: &Arc<Index>, home: &str, saved_to: PathBuf) {
     run_in_background();
+    never_download();
     let history = history_of(home);
     let mut swept_at = swept_at(&saved_to);
-    let stamp = match read(&saved_to, home, &history) {
+    let now = unsafe { FSEventsGetCurrentEventId() };
+    let (stamp, launched_from) = match read(&saved_to, home, &history, now) {
         Some((mut names, stamp)) => {
             recheck_access(&mut names, home);
             index.set(Some(names));
-            stamp
+            let saved_at = SystemTime::UNIX_EPOCH + Duration::from_secs(stamp.at);
+            (stamp, Some(saved_at))
         }
         None => {
             let since = unsafe { FSEventsGetCurrentEventId() };
@@ -574,25 +928,25 @@ fn keep_current(index: &Arc<Index>, home: &str, saved_to: PathBuf) {
             if index.save(&stamp, &saved_to) {
                 mark_swept(&saved_to, swept_at);
             }
-            stamp
+            (stamp, None)
         }
     };
-    let heard_at = SystemTime::UNIX_EPOCH
-        .checked_add(Duration::from_secs(stamp.at))
-        .unwrap_or(SystemTime::UNIX_EPOCH);
-    follow(Watch {
-        index: Arc::clone(index),
-        home: home.to_owned(),
-        drive_stream: std::ptr::null_mut(),
-        saved_to,
-        stamp,
-        heard_at: [heard_at; 2],
-        replaying: [true; 2],
-        saved_at: Instant::now(),
-        changed: false,
-        swept_at,
-        drive_watched: true,
-    });
+    let mut watch = Watch::new(Arc::clone(index), home, saved_to, stamp);
+    watch.swept_at = swept_at;
+    watch.launched_from = launched_from;
+    follow(watch);
+}
+
+fn or_spotlight(index: &Index, work: impl FnOnce()) {
+    if catch_unwind(AssertUnwindSafe(work)).is_err() {
+        index.set(None);
+    }
+}
+
+pub fn on_index_thread() -> bool {
+    std::thread::current()
+        .name()
+        .is_some_and(|name| name.starts_with(THREAD))
 }
 
 pub fn real_home(home: &str) -> String {
@@ -608,8 +962,8 @@ pub fn start(home: &str, state: &Path) -> Arc<Index> {
     let home = real_home(home);
     let saved_to = state.join("names.idx");
     let started = std::thread::Builder::new()
-        .name("file index".to_owned())
-        .spawn(move || keep_current(&kept, &home, saved_to));
+        .name(THREAD.to_owned())
+        .spawn(move || or_spotlight(&kept, || keep_current(&kept, &home, saved_to)));
     if let Err(error) = started {
         eprintln!("Raiden could not start its file index: {error}");
     }
@@ -619,6 +973,12 @@ pub fn start(home: &str, state: &Path) -> Arc<Index> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn write(names: &Names, stamp: &Stamp, to: &Path) -> std::io::Result<()> {
+        let mut bytes = Vec::new();
+        names.write(stamp, &mut bytes)?;
+        put(&bytes, to)
+    }
 
     #[test]
     fn only_changes_the_index_could_hold_are_taken_in() {
@@ -678,11 +1038,11 @@ mod tests {
             history: "A".to_owned(),
         };
         write(&Names::build(&home_text), &stamp, &saved).unwrap();
-        assert!(read(&saved, &home_text, "A").is_some_and(|(_, read)| read == stamp));
-        assert!(read(&saved, &home_text, "B").is_none());
-        assert!(read(&saved, "/Users/someone-else", "A").is_none());
+        assert!(read(&saved, &home_text, "A", u64::MAX).is_some_and(|(_, read)| read == stamp));
+        assert!(read(&saved, &home_text, "B", u64::MAX).is_none());
+        assert!(read(&saved, "/Users/someone-else", "A", u64::MAX).is_none());
         std::fs::write(&saved, b"broken").unwrap();
-        assert!(read(&saved, &home_text, "A").is_none());
+        assert!(read(&saved, &home_text, "A", u64::MAX).is_none());
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -768,6 +1128,10 @@ mod tests {
                 .join("home/Elsewhere/Deep/only-in-the-saved-index.txt"),
         )
         .unwrap();
+        File::open(scratch.0.join("home/Elsewhere/Deep"))
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000))
+            .unwrap();
         std::thread::sleep(Duration::from_secs(1));
         let now = unsafe { FSEventsGetCurrentEventId() };
         let stamp = Stamp {
@@ -853,15 +1217,17 @@ mod tests {
             &saved,
             SystemTime::now() - SWEPT_EVERY - Duration::from_secs(60),
         );
-        assert!(due(swept_at(&saved)));
+        assert!(due(swept_at(&saved), SystemTime::now(), 12));
         let index = start(&home, &scratch.state());
         eventually(&index, "kept", true);
         eventually(&index, "only-in-the-saved", false);
         let started = Instant::now();
-        while due(swept_at(&saved)) && started.elapsed() < Duration::from_secs(5) {
+        while due(swept_at(&saved), SystemTime::now(), 12)
+            && started.elapsed() < Duration::from_secs(5)
+        {
             std::thread::sleep(Duration::from_millis(20));
         }
-        assert!(!due(swept_at(&saved)));
+        assert!(!due(swept_at(&saved), SystemTime::now(), 12));
     }
 
     #[test]
@@ -895,6 +1261,7 @@ mod tests {
         );
         watch.replaying[Root::Home.at()] = false;
         watch.took_in(Root::Home, &[]);
+        read_through(&mut watch);
         assert_eq!(
             watch
                 .index
@@ -902,31 +1269,36 @@ mod tests {
                 .map(|found| found.hits.len()),
             Some(0)
         );
-        assert!(!due(watch.swept_at));
-        assert!(!due(swept_at(&watch.saved_to)));
+        assert!(!watch.due());
+        assert!(!due(swept_at(&watch.saved_to), SystemTime::now(), 12));
         let (saved, _) = Names::read(BufReader::new(File::open(&watch.saved_to).unwrap())).unwrap();
         assert!(saved.search("missed", 10, &[]).is_empty());
     }
 
     fn watch(home: &str) -> Watch {
-        Watch {
-            index: Arc::default(),
-            home: home.to_owned(),
-            drive_stream: std::ptr::null_mut(),
-            saved_to: PathBuf::from("/nonexistent/names.idx"),
-            stamp: Stamp {
-                home: 100,
-                drive: 100,
-                at: 1,
-                history: String::new(),
-            },
-            heard_at: [SystemTime::now(); 2],
-            replaying: [false; 2],
-            saved_at: Instant::now(),
-            changed: false,
-            swept_at: SystemTime::now(),
-            drive_watched: true,
+        let stamp = Stamp {
+            home: 100,
+            drive: 100,
+            at: 1,
+            history: String::new(),
+        };
+        let mut watch = Watch::new(
+            Arc::default(),
+            home,
+            PathBuf::from("/nonexistent/names.idx"),
+            stamp,
+        );
+        watch.heard_at = [SystemTime::now(); 2];
+        watch.replaying = [false; 2];
+        watch.hour_of = |_| 12;
+        watch
+    }
+
+    fn read_through(watch: &mut Watch) {
+        while watch.pass.is_some() {
+            watch.turn();
         }
+        watch.saved();
     }
 
     #[test]
@@ -1036,7 +1408,7 @@ mod tests {
         write(&Names::build(&home), &stamp, &saved).unwrap();
         scratch.file("Documents/b.txt");
         write(&Names::build(&home), &stamp, &saved).unwrap();
-        let (names, _) = read(&saved, &home, "A").unwrap();
+        let (names, _) = read(&saved, &home, "A", u64::MAX).unwrap();
         assert_eq!(names.search("b.txt", 10, &[]).len(), 1);
         let left: Vec<_> = std::fs::read_dir(scratch.state())
             .unwrap()
@@ -1083,7 +1455,7 @@ mod tests {
             history: String::new(),
         };
         write(&Names::build(&home), &stamp, &saved).unwrap();
-        assert!(read(&saved, &home, "").is_none());
+        assert!(read(&saved, &home, "", u64::MAX).is_none());
     }
 
     #[test]
@@ -1220,6 +1592,307 @@ mod tests {
             history: "A".to_owned(),
         };
         write(&Names::build(&home), &stamp, &saved).unwrap();
-        assert!(read(&saved, &home, "A").is_none());
+        assert!(read(&saved, &home, "A", u64::MAX).is_none());
+    }
+
+    unsafe extern "C" {
+        fn getiopolicy_np(kind: c_int, scope: c_int) -> c_int;
+    }
+
+    fn found(watch: &Watch, query: &str) -> usize {
+        watch
+            .index
+            .search(query, 10)
+            .map_or(0, |found| found.hits.len())
+    }
+
+    #[test]
+    fn the_file_index_thread_never_downloads_icloud_files() {
+        let policy = || unsafe { getiopolicy_np(MATERIALIZE_DATALESS_FILES, THIS_THREAD) };
+        let before = std::thread::spawn(policy).join().unwrap();
+        let after = std::thread::spawn(move || {
+            never_download();
+            policy()
+        })
+        .join()
+        .unwrap();
+        assert_ne!(before, MATERIALIZE_OFF);
+        assert_eq!(after, MATERIALIZE_OFF);
+    }
+
+    #[test]
+    fn a_second_lost_track_within_thirty_seconds_waits_but_plain_changes_do_not() {
+        let scratch = Scratch::new("held");
+        scratch.file("Code/app/src/old.rs");
+        scratch.file("Notes/old.md");
+        let home = scratch.home();
+        let mut watch = watch(&home);
+        watch.index.set(Some(Names::build(&home)));
+        let code = format!("{home}/Code");
+        scratch.file("Code/app/src/first.rs");
+        watch.took_in(Root::Home, &[(code.clone(), MUST_SCAN_SUBDIRS, 10)]);
+        assert_eq!(found(&watch, "first.rs"), 1);
+        scratch.file("Code/app/src/second.rs");
+        scratch.file("Notes/plain.md");
+        watch.took_in(
+            Root::Home,
+            &[
+                (code, MUST_SCAN_SUBDIRS, 11),
+                (format!("{home}/Notes"), 0, 12),
+            ],
+        );
+        assert_eq!(found(&watch, "plain.md"), 1);
+        assert_eq!(found(&watch, "second.rs"), 0);
+        assert!(watch.wait() > Duration::from_secs(25));
+        assert!(watch.wait() <= CAUGHT_UP_AT_MOST_EVERY);
+        watch.turn();
+        assert_eq!(found(&watch, "second.rs"), 0);
+        watch.caught_up_at[Root::Home.at()] = Some(Instant::now() - CAUGHT_UP_AT_MOST_EVERY);
+        assert_eq!(watch.wait(), Duration::ZERO);
+        watch.turn();
+        assert_eq!(found(&watch, "second.rs"), 1);
+        assert!(watch.held[Root::Home.at()].is_empty());
+        assert_eq!(watch.wait(), LOOKED_AT_EVERY);
+    }
+
+    #[test]
+    fn held_catch_ups_keep_the_earliest_time_and_every_folder() {
+        let mut watch = watch("/Users/me");
+        watch.caught_up_at = [Some(Instant::now()); 2];
+        let long_ago = SystemTime::now() - Duration::from_secs(100);
+        watch.heard_at = [long_ago; 2];
+        watch.took_in(
+            Root::Home,
+            &[("/Users/me/Code".to_owned(), MUST_SCAN_SUBDIRS, 10)],
+        );
+        watch.took_in(
+            Root::Home,
+            &[
+                ("/Users/me/Code".to_owned(), MUST_SCAN_SUBDIRS, 11),
+                ("/Users/me/Notes".to_owned(), USER_DROPPED, 12),
+            ],
+        );
+        let held = &watch.held[Root::Home.at()];
+        assert_eq!(held.len(), 2);
+        assert_eq!(held[Path::new("/Users/me/Code")], long_ago - SLACK);
+        assert!(held[Path::new("/Users/me/Notes")] > long_ago);
+        assert!(watch.held[Root::Drive.at()].is_empty());
+        assert_eq!(watch.settled_at(), long_ago - SLACK);
+    }
+
+    #[test]
+    fn a_panic_while_taking_in_changes_hands_file_search_to_spotlight_and_stops() {
+        let mut watch = watch("/Users/me");
+        watch.index.set(Some(Names::new("/Users/me")));
+        guarded(&mut watch, |_| {
+            std::panic::resume_unwind(Box::new("a broken batch"))
+        });
+        assert!(watch.stopped);
+        assert!(watch.index.search("anything", 10).is_none());
+        let mut ran = false;
+        guarded(&mut watch, |_| ran = true);
+        assert!(!ran);
+    }
+
+    #[test]
+    fn only_the_file_index_threads_survive_their_own_panics() {
+        assert!(!on_index_thread());
+        for (name, survives) in [
+            ("file index", true),
+            ("file index save", true),
+            ("ai", false),
+        ] {
+            let named = std::thread::Builder::new().name(name.to_owned());
+            assert_eq!(
+                named.spawn(on_index_thread).unwrap().join().unwrap(),
+                survives
+            );
+        }
+    }
+
+    #[test]
+    fn a_panic_while_reading_the_index_at_launch_hands_file_search_to_spotlight() {
+        let index = Index::default();
+        index.set(Some(Names::new("/Users/me")));
+        or_spotlight(&index, || {
+            std::panic::resume_unwind(Box::new("a broken read"))
+        });
+        assert!(index.search("anything", 10).is_none());
+    }
+
+    #[test]
+    fn both_streams_deliver_a_lone_change_without_waiting() {
+        assert_ne!(Root::Home.flags() & NO_DEFER, 0);
+        assert_eq!(Root::Drive.flags(), NO_DEFER | WATCH_ROOT);
+    }
+
+    #[test]
+    fn the_weekly_read_goes_a_slice_at_a_time_and_notes_itself_only_when_saved() {
+        let scratch = Scratch::new("slices");
+        for folder in ["A", "B", "C", "D"] {
+            scratch.file(&format!("{folder}/Deep/kept.txt"));
+        }
+        scratch.file("D/Deep/missed.txt");
+        let home = scratch.home();
+        let mut watch = watch(&home);
+        watch.saved_to = scratch.state().join("names.idx");
+        watch.index.set(Some(Names::build(&home)));
+        std::fs::remove_file(scratch.0.join("home/D/Deep/missed.txt")).unwrap();
+        watch.slice = Duration::ZERO;
+        watch.swept_at = SystemTime::now() - SWEPT_EVERY;
+        watch.took_in(Root::Home, &[]);
+        assert!(watch.pass.is_some());
+        assert_eq!(watch.wait(), BETWEEN_SLICES);
+        let mut turns = 0;
+        while watch.pass.is_some() {
+            assert!(!swept_marker(&watch.saved_to).exists());
+            watch.turn();
+            turns += 1;
+        }
+        watch.saved();
+        assert!(turns > 5, "{turns}");
+        assert_eq!(found(&watch, "missed"), 0);
+        assert!(!due(swept_at(&watch.saved_to), SystemTime::now(), 12));
+
+        std::fs::remove_file(&watch.saved_to).unwrap();
+        std::fs::remove_file(swept_marker(&watch.saved_to)).unwrap();
+        std::fs::create_dir_all(&watch.saved_to).unwrap();
+        watch.swept_at = SystemTime::now() - SWEPT_EVERY;
+        watch.took_in(Root::Home, &[]);
+        read_through(&mut watch);
+        assert!(!swept_marker(&watch.saved_to).exists());
+    }
+
+    #[test]
+    fn a_change_heard_during_the_weekly_read_is_taken_in_at_once() {
+        let scratch = Scratch::new("slices-live");
+        scratch.file("A/old.txt");
+        scratch.file("Z/old.txt");
+        let home = scratch.home();
+        let mut watch = watch(&home);
+        watch.index.set(Some(Names::build(&home)));
+        watch.slice = Duration::ZERO;
+        watch.swept_at = SystemTime::now() - SWEPT_EVERY;
+        watch.took_in(Root::Home, &[]);
+        scratch.file("Z/new-during-the-read.txt");
+        watch.took_in(Root::Home, &[(format!("{home}/Z"), 0, 10)]);
+        assert!(watch.pass.is_some());
+        assert_eq!(found(&watch, "new-during-the-read"), 1);
+    }
+
+    #[test]
+    fn after_its_replay_a_saved_index_rereads_folders_changed_since_it_was_saved() {
+        let scratch = Scratch::new("launch-check");
+        scratch.file("Documents/old.txt");
+        scratch.file("Elsewhere/Deep/stale.txt");
+        let home = scratch.home();
+        let mut watch = watch(&home);
+        watch.saved_to = scratch.state().join("names.idx");
+        watch.index.set(Some(Names::build(&home)));
+        std::fs::remove_file(scratch.0.join("home/Elsewhere/Deep/stale.txt")).unwrap();
+        File::open(scratch.0.join("home/Elsewhere/Deep"))
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000))
+            .unwrap();
+        let saved_at = SystemTime::now() - Duration::from_secs(60);
+        scratch.file("Documents/missed-by-events.txt");
+        watch.launched_from = Some(saved_at);
+        watch.replaying = [true; 2];
+        watch.took_in(Root::Drive, &[(String::new(), HISTORY_DONE, 0)]);
+        assert!(watch.pass.is_none());
+        watch.took_in(Root::Home, &[(String::new(), HISTORY_DONE, 0)]);
+        assert_eq!(
+            watch.pass.as_ref().map(|pass| pass.reading),
+            Some(Reading::ChangedSince(saved_at - SLACK))
+        );
+        read_through(&mut watch);
+        assert_eq!(found(&watch, "missed-by-events"), 1);
+        assert_eq!(found(&watch, "stale"), 1);
+        assert!(watch.saved_to.exists());
+    }
+
+    #[test]
+    fn after_its_replay_a_saved_index_a_week_old_is_read_whole() {
+        let mut watch = watch("/Users/me");
+        watch.launched_from = Some(SystemTime::now() - SWEPT_EVERY);
+        watch.swept_at = SystemTime::now() - SWEPT_EVERY;
+        watch.replaying = [true; 2];
+        watch.took_in(Root::Home, &[(String::new(), HISTORY_DONE, 0)]);
+        assert_eq!(
+            watch.pass.as_ref().map(|pass| pass.reading),
+            Some(Reading::Everything)
+        );
+    }
+
+    #[test]
+    fn a_saved_index_ahead_of_the_volume_event_history_is_never_used() {
+        let scratch = Scratch::new("ahead");
+        let home = scratch.home();
+        let saved = scratch.state().join("names.idx");
+        let stamp = Stamp {
+            home: 42,
+            drive: 40,
+            at: 1,
+            history: "A".to_owned(),
+        };
+        write(&Names::build(&home), &stamp, &saved).unwrap();
+        assert!(read(&saved, &home, "A", 42).is_some());
+        assert!(read(&saved, &home, "A", 41).is_none());
+    }
+
+    #[test]
+    fn missed_changes_bring_the_full_read_forward_to_that_night() {
+        let scratch = Scratch::new("tonight");
+        let mut watch = watch(&scratch.home());
+        watch.saved_to = scratch.state().join("names.idx");
+        std::fs::create_dir_all(scratch.state()).unwrap();
+        watch.took_in(Root::Home, &[(scratch.home(), KERNEL_DROPPED, 10)]);
+        let now = SystemTime::now();
+        for at in [watch.swept_at, swept_at(&watch.saved_to)] {
+            assert!(!due(at, now, 22));
+            assert!(due(at, now, 3));
+            assert!(due(at, now + Duration::from_secs(24 * 60 * 60), 15));
+        }
+        assert!(watch.pass.is_none());
+        watch.hour_of = |_| 3;
+        watch.took_in(Root::Home, &[]);
+        assert_eq!(
+            watch.pass.as_ref().map(|pass| pass.reading),
+            Some(Reading::Everything)
+        );
+    }
+
+    #[test]
+    fn a_week_since_the_last_full_read_is_due_at_any_hour_and_six_days_only_at_night() {
+        let now = SystemTime::now();
+        let six_days = now - SWEPT_AT_NIGHT_AFTER;
+        assert!(due(now - SWEPT_EVERY, now, 15));
+        assert!(!due(six_days, now, 15));
+        assert!(!due(six_days, now, 1));
+        assert!(due(six_days, now, 2));
+        assert!(due(six_days, now, 4));
+        assert!(!due(six_days, now, 5));
+        assert!(!due(now, now, 3));
+    }
+
+    #[test]
+    fn changes_are_saved_at_most_once_an_hour() {
+        let scratch = Scratch::new("hourly");
+        scratch.file("Notes/a.md");
+        let home = scratch.home();
+        let mut watch = watch(&home);
+        watch.saved_to = scratch.state().join("names.idx");
+        watch.index.set(Some(Names::build(&home)));
+        scratch.file("Notes/b.md");
+        watch.saved_at = Instant::now() - Duration::from_secs(11 * 60);
+        watch.took_in(Root::Home, &[(format!("{home}/Notes"), 0, 10)]);
+        assert!(watch.changed);
+        watch.saved();
+        assert!(!watch.saved_to.exists());
+        watch.saved_at = Instant::now() - SAVED_AT_MOST_EVERY;
+        watch.turn();
+        watch.saved();
+        assert!(!watch.changed);
+        assert!(watch.saved_to.exists());
     }
 }
