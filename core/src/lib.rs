@@ -11,6 +11,7 @@ pub mod login;
 #[cfg(unix)]
 pub mod names;
 pub mod probe;
+pub mod protected;
 pub mod search;
 pub mod settings;
 pub mod speed;
