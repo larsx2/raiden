@@ -36,6 +36,17 @@ fn own_copy(state: &Path) -> std::io::Result<Scratch> {
 }
 
 pub fn measure(home: &str, state: &Path, quick: bool) -> Measured {
+    let home = home.to_owned();
+    let state = state.to_owned();
+    let measuring = names::reading_thread("probe", move || measure_here(&home, &state, quick));
+    match measuring.map(std::thread::JoinHandle::join) {
+        Ok(Ok(measured)) => measured,
+        Ok(Err(_)) => Measured::not_ready("the probe failed while it measured".to_owned()),
+        Err(error) => Measured::not_ready(format!("the probe could not start: {error}")),
+    }
+}
+
+fn measure_here(home: &str, state: &Path, quick: bool) -> Measured {
     let started = Instant::now();
     let (withheld, _) = crate::file_access::withheld_at_launch(
         home,
@@ -373,7 +384,14 @@ mod tests {
         }
         let state = scratch.0.join("state");
         std::fs::create_dir_all(&state).unwrap();
+        let reads = raiden_core::reads::Watch::new(&home.canonicalize().unwrap());
         let measured = measure(home.to_str().unwrap(), &state, true);
+        assert!(reads.reads() > 0);
+        assert_eq!(
+            reads.reads_that_may_download(),
+            0,
+            "the probe read the home where it could download iCloud files"
+        );
         let outcome = probe::files(&measured);
         eprint!("{}", outcome.output);
         assert!(measured.idle.is_none());

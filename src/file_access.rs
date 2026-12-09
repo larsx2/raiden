@@ -173,14 +173,11 @@ impl FileAccess {
         }
         *self.run.lock().unwrap_or_else(PoisonError::into_inner) = run;
         let shared = Arc::clone(&self.run);
-        let started = std::thread::Builder::new()
-            .name("file access".to_owned())
-            .spawn(move || {
-                names::keep_from_downloading();
-                let mut now = allowed.unwrap_or_default();
-                protected::ask_each(&shared, &mut now, ask, save);
-                ASKING.store(false, Ordering::SeqCst);
-            });
+        let started = names::reading_thread("file access", move || {
+            let mut now = allowed.unwrap_or_default();
+            protected::ask_each(&shared, &mut now, ask, save);
+            ASKING.store(false, Ordering::SeqCst);
+        });
         match started {
             Ok(running) => Some(running),
             Err(error) => {
@@ -536,7 +533,10 @@ mod tests {
         let running = access
             .ask(
                 None,
-                |_| true,
+                |_| {
+                    assert!(!raiden_core::reads::may_download());
+                    true
+                },
                 |_| Err("Raiden could not save its settings".to_owned()),
             )
             .expect("asking starts");

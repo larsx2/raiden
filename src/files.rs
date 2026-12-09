@@ -538,9 +538,9 @@ impl Files {
         let shown = Shown::default();
         let kept = Arc::clone(&shown);
         let learned = Arc::clone(&picks);
-        let started = std::thread::Builder::new()
-            .name("file search".to_owned())
-            .spawn(move || serve(&waiting, &home, &index, &kept, &learned));
+        let started = crate::names::reading_thread("file search", move || {
+            serve(&waiting, &home, &index, &kept, &learned);
+        });
         if let Err(error) = started {
             eprintln!("Raiden could not start file search: {error}");
         }

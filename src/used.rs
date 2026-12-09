@@ -334,9 +334,7 @@ fn queue(shared: &Arc<Shared>, job: Job) {
         return;
     }
     let reading = Arc::clone(shared);
-    let started = std::thread::Builder::new()
-        .name("last used dates".to_owned())
-        .spawn(move || work_through(&reading));
+    let started = crate::names::reading_thread("last used dates", move || work_through(&reading));
     work.reading = started.is_ok();
 }
 
@@ -509,7 +507,12 @@ fn read_all<T>(
     let readers = (paths.len() / READS_PER_READER).clamp(1, READERS);
     std::thread::scope(|scope| {
         let helpers: Vec<_> = (1..readers)
-            .map(|_| scope.spawn(|| read(usize::MAX)))
+            .map(|_| {
+                scope.spawn(|| {
+                    crate::names::keep_from_downloading();
+                    read(usize::MAX)
+                })
+            })
             .collect();
         let mut found = Vec::with_capacity(paths.len());
         let replaced = loop {

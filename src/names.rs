@@ -826,16 +826,14 @@ impl Watch {
         };
         self.saved();
         let to = self.saved_to.clone();
-        let saving = std::thread::Builder::new()
-            .name(format!("{THREAD} save"))
-            .spawn(move || {
-                run_in_background();
-                if stored(&bytes, &to)
-                    && let Some(at) = swept
-                {
-                    mark_swept(&to, at);
-                }
-            });
+        let saving = reading_thread(&format!("{THREAD} save"), move || {
+            run_in_background();
+            if stored(&bytes, &to)
+                && let Some(at) = swept
+            {
+                mark_swept(&to, at);
+            }
+        });
         match saving {
             Ok(saving) => self.saving = Some(saving),
             Err(error) => eprintln!("Raiden could not save its file index: {error}"),
@@ -1231,7 +1229,6 @@ fn follow_choice(names: &mut Names, home: &str, withheld: &[PathBuf]) {
 
 fn keep_current(index: &Arc<Index>, home: &str, saved_to: PathBuf, withheld: &[PathBuf]) {
     run_in_background();
-    never_download();
     let history = history_of(home);
     let mut swept_at = swept_at(&saved_to);
     let now = unsafe { FSEventsGetCurrentEventId() };
@@ -1300,11 +1297,9 @@ pub fn start_withholding(home: &str, state: &Path, withheld: Vec<PathBuf>) -> Ar
     let kept = Arc::clone(&index);
     let home = real_home(home);
     let saved_to = state.join("names.idx");
-    let started = std::thread::Builder::new()
-        .name(THREAD.to_owned())
-        .spawn(move || {
-            or_spotlight(&kept, || keep_current(&kept, &home, saved_to, &withheld));
-        });
+    let started = reading_thread(THREAD, move || {
+        or_spotlight(&kept, || keep_current(&kept, &home, saved_to, &withheld));
+    });
     if let Err(error) = started {
         eprintln!("Raiden could not start its file index: {error}");
         index.off();
@@ -1320,6 +1315,18 @@ pub fn allow_in_background(index: &Index, folders: Vec<PathBuf>) -> Receiver<()>
 
 pub fn keep_from_downloading() {
     never_download();
+}
+
+pub fn reading_thread<T: Send + 'static>(
+    name: &str,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> std::io::Result<JoinHandle<T>> {
+    std::thread::Builder::new()
+        .name(name.to_owned())
+        .spawn(move || {
+            never_download();
+            work()
+        })
 }
 
 #[cfg(test)]
@@ -2323,14 +2330,28 @@ mod tests {
     fn the_file_index_thread_never_downloads_icloud_files() {
         let policy = || unsafe { getiopolicy_np(MATERIALIZE_DATALESS_FILES, THIS_THREAD) };
         let before = std::thread::spawn(policy).join().unwrap();
-        let after = std::thread::spawn(move || {
-            never_download();
-            policy()
-        })
-        .join()
-        .unwrap();
+        let after = reading_thread("reading", policy).unwrap().join().unwrap();
         assert_ne!(before, MATERIALIZE_OFF);
         assert_eq!(after, MATERIALIZE_OFF);
+    }
+
+    #[test]
+    fn no_thread_that_reads_the_home_can_download_icloud_files() {
+        let scratch = Scratch::new("no-downloads");
+        scratch.file("Documents/plan.txt");
+        scratch.file("Code/app/main.rs");
+        let home = scratch.home();
+        let reads = raiden_core::reads::Watch::new(Path::new(&home));
+        let index = start(&home, &scratch.state());
+        eventually(&index, "main.rs", true);
+        scratch.file("Code/app/written-later.rs");
+        eventually(&index, "written-later", true);
+        let started = Instant::now();
+        while index.used.busy() && started.elapsed() < Duration::from_secs(15) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(reads.reads() > 0);
+        assert_eq!(reads.reads_that_may_download(), 0);
     }
 
     #[test]
