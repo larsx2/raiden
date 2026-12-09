@@ -1169,7 +1169,7 @@ mod tests {
     #[test]
     fn a_picked_file_has_its_date_read_first_when_time_runs_short() {
         let (scratch, home) = scratch_home("picked-first");
-        for at in 0..400 {
+        for at in 0..4_000 {
             std::fs::write(scratch.0.join(format!("draft {at}.txt")), "").unwrap();
         }
         let deep = scratch.0.join("work/clients/acme/draft final.txt");
