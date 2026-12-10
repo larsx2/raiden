@@ -1433,6 +1433,18 @@ mod tests {
         put(&bytes, to)
     }
 
+    fn saved_now(scratch: &Scratch, names: &Names) -> PathBuf {
+        let now = unsafe { FSEventsGetCurrentEventId() };
+        let stamp = Stamp {
+            home: now,
+            drive: now,
+            history: history_of(&scratch.home()),
+        };
+        let saved = scratch.state().join(SAVED);
+        write(names, &stamp, &saved).unwrap();
+        saved
+    }
+
     #[test]
     fn only_changes_the_index_could_hold_are_taken_in() {
         let home = "/Users/me";
@@ -1478,24 +1490,31 @@ mod tests {
     }
 
     #[test]
-    fn a_saved_index_is_used_only_for_the_same_home_and_event_history() {
-        let home = std::env::temp_dir().join(format!("raiden-saved-{}", std::process::id()));
-        std::fs::create_dir_all(home.join("Documents")).unwrap();
-        std::fs::write(home.join("Documents/plan.txt"), "").unwrap();
-        let home_text = home.to_str().unwrap().to_owned();
-        let saved = home.join("names.idx");
-        let stamp = Stamp {
+    fn a_saved_index_is_used_only_for_its_own_home_and_an_event_history_that_reaches_it() {
+        let scratch = Scratch::new("index-saved");
+        scratch.file("Documents/plan.txt");
+        let home = scratch.home();
+        let saved = scratch.state().join("names.idx");
+        let stamp = |history: &str| Stamp {
             home: 42,
             drive: 40,
-            history: "A".to_owned(),
+            history: history.to_owned(),
         };
-        write(&Names::build(&home_text), &stamp, &saved).unwrap();
-        assert!(read(&saved, &home_text, "A", u64::MAX).is_some_and(|(_, read)| read == stamp));
-        assert!(read(&saved, &home_text, "B", u64::MAX).is_none());
-        assert!(read(&saved, "/Users/someone-else", "A", u64::MAX).is_none());
+        let (here, any, names) = (home.as_str(), u64::MAX, Names::build(&home));
+        for (case, kept, from, history, now, used) in [
+            ("the same home and history", "A", here, "A", any, true),
+            ("another history", "A", here, "B", any, false),
+            ("another home", "A", "/Users/someone-else", "A", any, false),
+            ("an unknown history", "", here, "", any, false),
+            ("a history that reaches the index", "A", here, "A", 42, true),
+            ("a history behind the index", "A", here, "A", 41, false),
+        ] {
+            write(&names, &stamp(kept), &saved).unwrap();
+            let read = read(&saved, from, history, now).map(|(_, stamp)| stamp);
+            assert_eq!(read, used.then(|| stamp(kept)), "{case}");
+        }
         std::fs::write(&saved, b"broken").unwrap();
-        assert!(read(&saved, &home_text, "A", u64::MAX).is_none());
-        let _ = std::fs::remove_dir_all(&home);
+        assert!(read(&saved, &home, "A", u64::MAX).is_none());
     }
 
     #[test]
@@ -1585,25 +1604,13 @@ mod tests {
         scratch.file("Elsewhere/Deep/only-in-the-saved-index.txt");
         let home = scratch.home();
         let names = Names::build(&home);
-        std::fs::remove_file(
-            scratch
-                .0
-                .join("home/Elsewhere/Deep/only-in-the-saved-index.txt"),
-        )
-        .unwrap();
+        std::fs::remove_file(scratch.at("Elsewhere/Deep/only-in-the-saved-index.txt")).unwrap();
         File::open(scratch.at("Elsewhere/Deep"))
             .unwrap()
             .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000))
             .unwrap();
         std::thread::sleep(Duration::from_secs(1));
-        let now = unsafe { FSEventsGetCurrentEventId() };
-        let stamp = Stamp {
-            home: now,
-            drive: now,
-            history: history_of(&home),
-        };
-        let saved = scratch.state().join("names.idx");
-        write(&names, &stamp, &saved).unwrap();
+        let saved = saved_now(&scratch, &names);
         mark_swept(&saved, SystemTime::now());
         scratch.file("Documents/while-closed.txt");
         std::fs::remove_file(scratch.at("Documents/doomed.txt")).unwrap();
@@ -1658,21 +1665,9 @@ mod tests {
         scratch.file("Elsewhere/Deep/only-in-the-saved-index.txt");
         let home = scratch.home();
         let names = Names::build(&home);
-        std::fs::remove_file(
-            scratch
-                .0
-                .join("home/Elsewhere/Deep/only-in-the-saved-index.txt"),
-        )
-        .unwrap();
+        std::fs::remove_file(scratch.at("Elsewhere/Deep/only-in-the-saved-index.txt")).unwrap();
         std::thread::sleep(Duration::from_secs(1));
-        let now = unsafe { FSEventsGetCurrentEventId() };
-        let stamp = Stamp {
-            home: now,
-            drive: now,
-            history: history_of(&home),
-        };
-        let saved = scratch.state().join("names.idx");
-        write(&names, &stamp, &saved).unwrap();
+        let saved = saved_now(&scratch, &names);
         mark_swept(
             &saved,
             SystemTime::now() - SWEPT_EVERY - Duration::from_secs(60),
@@ -1696,27 +1691,17 @@ mod tests {
         scratch.file("Documents/kept.txt");
         scratch.file("Elsewhere/Deep/missed.txt");
         let home = scratch.home();
-        let mut watch = watch(&home);
+        let mut watch = watching(&home);
         watch.saved_to = scratch.state().join("names.idx");
-        watch.index.set(Some(Names::build(&home)));
         std::fs::remove_file(scratch.at("Elsewhere/Deep/missed.txt")).unwrap();
         watch.took_in(Root::Home, &[]);
-        assert_eq!(
-            watch
-                .index
-                .search("missed", 10)
-                .map(|found| found.hits.len()),
-            Some(1)
-        );
+        assert_eq!(found_in(&watch.index, "missed"), 1);
         watch.swept_at = SystemTime::now() - SWEPT_EVERY;
         watch.replaying[Root::Home.at()] = true;
         watch.took_in(Root::Home, &[]);
         assert_eq!(
-            watch
-                .index
-                .search("missed", 10)
-                .map(|found| found.hits.len()),
-            Some(1),
+            found_in(&watch.index, "missed"),
+            1,
             "the weekly read ran before catching up"
         );
         watch.replaying[Root::Home.at()] = false;
@@ -1767,8 +1752,8 @@ mod tests {
         watch.read_again();
         read_through(&mut watch);
         recheck_access(watch.index.names.write().unwrap().as_mut().unwrap(), &home);
-        assert_eq!(found(&watch, "secret"), 0);
-        assert_eq!(found(&watch, "notes"), 1);
+        assert_eq!(found_in(&watch.index, "secret"), 0);
+        assert_eq!(found_in(&watch.index, "notes"), 1);
         assert_eq!(watch.index.withheld(), [documents]);
         assert_eq!(reads.reads(), 0, "something inside Documents was read");
     }
@@ -1779,14 +1764,7 @@ mod tests {
         scratch.file("Desktop/old-secret.txt");
         scratch.file("Code/kept.txt");
         let home = scratch.home();
-        let now = unsafe { FSEventsGetCurrentEventId() };
-        let stamp = Stamp {
-            home: now,
-            drive: now,
-            history: history_of(&home),
-        };
-        let saved = scratch.state().join("names.idx");
-        write(&Names::build(&home), &stamp, &saved).unwrap();
+        let saved = saved_now(&scratch, &Names::build(&home));
         mark_swept(&saved, SystemTime::now());
         let desktop = PathBuf::from(format!("{home}/Desktop"));
         let reads = raiden_core::reads::Watch::new(&desktop);
@@ -2086,9 +2064,8 @@ mod tests {
         scratch.file("Code/kept.txt");
         let home = scratch.home();
         let documents = PathBuf::from(format!("{home}/Documents"));
-        let mut watch = watch(&home);
+        let mut watch = watching(&home);
         watch.drive_watched = false;
-        watch.index.set(Some(Names::build(&home)));
         watch.slice = Duration::ZERO;
         watch.read_again();
         while !watch.pass.as_ref().is_some_and(|pass| {
@@ -2107,8 +2084,8 @@ mod tests {
         watch.catch_up(Root::Home);
         settled(&watch.index.used);
         assert_eq!(reads.reads(), 0, "something inside Documents was read");
-        assert_eq!(found(&watch, "secret"), 0);
-        assert_eq!(found(&watch, "kept"), 1);
+        assert_eq!(found_in(&watch.index, "secret"), 0);
+        assert_eq!(found_in(&watch.index, "kept"), 1);
     }
 
     #[test]
@@ -2116,9 +2093,8 @@ mod tests {
         let scratch = Scratch::new("index-stop-saving");
         scratch.file("Notes/a.md");
         let home = scratch.home();
-        let mut watch = watch(&home);
+        let mut watch = watching(&home);
         watch.saved_to = scratch.state().join("names.idx");
-        watch.index.set(Some(Names::build(&home)));
         watch.save(None);
         assert!(watch.saving.is_some());
         let stopping = {
@@ -2170,11 +2146,11 @@ mod tests {
         settled(&watch.index.used);
         assert_eq!(reads.reads(), 0, "something inside Documents was read");
         assert_eq!(watch.index.withheld(), std::slice::from_ref(&documents));
-        assert_eq!(found(&watch, "secret"), 0);
+        assert_eq!(found_in(&watch.index, "secret"), 0);
         let finished = allow_in_background(&watch.index, vec![documents]);
         watch.obey();
         assert!(finished.recv_timeout(Duration::from_secs(5)).is_ok());
-        assert_eq!(found(&watch, "secret"), 1);
+        assert_eq!(found_in(&watch.index, "secret"), 1);
     }
 
     #[test]
@@ -2230,9 +2206,8 @@ mod tests {
         scratch.file("B/b.txt");
         scratch.file("C/c.txt");
         let home = scratch.home();
-        let mut watch = watch(&home);
+        let mut watch = watching(&home);
         watch.saved_to = scratch.state().join("names.idx");
-        watch.index.set(Some(Names::build(&home)));
         let before = watch.index.used.reads_queued();
         watch.read_again();
         read_through(&mut watch);
@@ -2241,7 +2216,7 @@ mod tests {
         watch.read_again();
         read_through(&mut watch);
         assert_eq!(watch.index.used.reads_queued(), before + 1);
-        assert_eq!(found(&watch, "new.txt"), 1);
+        assert_eq!(found_in(&watch.index, "new.txt"), 1);
     }
 
     #[test]
@@ -2249,13 +2224,12 @@ mod tests {
         let scratch = Scratch::new("index-dates-beside");
         scratch.file("A/Inner/old.txt");
         let home = scratch.home();
-        let mut watch = watch(&home);
-        watch.index.set(Some(Names::build(&home)));
+        let mut watch = watching(&home);
         let before = watch.index.used.reads_queued();
         scratch.file("A/new-beside.txt");
         scratch.file("A/Inner/new-inside.txt");
         watch.took_in(Root::Home, &[(format!("{home}/A"), 0, 10)]);
-        assert_eq!(found(&watch, "new-inside"), 1);
+        assert_eq!(found_in(&watch.index, "new-inside"), 1);
         assert_eq!(watch.index.used.reads_queued(), before + 2);
     }
 
@@ -2265,8 +2239,7 @@ mod tests {
         scratch.file("App/src/main.rs");
         scratch.file("App/node_modules/x/index.js");
         let home = scratch.home();
-        let mut watch = watch(&home);
-        watch.index.set(Some(Names::build(&home)));
+        let mut watch = watching(&home);
         let before = watch.index.used.reads_queued();
         scratch.file("App/node_modules/x/new.js");
         scratch.file("App/node_modules/y/other.js");
@@ -2281,21 +2254,6 @@ mod tests {
         scratch.file("App/src/lib.rs");
         watch.took_in(Root::Home, &[(format!("{home}/App/src"), 0, 12)]);
         assert_eq!(watch.index.used.reads_queued(), before + 1);
-    }
-
-    #[test]
-    fn withheld_folders_are_left_out_before_hidden_ones() {
-        let home = std::env::temp_dir().join(format!("raiden-left-first-{}", std::process::id()));
-        std::fs::create_dir_all(home.join("Library")).unwrap();
-        for at in 0..12 {
-            std::fs::create_dir_all(home.join(format!(".hidden-{at}"))).unwrap();
-        }
-        let home_text = home.to_str().unwrap();
-        let documents = format!("{home_text}/Documents");
-        let left = left_out(home_text, std::slice::from_ref(&documents));
-        let _ = std::fs::remove_dir_all(&home);
-        assert_eq!(left.len(), MOST_EXCLUDED);
-        assert_eq!(left[..2], [format!("{home_text}/Library"), documents]);
     }
 
     #[test]
@@ -2325,14 +2283,14 @@ mod tests {
         assert_ne!(watch.streams[Root::Home.at()], first);
         assert!(!watch.streams[Root::Drive.at()].is_null());
         assert!(watch.drive_watched);
-        assert_eq!(found(&watch, "in-the-drive"), 1);
+        assert_eq!(found_in(&watch.index, "in-the-drive"), 1);
         watch.index.withhold(&drive);
         watch.index.withhold(&documents);
         watch.obey();
         assert!(watch.streams[Root::Drive.at()].is_null());
         assert!(!watch.drive_watched);
         assert_eq!(watch.excluded, [documents.to_str().unwrap()]);
-        assert_eq!(found(&watch, "in-the-drive"), 0);
+        assert_eq!(found_in(&watch.index, "in-the-drive"), 0);
     }
 
     fn watch(home: &str) -> Watch {
@@ -2349,6 +2307,12 @@ mod tests {
         );
         watch.replaying = [false; 2];
         watch.hour_of = |_| 12;
+        watch
+    }
+
+    fn watching(home: &str) -> Watch {
+        let watch = watch(home);
+        watch.index.set(Some(Names::build(home)));
         watch
     }
 
@@ -2429,17 +2393,20 @@ mod tests {
     }
 
     #[test]
-    fn at_most_eight_folders_are_left_out_and_library_is_always_one() {
-        let home = std::env::temp_dir().join(format!("raiden-many-hidden-{}", std::process::id()));
-        std::fs::create_dir_all(home.join("Library")).unwrap();
+    fn at_most_eight_folders_are_left_out_with_library_first_then_the_withheld_ones() {
+        let scratch = Scratch::new("index-many-hidden");
+        std::fs::create_dir_all(scratch.at("Library")).unwrap();
         for at in 0..12 {
-            std::fs::create_dir_all(home.join(format!(".hidden-{at}"))).unwrap();
+            std::fs::create_dir_all(scratch.at(&format!(".hidden-{at}"))).unwrap();
         }
-        let home_text = home.to_str().unwrap();
-        let left = left_out(home_text, &[]);
-        let _ = std::fs::remove_dir_all(&home);
-        assert_eq!(left.len(), MOST_EXCLUDED);
-        assert_eq!(left[0], format!("{home_text}/Library"));
+        let home = scratch.home();
+        let documents = [format!("{home}/Documents")];
+        for withheld in [&[][..], &documents[..]] {
+            let left = left_out(&home, withheld);
+            assert_eq!(left.len(), MOST_EXCLUDED, "{withheld:?}");
+            assert_eq!(left[0], format!("{home}/Library"), "{withheld:?}");
+            assert_eq!(left[1..=withheld.len()], *withheld, "{withheld:?}");
+        }
     }
 
     #[test]
@@ -2458,12 +2425,7 @@ mod tests {
         write(&Names::build(&home), &stamp, &saved).unwrap();
         let (names, _) = read(&saved, &home, "A", u64::MAX).unwrap();
         assert_eq!(names.search_readable("b.txt", 10, &[]).len(), 1);
-        let left: Vec<_> = std::fs::read_dir(scratch.state())
-            .unwrap()
-            .filter_map(Result::ok)
-            .map(|entry| entry.file_name())
-            .collect();
-        assert_eq!(left, ["names.idx"]);
+        assert_eq!(left_in(&scratch.state()), ["names.idx"]);
     }
 
     #[test]
@@ -2471,8 +2433,7 @@ mod tests {
         let scratch = Scratch::new("index-replay-lost");
         scratch.file("Code/app/src/old.rs");
         let home = scratch.home();
-        let mut watch = watch(&home);
-        watch.index.set(Some(Names::build(&home)));
+        let mut watch = watching(&home);
         scratch.file("Code/app/src/added-while-closed.rs");
         watch.replaying = [true; 2];
         let code = format!("{home}/Code");
@@ -2487,20 +2448,6 @@ mod tests {
         watch.replaying = [true; 2];
         watch.took_in(Root::Drive, &[(String::new(), HISTORY_DONE, 0)]);
         assert_eq!(watch.replaying, [true, false]);
-    }
-
-    #[test]
-    fn a_saved_index_from_an_unknown_event_history_is_never_used() {
-        let scratch = Scratch::new("index-no-history");
-        let home = scratch.home();
-        let saved = scratch.state().join("names.idx");
-        let stamp = Stamp {
-            home: 1,
-            drive: 1,
-            history: String::new(),
-        };
-        write(&Names::build(&home), &stamp, &saved).unwrap();
-        assert!(read(&saved, &home, "", u64::MAX).is_none());
     }
 
     #[test]
@@ -2578,12 +2525,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let scratch = Scratch::new("index-owner-only");
         let saved = scratch.state().join("names.idx");
-        let stamp = Stamp {
-            home: 1,
-            drive: 1,
-            history: "A".to_owned(),
-        };
-        write(&Names::build(&scratch.home()), &stamp, &saved).unwrap();
+        write(&Names::build(&scratch.home()), &Stamp::default(), &saved).unwrap();
         let mode = std::fs::metadata(&saved).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
     }
@@ -2595,11 +2537,7 @@ mod tests {
         std::fs::create_dir_all(saved.with_extension("writing")).unwrap();
         put(b"index", &saved).unwrap();
         assert_eq!(std::fs::read(&saved).unwrap(), b"index");
-        let left: Vec<String> = std::fs::read_dir(scratch.state())
-            .unwrap()
-            .flatten()
-            .map(|entry| entry.file_name().to_string_lossy().into_owned())
-            .collect();
+        let left = left_in(&scratch.state());
         assert_eq!(left.len(), 2, "{left:?}");
     }
 
@@ -2625,8 +2563,7 @@ mod tests {
         let scratch = Scratch::new("index-lost-long-ago");
         scratch.file("Code/app/src/old.rs");
         let home = scratch.home();
-        let mut watch = watch(&home);
-        watch.index.set(Some(Names::build(&home)));
+        let mut watch = watching(&home);
         scratch.file("Code/app/src/written-before-the-backlog.rs");
         File::open(scratch.at("Code/app/src"))
             .unwrap()
@@ -2636,7 +2573,7 @@ mod tests {
             Root::Home,
             &[(format!("{home}/Code"), MUST_SCAN_SUBDIRS, 10)],
         );
-        assert_eq!(found(&watch, "written-before-the-backlog"), 1);
+        assert_eq!(found_in(&watch.index, "written-before-the-backlog"), 1);
     }
 
     #[test]
@@ -2644,8 +2581,7 @@ mod tests {
         let scratch = Scratch::new("index-restored");
         scratch.file("Code/app/src/old.rs");
         let home = scratch.home();
-        let mut watch = watch(&home);
-        watch.index.set(Some(Names::build(&home)));
+        let mut watch = watching(&home);
         scratch.file("Code/app/src/restored.rs");
         let src = scratch.at("Code/app/src");
         let long_ago = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
@@ -2659,13 +2595,6 @@ mod tests {
         );
         let found = watch.index.search("restored", 10).unwrap();
         assert_eq!(found.hits.len(), 1);
-    }
-
-    fn found(watch: &Watch, query: &str) -> usize {
-        watch
-            .index
-            .search(query, 10)
-            .map_or(0, |found| found.hits.len())
     }
 
     #[test]
@@ -2704,12 +2633,11 @@ mod tests {
         scratch.file("Code/app/src/old.rs");
         scratch.file("Notes/old.md");
         let home = scratch.home();
-        let mut watch = watch(&home);
-        watch.index.set(Some(Names::build(&home)));
+        let mut watch = watching(&home);
         let code = format!("{home}/Code");
         scratch.file("Code/app/src/first.rs");
         watch.took_in(Root::Home, &[(code.clone(), MUST_SCAN_SUBDIRS, 10)]);
-        assert_eq!(found(&watch, "first.rs"), 1);
+        assert_eq!(found_in(&watch.index, "first.rs"), 1);
         scratch.file("Code/app/src/second.rs");
         scratch.file("Notes/plain.md");
         watch.took_in(
@@ -2719,16 +2647,16 @@ mod tests {
                 (format!("{home}/Notes"), 0, 12),
             ],
         );
-        assert_eq!(found(&watch, "plain.md"), 1);
-        assert_eq!(found(&watch, "second.rs"), 0);
+        assert_eq!(found_in(&watch.index, "plain.md"), 1);
+        assert_eq!(found_in(&watch.index, "second.rs"), 0);
         assert!(watch.wait() > Duration::from_secs(25));
         assert!(watch.wait() <= CAUGHT_UP_AT_MOST_EVERY);
         watch.turn();
-        assert_eq!(found(&watch, "second.rs"), 0);
+        assert_eq!(found_in(&watch.index, "second.rs"), 0);
         watch.caught_up_at[Root::Home.at()] = Some(Instant::now() - CAUGHT_UP_AT_MOST_EVERY);
         assert_eq!(watch.wait(), Duration::ZERO);
         watch.turn();
-        assert_eq!(found(&watch, "second.rs"), 1);
+        assert_eq!(found_in(&watch.index, "second.rs"), 1);
         assert!(watch.held[Root::Home.at()].is_empty());
         assert_eq!(watch.wait(), LOOKED_AT_EVERY);
     }
@@ -2808,9 +2736,8 @@ mod tests {
         }
         scratch.file("D/Deep/missed.txt");
         let home = scratch.home();
-        let mut watch = watch(&home);
+        let mut watch = watching(&home);
         watch.saved_to = scratch.state().join("names.idx");
-        watch.index.set(Some(Names::build(&home)));
         std::fs::remove_file(scratch.at("D/Deep/missed.txt")).unwrap();
         watch.slice = Duration::ZERO;
         watch.swept_at = SystemTime::now() - SWEPT_EVERY;
@@ -2825,7 +2752,7 @@ mod tests {
         }
         watch.saved();
         assert!(turns > 5, "{turns}");
-        assert_eq!(found(&watch, "missed"), 0);
+        assert_eq!(found_in(&watch.index, "missed"), 0);
         assert!(!due(swept_at(&watch.saved_to), SystemTime::now(), 12));
 
         std::fs::remove_file(&watch.saved_to).unwrap();
@@ -2843,15 +2770,14 @@ mod tests {
         scratch.file("A/old.txt");
         scratch.file("Z/old.txt");
         let home = scratch.home();
-        let mut watch = watch(&home);
-        watch.index.set(Some(Names::build(&home)));
+        let mut watch = watching(&home);
         watch.slice = Duration::ZERO;
         watch.swept_at = SystemTime::now() - SWEPT_EVERY;
         watch.took_in(Root::Home, &[]);
         scratch.file("Z/new-during-the-read.txt");
         watch.took_in(Root::Home, &[(format!("{home}/Z"), 0, 10)]);
         assert!(watch.pass.is_some());
-        assert_eq!(found(&watch, "new-during-the-read"), 1);
+        assert_eq!(found_in(&watch.index, "new-during-the-read"), 1);
     }
 
     #[test]
@@ -2860,9 +2786,8 @@ mod tests {
         scratch.file("Documents/old.txt");
         scratch.file("Elsewhere/Deep/stale.txt");
         let home = scratch.home();
-        let mut watch = watch(&home);
+        let mut watch = watching(&home);
         watch.saved_to = scratch.state().join("names.idx");
-        watch.index.set(Some(Names::build(&home)));
         std::fs::remove_file(scratch.at("Elsewhere/Deep/stale.txt")).unwrap();
         File::open(scratch.at("Elsewhere/Deep"))
             .unwrap()
@@ -2876,25 +2801,10 @@ mod tests {
         watch.took_in(Root::Home, &[(String::new(), HISTORY_DONE, 0)]);
         assert!(watch.pass.is_some());
         read_through(&mut watch);
-        assert_eq!(found(&watch, "missed-by-events"), 1);
-        assert_eq!(found(&watch, "stale"), 0);
+        assert_eq!(found_in(&watch.index, "missed-by-events"), 1);
+        assert_eq!(found_in(&watch.index, "stale"), 0);
         assert!(watch.saved_to.exists());
         assert!(!due(swept_at(&watch.saved_to), SystemTime::now(), 12));
-    }
-
-    #[test]
-    fn a_saved_index_ahead_of_the_volume_event_history_is_never_used() {
-        let scratch = Scratch::new("index-ahead");
-        let home = scratch.home();
-        let saved = scratch.state().join("names.idx");
-        let stamp = Stamp {
-            home: 42,
-            drive: 40,
-            history: "A".to_owned(),
-        };
-        write(&Names::build(&home), &stamp, &saved).unwrap();
-        assert!(read(&saved, &home, "A", 42).is_some());
-        assert!(read(&saved, &home, "A", 41).is_none());
     }
 
     #[test]
@@ -2934,9 +2844,8 @@ mod tests {
         let scratch = Scratch::new("index-hourly");
         scratch.file("Notes/a.md");
         let home = scratch.home();
-        let mut watch = watch(&home);
+        let mut watch = watching(&home);
         watch.saved_to = scratch.state().join("names.idx");
-        watch.index.set(Some(Names::build(&home)));
         scratch.file("Notes/b.md");
         watch.saved_at = Instant::now() - Duration::from_secs(11 * 60);
         watch.took_in(Root::Home, &[(format!("{home}/Notes"), 0, 10)]);
