@@ -16,14 +16,13 @@ const plainFollowUp = recorded.followUp.deltas
   .join("")
   .replace(/\n```python\n/, "\n")
   .replace(/\n```$/, "");
-const windowTag = { kind: "window", label: "AGENTS.md in Zed", text: "AGENTS.md in Zed" };
 
 const openScene = async (page: Page, query: string) => {
   await page.goto(`/scene.html?fixture=answer${query}`);
   await page.waitForLoadState("load");
 };
 
-test("Tab turns what is typed into a question, with the front window attached", async ({
+test("Tab turns what is typed into a question, with nothing from the screen attached", async ({
   page,
 }) => {
   await openScene(page, "");
@@ -40,7 +39,7 @@ test("Tab turns what is typed into a question, with the front window attached", 
         args: {
           id: "claude",
           question: "why does it fail",
-          context: [windowTag],
+          context: [],
           conversation: expect.any(String),
           answer: expect.any(String),
         },
@@ -50,7 +49,7 @@ test("Tab turns what is typed into a question, with the front window attached", 
   await expect(page.locator("#q")).toHaveValue("");
   await expect(page.locator(".ai-q")).toHaveText("why does it fail");
   await expect(page.locator("#ai")).toHaveAttribute("data-phase", "done");
-  await expect(page.locator(".cx")).toHaveText(["AGENTS.md in Zed", "1 API key hidden"]);
+  await expect(page.locator(".cx")).toHaveText(["1 API key hidden"]);
   await expect(page.locator("#ctx")).toHaveText("Claude Haiku, on your Claude subscription");
   await expect
     .poll(() => sent(page, "save_turn"))
@@ -79,9 +78,12 @@ test("Tab with nothing typed opens Ask AI waiting for a question, and Enter asks
   await expect(page.locator("#q")).toBeFocused();
   await expect(page.locator("#q")).toHaveAttribute("placeholder", "Ask a follow-up");
   await expect(page.locator("#hint")).toHaveCount(0);
-  await expect(page.locator(".cx")).toHaveText(["AGENTS.md in Zed"]);
+  await expect(page.locator(".cx")).toHaveCount(0);
   await expect(page.locator(".ai-empty")).toContainText(
     "Ask anything about what you are working on.",
+  );
+  await expect(page.locator(".ai-empty")).toContainText(
+    "Nothing from your screen goes with your question.",
   );
   await expect(page.locator(".ai-q")).toHaveCount(0);
   await expect(page.locator(".ai-a")).toHaveCount(0);
@@ -110,7 +112,7 @@ test("Tab with nothing typed opens Ask AI waiting for a question, and Enter asks
         args: {
           id: "claude",
           question: "why does it fail",
-          context: [windowTag],
+          context: [],
           conversation: expect.any(String),
           answer: expect.any(String),
         },
@@ -120,9 +122,7 @@ test("Tab with nothing typed opens Ask AI waiting for a question, and Enter asks
   await expect(page.locator("#ai")).toHaveAttribute("data-phase", "done");
 });
 
-test("a question asked before the front window is read waits for it and goes with it", async ({
-  page,
-}) => {
+test("a question asked before Raiden knows the app in front waits for it", async ({ page }) => {
   await openScene(page, "&frontwaits=1");
   await page.locator(".row.selected").waitFor();
   await page.keyboard.press("Tab");
@@ -141,7 +141,7 @@ test("a question asked before the front window is read waits for it and goes wit
         args: {
           id: "claude",
           question: "why does it fail",
-          context: [windowTag],
+          context: [],
           conversation: expect.any(String),
           answer: expect.any(String),
         },
@@ -154,7 +154,7 @@ test("Esc or Backspace leaves Ask AI before a question, sending nothing", async 
   await openScene(page, "");
   await page.locator(".row.selected").waitFor();
   await page.keyboard.press("Tab");
-  await expect(page.locator(".cx")).toHaveText(["AGENTS.md in Zed"]);
+  await expect(page.locator("#ai")).toHaveAttribute("data-phase", "waiting");
   await page.keyboard.press("Escape");
   await expect(page.locator("#ai")).toHaveCount(0);
   await expect(page.locator("#q")).toHaveAttribute("placeholder", "Search apps and commands");
@@ -162,12 +162,8 @@ test("Esc or Backspace leaves Ask AI before a question, sending nothing", async 
   await expect(page.locator("#hint .ico.brand")).toBeVisible();
   expect(await sent(page, "hide")).toEqual([]);
   await page.keyboard.press("Tab");
-  await expect(page.locator(".cx")).toHaveText(["AGENTS.md in Zed"]);
-  await page.keyboard.press("Backspace");
+  await expect(page.locator("#ai")).toHaveAttribute("data-phase", "waiting");
   await expect(page.locator(".cx")).toHaveCount(0);
-  await expect(page.locator(".ai-empty")).toContainText(
-    "Nothing from your screen goes with your question.",
-  );
   await page.keyboard.press("Backspace");
   await expect(page.locator("#ai")).toHaveCount(0);
   expect(await sent(page, "ask")).toEqual([]);
@@ -190,7 +186,7 @@ test("the Ask AI row under the results asks what was typed", async ({ page }) =>
         args: {
           id: "claude",
           question: "saf",
-          context: [windowTag],
+          context: [],
           conversation: expect.any(String),
           answer: expect.any(String),
         },
@@ -242,18 +238,11 @@ test("typing a follow-up while the answer streams is not held up", async ({ page
 test("a follow-up goes on the same conversation and shows under the first answer", async ({
   page,
 }) => {
-  await openScene(page, "&moment=done&selection=SELECT%201");
+  await openScene(page, "&moment=done");
   await expect(page.locator("#ai")).toHaveAttribute("data-phase", "done");
   const first = await sent(page, "ask");
-  expect(first[0]?.args?.["context"]).toEqual([
-    windowTag,
-    { kind: "selection", label: "Selection from Zed", text: "SELECT 1" },
-  ]);
-  await expect(page.locator(".cx:not(.shield)")).toHaveText([
-    "AGENTS.md in Zed",
-    "Selection from Zed",
-  ]);
-  await expect(page.locator(".cx-x")).toHaveCount(0);
+  expect(first[0]?.args?.["context"]).toEqual([]);
+  await expect(page.locator(".cx:not(.shield)")).toHaveCount(0);
   await page.keyboard.type(recorded.followUp.question);
   await page.keyboard.press("Enter");
   await expect.poll(() => sent(page, "ask")).toHaveLength(2);
@@ -262,7 +251,7 @@ test("a follow-up goes on the same conversation and shows under the first answer
     id: "claude",
     conversation: asked[0]?.args?.["conversation"],
     question: recorded.followUp.question,
-    context: first[0]?.args?.["context"],
+    context: [],
     answer: expect.any(String),
   });
   expect(asked[1]?.args?.["answer"]).not.toBe(asked[0]?.args?.["answer"]);
@@ -298,7 +287,7 @@ test("leaving Ask AI ends the conversation, and coming back starts a new one", a
   await expect.poll(() => sent(page, "ask")).toHaveLength(2);
   const asked = await sent(page, "ask");
   expect(asked[1]?.args?.["conversation"]).not.toBe(conversation);
-  expect(asked[1]?.args?.["context"]).toEqual([windowTag]);
+  expect(asked[1]?.args?.["context"]).toEqual([]);
   await expect(page.locator(".ai-q")).toHaveText(["and then?"]);
   await expect(page.locator(".ai-turn")).toHaveCount(0);
 });
@@ -310,7 +299,7 @@ test("⌘N starts a new conversation from the thread", async ({ page }) => {
   await page.keyboard.press("Meta+n");
   await expect(page.locator("#ai")).toHaveAttribute("data-phase", "waiting");
   await expect(page.locator(".ai-q")).toHaveCount(0);
-  await expect(page.locator(".cx")).toHaveText(["AGENTS.md in Zed"]);
+  await expect(page.locator(".cx")).toHaveCount(0);
   await expect
     .poll(() => sent(page, "ai_end"))
     .toEqual([{ command: "ai_end", args: { conversation } }]);
@@ -319,7 +308,7 @@ test("⌘N starts a new conversation from the thread", async ({ page }) => {
   await expect.poll(() => sent(page, "ask")).toHaveLength(2);
   const asked = await sent(page, "ask");
   expect(asked[1]?.args?.["conversation"]).not.toBe(conversation);
-  expect(asked[1]?.args?.["context"]).toEqual([windowTag]);
+  expect(asked[1]?.args?.["context"]).toEqual([]);
 });
 
 test("⌘K Conversation history lists past conversations and opens one to go on with", async ({
@@ -399,20 +388,6 @@ test("Esc in Conversation history closes the menu and keeps the thread", async (
   expect(await sent(page, "ai_end")).toEqual([]);
 });
 
-test("a tag removed with its button before the question is not sent", async ({ page }) => {
-  await openScene(page, "&selection=SELECT%201");
-  await page.locator(".row.selected").waitFor();
-  await page.keyboard.press("Tab");
-  await expect(page.locator(".cx")).toHaveText(["AGENTS.md in Zed", "Selection from Zed"]);
-  await page.locator(".cx-x").last().click();
-  await expect(page.locator(".cx")).toHaveText(["AGENTS.md in Zed"]);
-  await expect(page.locator("#q")).toBeFocused();
-  await page.keyboard.type("why does it fail");
-  await page.keyboard.press("Enter");
-  await expect.poll(() => sent(page, "ask")).toHaveLength(1);
-  expect((await sent(page, "ask"))[0]?.args?.["context"]).toEqual([windowTag]);
-});
-
 test("a follow-up after a stopped answer keeps it in the thread and saves it", async ({ page }) => {
   await openScene(page, "&moment=streaming");
   await expect(page.locator("#ai")).toHaveAttribute("data-phase", "streaming");
@@ -465,7 +440,7 @@ test("a signed-out Claude Code asks you to sign in, and Enter signs in and asks"
         args: {
           id: "claude",
           question: "why",
-          context: [windowTag],
+          context: [],
           conversation: expect.any(String),
           answer: expect.any(String),
         },
@@ -579,30 +554,6 @@ test("a new question while one streams stops the first", async ({ page }) => {
   expect(asked[1]?.args?.["conversation"]).toBe(asked[0]?.args?.["conversation"]);
   await expect(page.locator(".ai-q")).toHaveText([recorded.question, "and then?"]);
   await expect(page.locator(".ai-turn .muted")).toHaveText("Stopped.");
-});
-
-test("removing a tag while the answer streams asks again without it", async ({ page }) => {
-  await openScene(page, "&moment=streaming&selection=SELECT%201");
-  await expect(page.locator("#ai")).toHaveAttribute("data-phase", "streaming");
-  const id = await askedId(page);
-  await page.keyboard.press("Backspace");
-  await expect.poll(() => sent(page, "ask")).toHaveLength(2);
-  expect(await sent(page, "ai_stop")).toEqual([{ command: "ai_stop", args: { id } }]);
-  const asked = await sent(page, "ask");
-  expect(asked[1]?.args).toEqual({
-    id: "claude",
-    question: recorded.question,
-    context: [windowTag],
-    conversation: expect.any(String),
-    answer: expect.any(String),
-  });
-  expect(asked[1]?.args?.["conversation"]).not.toBe(asked[0]?.args?.["conversation"]);
-  await expect
-    .poll(() => sent(page, "ai_end"))
-    .toEqual([{ command: "ai_end", args: { conversation: asked[0]?.args?.["conversation"] } }]);
-  await expect(page.locator(".cx:not(.shield)")).toHaveText(["AGENTS.md in Zed"]);
-  await expect(page.locator(".ai-q")).toHaveText(recorded.question);
-  await expect(page.locator("#ai")).toHaveAttribute("data-phase", "streaming");
 });
 
 test("a paste back that fails keeps the answer up and says why", async ({ page }) => {

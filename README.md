@@ -6,8 +6,8 @@
 </p>
 
 <p align="center">
-  A keyboard-first, extensible macOS launcher for developers. Its AI knows what's in front of you
-  and runs on your existing subscriptions.
+  A keyboard-first, extensible macOS launcher for developers. Its AI runs on your existing
+  subscriptions.
 </p>
 
 <p align="center">
@@ -20,8 +20,8 @@
 ---
 
 Press a hotkey, type a few letters, press Enter. Raiden opens apps and files, keeps what you copied,
-lists your pull requests, opens folders in your terminal, and answers questions about whatever is
-in front of you, all without leaving the keyboard.
+lists your pull requests, opens folders in your terminal, and answers your questions, all without
+leaving the keyboard.
 
 > **Status: alpha.** Raiden works day to day, but expect rough edges, and features and settings may
 > still change. It runs only on macOS.
@@ -46,8 +46,8 @@ in front of you, all without leaving the keyboard.
 - **Search.** Apps, settings, Raiden's own commands and, from 3 letters on, files in your home
   folder through Spotlight's index. Results learn from what you pick.
 - **Ask AI.** Press <kbd>Tab</kbd> to turn what you typed into a question. Raiden answers as a chat,
-  with the selected text and front window attached as context, colored code blocks, and follow-ups.
-  Paste the answer straight back into the app you came from.
+  with colored code blocks and follow-ups. Nothing from your screen goes with your question. Paste
+  the answer straight back into the app you came from.
 - **Clipboard history.** <kbd>⌃⌥V</kbd> shows the last 7 days of text, links, files and images you
   copied. Password managers' items and anything that looks like a key or token are never kept.
 - **Fix grammar.** Corrects the selected text in place, in any app where you can edit it, using
@@ -147,7 +147,7 @@ To build the app without installing it, run `mise run bundle`. It ends up in
 
 1. Press <kbd>⌥Space</kbd>. Raiden opens over whatever you were doing.
 2. When macOS asks, allow Raiden in **System Settings → Privacy & Security → Accessibility**. Raiden
-   needs it to paste answers into the front app, read the selected text and fix grammar.
+   needs it to paste answers into the front app and to fix grammar in the text you selected.
 3. Raiden starts itself when you log in, and restarts if it crashes. Turn that off with **Open at
    login** in Raiden's Settings whenever you like.
 
