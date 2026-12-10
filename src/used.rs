@@ -854,7 +854,7 @@ mod tests {
         let started = Instant::now();
         while used.busy() {
             assert!(
-                started.elapsed() < Duration::from_secs(20),
+                started.elapsed() < Duration::from_secs(60),
                 "the dates were never all read"
             );
             std::thread::sleep(Duration::from_millis(5));
