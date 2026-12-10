@@ -94,6 +94,7 @@ fn ready(index: &Index) {
     panic!("the index was not ready after {READY_WITHIN:?}");
 }
 
+#[derive(Default)]
 struct Settled {
     took: Duration,
     on: bool,
@@ -133,26 +134,18 @@ fn compared(index: &Index, home: &str) -> Option<Settled> {
     })
 }
 
-fn settle(index: &Index, home: &str, within: Duration) -> Settled {
+fn settle(index: &Index, home: &str, seconds: u64) -> Settled {
     let begun = Instant::now();
     std::thread::sleep(Duration::from_secs(2));
     loop {
         let Some(mut found) = compared(index, home) else {
             return Settled {
                 took: begun.elapsed(),
-                on: false,
-                drift: Drift {
-                    missing: Vec::new(),
-                    extra: Vec::new(),
-                    entries: 0,
-                    cleared: 0,
-                },
-                stale_blocked: Vec::new(),
-                unseen_blocked: Vec::new(),
+                ..Settled::default()
             };
         };
         found.took = begun.elapsed();
-        if found.clear() || begun.elapsed() >= within {
+        if found.clear() || begun.elapsed() >= Duration::from_secs(seconds) {
             return found;
         }
         if found.took.as_secs() % 10 == 0 {
@@ -217,8 +210,8 @@ fn report(label: &str, settled: &Settled) -> String {
     )
 }
 
-fn check(label: &str, index: &Index, home: &str, within: Duration) {
-    let settled = settle(index, home, within);
+fn check(label: &str, index: &Index, home: &str, seconds: u64) {
+    let settled = settle(index, home, seconds);
     let report = report(label, &settled);
     eprintln!("{report}");
     assert!(settled.on, "the index switched itself off\n{report}");
@@ -413,7 +406,7 @@ fn stress_bursts_of_files_while_searching() {
         renamed.len(),
         begun.elapsed()
     );
-    let settled = settle(&index, &home, Duration::from_secs(120));
+    let settled = settle(&index, &home, 120);
     let searched = searcher.finish();
     let report = report("bursts", &settled);
     eprintln!("{report}");
@@ -451,7 +444,7 @@ fn stress_a_huge_folder_and_a_compaction_never_hold_searches_up() {
         doomed.len(),
         begun.elapsed()
     );
-    let settled = settle(&index, &home, Duration::from_secs(120));
+    let settled = settle(&index, &home, 120);
     let searched = searcher.finish();
     let report = report("huge folder", &settled);
     eprintln!("{report}");
@@ -480,24 +473,14 @@ fn stress_deep_moves_in_out_and_between_watched_folders() {
     let in_a = scratch.at("A/Tree");
     let in_b = scratch.at("B/Tree");
     std::fs::rename(&outside, &in_a).unwrap();
-    check("tree moved in", &index, &home, Duration::from_secs(60));
+    check("tree moved in", &index, &home, 60);
     std::fs::rename(&in_a, &outside).unwrap();
-    check("tree moved out", &index, &home, Duration::from_secs(60));
+    check("tree moved out", &index, &home, 60);
     std::fs::rename(&outside, &in_a).unwrap();
     std::fs::rename(&in_a, &in_b).unwrap();
-    check(
-        "tree moved in, then from A to B",
-        &index,
-        &home,
-        Duration::from_secs(60),
-    );
+    check("tree moved in, then from A to B", &index, &home, 60);
     std::fs::rename(&in_b, &in_a).unwrap();
-    check(
-        "tree moved from B to A",
-        &index,
-        &home,
-        Duration::from_secs(60),
-    );
+    check("tree moved from B to A", &index, &home, 60);
     let (x, y, swap) = (scratch.at("X"), scratch.at("Y"), scratch.at("swap-tmp"));
     std::fs::rename(&x, &swap).unwrap();
     std::fs::rename(&y, &x).unwrap();
@@ -506,10 +489,9 @@ fn stress_deep_moves_in_out_and_between_watched_folders() {
         "X and Y swapped through a temporary name",
         &index,
         &home,
-        Duration::from_secs(60),
+        60,
     );
-    let searched = searcher.finish();
-    assert_quick(&searched);
+    assert_quick(&searcher.finish());
 }
 
 #[test]
@@ -531,7 +513,7 @@ fn stress_a_folder_moved_out_changed_and_moved_back_quickly() {
         "moved out, changed and moved back within a second",
         &index,
         &home,
-        Duration::from_secs(60),
+        60,
     );
 }
 
@@ -547,23 +529,13 @@ fn stress_case_only_and_unicode_renames() {
     let home = scratch.home();
     let index = started(&home, &scratch.state(), Vec::new());
     std::fs::rename(scratch.at("Notes"), scratch.at("notes")).unwrap();
-    check(
-        "Notes renamed to notes",
-        &index,
-        &home,
-        Duration::from_secs(30),
-    );
+    check("Notes renamed to notes", &index, &home, 30);
     assert_eq!(
         hits(&index, "deep-note"),
         [format!("{home}/notes/Deeper/deep-note.txt")]
     );
     touch(&scratch.at("Notes/Deeper/written-through-the-old-case.txt"));
-    check(
-        "a file written through the old case",
-        &index,
-        &home,
-        Duration::from_secs(30),
-    );
+    check("a file written through the old case", &index, &home, 30);
     std::fs::rename(
         scratch.at("Uni/caf\u{e9}.txt"),
         scratch.at("Uni/cafe\u{301}.txt"),
@@ -578,14 +550,14 @@ fn stress_case_only_and_unicode_renames() {
         "composed names renamed to decomposed ones",
         &index,
         &home,
-        Duration::from_secs(30),
+        30,
     );
     touch(&scratch.at("Uni/R\u{e9}sum\u{e9}/through-composed.txt"));
     check(
         "a file written through the composed spelling",
         &index,
         &home,
-        Duration::from_secs(30),
+        30,
     );
     assert_eq!(hits(&index, "cafe").len(), 1, "{:?}", hits(&index, "cafe"));
     let long_ascii = format!("{}.txt", "a".repeat(251));
@@ -610,7 +582,7 @@ fn stress_case_only_and_unicode_renames() {
     for name in &odd {
         touch(&scratch.at(name));
     }
-    check("odd names", &index, &home, Duration::from_secs(30));
+    check("odd names", &index, &home, 30);
     for (query, wanted) in [
         ("\u{1f389}", 1),
         ("line", 1),
@@ -633,12 +605,7 @@ fn stress_case_only_and_unicode_renames() {
         )),
     )
     .unwrap();
-    check(
-        "odd names after case-only renames",
-        &index,
-        &home,
-        Duration::from_secs(30),
-    );
+    check("odd names after case-only renames", &index, &home, 30);
 }
 
 #[test]
@@ -679,12 +646,7 @@ fn stress_killed_mid_burst_changed_while_down_and_restarted() {
         "[stress] restarted, rebuilt instead of read: {}",
         index.built()
     );
-    check(
-        "restarted after a kill mid-burst",
-        &index,
-        &home,
-        Duration::from_secs(120),
-    );
+    check("restarted after a kill mid-burst", &index, &home, 120);
     assert!(!index.built(), "the saved index was thrown away");
 }
 
@@ -751,7 +713,7 @@ fn stress_a_damaged_saved_index_is_rebuilt_and_saved_again() {
         std::fs::write(&saved, &good).unwrap();
         damaged(&saved, damage);
         let index = started(&scratch.home(), &state, Vec::new());
-        let settled = settle(&index, &scratch.home(), Duration::from_secs(30));
+        let settled = settle(&index, &scratch.home(), 30);
         eprintln!("{}", report(&format!("{damage:?}"), &settled));
         let readable = Names::read(BufReader::new(
             File::open(&saved).unwrap_or_else(|_| File::open("/dev/null").unwrap()),
@@ -782,12 +744,7 @@ fn stress_a_save_left_unfinished_by_a_killed_process_is_cleared_away() {
     let stale = state.join("names.writing.99999");
     std::fs::write(&stale, vec![7_u8; 4 * 1024 * 1024]).unwrap();
     let index = started(&scratch.home(), &state, Vec::new());
-    check(
-        "a stale unfinished save",
-        &index,
-        &scratch.home(),
-        Duration::from_secs(30),
-    );
+    check("a stale unfinished save", &index, &scratch.home(), 30);
     let left = left_in(&state);
     eprintln!("[stress] left in the state folder: {left:?}");
     assert!(
@@ -820,7 +777,7 @@ fn stress_a_saved_index_with_a_damaged_name_is_corrected() {
         "a saved index with one damaged name",
         &index,
         &scratch.home(),
-        Duration::from_secs(30),
+        30,
     );
 }
 
@@ -858,9 +815,8 @@ fn stress_links_in_loops_out_of_home_and_into_a_withheld_folder() {
     std::fs::remove_file(scratch.at("Loop/self")).unwrap();
     std::fs::create_dir(scratch.at("Loop/self")).unwrap();
     symlink(scratch.at("Loop/self"), scratch.at("Loop/self/inside")).unwrap();
-    check("links", &index, &home, Duration::from_secs(60));
-    let searched = searcher.finish();
-    assert_quick(&searched);
+    check("links", &index, &home, 60);
+    assert_quick(&searcher.finish());
     assert!(
         hits(&index, "secret").is_empty(),
         "{:?}",
@@ -927,44 +883,24 @@ fn stress_permission_flips_and_folders_swapped_for_files() {
     };
     let locked = scratch.at("Perm/Locked");
     mode(&locked, 0o000);
-    let settled = settle(&index, &home, Duration::from_secs(10));
+    let settled = settle(&index, &home, 10);
     eprintln!(
         "{}",
         report("a folder locked (reported, not checked)", &settled)
     );
     mode(&locked, 0o755);
-    check(
-        "the folder opened again",
-        &index,
-        &home,
-        Duration::from_secs(30),
-    );
+    check("the folder opened again", &index, &home, 30);
     mode(&scratch.at("Perm"), 0o000);
     std::thread::sleep(Duration::from_secs(2));
     mode(&scratch.at("Perm"), 0o755);
     touch(&scratch.at("Perm/Open/after-unlock.txt"));
-    check(
-        "the parent locked and opened",
-        &index,
-        &home,
-        Duration::from_secs(30),
-    );
+    check("the parent locked and opened", &index, &home, 30);
     std::fs::remove_dir_all(scratch.at("Swap/X")).unwrap();
     std::fs::write(scratch.at("Swap/X"), "now a file").unwrap();
-    check(
-        "a folder replaced by a file",
-        &index,
-        &home,
-        Duration::from_secs(30),
-    );
+    check("a folder replaced by a file", &index, &home, 30);
     std::fs::remove_file(scratch.at("Swap/X")).unwrap();
     scratch.file("Swap/X/back-inside.txt");
-    check(
-        "the file replaced by a folder again",
-        &index,
-        &home,
-        Duration::from_secs(30),
-    );
+    check("the file replaced by a folder again", &index, &home, 30);
     let busy = scratch.at("Busy");
     let stop = Arc::new(AtomicBool::new(false));
     let writer = {
@@ -990,10 +926,9 @@ fn stress_permission_flips_and_folders_swapped_for_files() {
         "permissions flipped while files were written",
         &index,
         &home,
-        Duration::from_secs(40),
+        40,
     );
-    let searched = searcher.finish();
-    assert_quick(&searched);
+    assert_quick(&searcher.finish());
 }
 
 fn swept_at(state: &Path) -> Option<SystemTime> {
@@ -1049,7 +984,7 @@ fn stress_lost_track_storms_and_the_thirty_second_catch_up_limit() {
     create_all(&more);
     remove_all(&storm.iter().step_by(3).cloned().collect::<Vec<_>>());
     second.join().unwrap();
-    let settled = settle(&index, &home, Duration::from_secs(90));
+    let settled = settle(&index, &home, 90);
     let lost = swept_at(&state)
         .zip(before)
         .is_some_and(|(after, before)| after < before);
@@ -1088,7 +1023,7 @@ fn stress_folders_with_old_dates_changed_while_events_were_lost() {
         restored.push(file);
     }
     holder.join().unwrap();
-    let settled = settle(&index, &home, Duration::from_secs(60));
+    let settled = settle(&index, &home, 60);
     let lost = swept_at(&state)
         .zip(before)
         .is_some_and(|(after, before)| after < before);
@@ -1124,12 +1059,7 @@ fn stress_dates_in_the_future_in_1970_and_restored_with_old_dates() {
         past.parent().unwrap(),
         SystemTime::UNIX_EPOCH + Duration::from_secs(1),
     );
-    check(
-        "future and 1970 dates",
-        &index,
-        &home,
-        Duration::from_secs(30),
-    );
+    check("future and 1970 dates", &index, &home, 30);
     let backup = scratch.outside("Backup");
     let restored = tree(&backup, 30, 10);
     for path in restored.iter().rev() {
@@ -1146,7 +1076,7 @@ fn stress_dates_in_the_future_in_1970_and_restored_with_old_dates() {
         "a tree restored with ditto keeping 2001 dates",
         &index,
         &home,
-        Duration::from_secs(40),
+        40,
     );
     let archive = scratch.outside("docs.tar");
     touch(&scratch.outside("Docs/docs/from-the-archive.md"));
@@ -1172,7 +1102,7 @@ fn stress_dates_in_the_future_in_1970_and_restored_with_old_dates() {
         "an archive unpacked over a known folder with an old date",
         &index,
         &home,
-        Duration::from_secs(40),
+        40,
     );
 }
 
@@ -1204,12 +1134,7 @@ fn stress_old_dated_restores_while_closed_are_seen_after_a_restart() {
     std::thread::sleep(Duration::from_secs(2));
     let index = started(&home, &scratch.state(), Vec::new());
     eprintln!("[stress] rebuilt instead of read: {}", index.built());
-    check(
-        "old-dated restores made while closed",
-        &index,
-        &home,
-        Duration::from_secs(40),
-    );
+    check("old-dated restores made while closed", &index, &home, 40);
 }
 
 #[test]
@@ -1224,18 +1149,13 @@ fn stress_icloud_drive_that_appears_after_launch() {
     for at in 0..200 {
         touch(&drive.join(format!("Work/w{:02}/drive-{at:03}.key", at / 20)));
     }
-    check(
-        "iCloud Drive made after launch",
-        &index,
-        &home,
-        Duration::from_secs(60),
-    );
+    check("iCloud Drive made after launch", &index, &home, 60);
     std::fs::remove_dir_all(drive.join("Work/w03")).unwrap();
     check(
         "a folder deleted inside the late iCloud Drive",
         &index,
         &home,
-        Duration::from_secs(60),
+        60,
     );
 }
 
@@ -1264,10 +1184,5 @@ fn stress_folders_nested_past_the_longest_path() {
         libc::close(made);
         libc::close(folder);
     }
-    check(
-        "folders nested 700 deep",
-        &index,
-        &home,
-        Duration::from_secs(60),
-    );
+    check("folders nested 700 deep", &index, &home, 60);
 }
