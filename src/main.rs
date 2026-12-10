@@ -18,6 +18,8 @@ mod names;
 mod paste;
 mod picks;
 mod probe_files;
+#[cfg(test)]
+mod scratch;
 mod settings;
 mod sizes;
 mod spotlight;

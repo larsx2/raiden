@@ -703,34 +703,7 @@ pub fn mark_used(path: &Path, seconds: i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    struct Scratch(std::path::PathBuf);
-
-    impl Scratch {
-        fn new(label: &str) -> Self {
-            let folder =
-                std::env::temp_dir().join(format!("raiden-used-{label}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&folder);
-            std::fs::create_dir_all(&folder).unwrap();
-            Self(folder.canonicalize().unwrap())
-        }
-
-        fn file(&self, relative: &str, used: Option<i64>) -> String {
-            let path = self.0.join(relative);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, "").unwrap();
-            if let Some(seconds) = used {
-                mark_used(&path, seconds);
-            }
-            path.to_str().unwrap().to_owned()
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
+    use crate::scratch::{Scratch, settled};
 
     fn dates(used: &UsedDates, paths: &[&str]) -> Vec<Option<f64>> {
         match used.of(paths, None, &mut || None::<()>) {
@@ -746,17 +719,17 @@ mod tests {
 
     #[test]
     fn last_used_dates_are_on_spotlights_clock() {
-        let scratch = Scratch::new("clock");
-        let file = scratch.file("x.txt", Some(EPOCH + 1000));
+        let scratch = Scratch::new("used-clock");
+        let file = scratch.used("x.txt", Some(EPOCH + 1000));
         assert_eq!(last_used(&file), Some(1000.0));
         assert_eq!(last_used(&format!("{file}-missing")), None);
     }
 
     #[test]
     fn a_link_gives_no_date_and_never_reaches_what_it_points_to() {
-        let scratch = Scratch::new("link");
-        let target = scratch.file("Documents/notes.md", Some(EPOCH + 1000));
-        let link = scratch.0.join("notes link.md");
+        let scratch = Scratch::new("used-link");
+        let target = scratch.used("Documents/notes.md", Some(EPOCH + 1000));
+        let link = scratch.at("notes link.md");
         std::os::unix::fs::symlink(&target, &link).unwrap();
         assert_eq!(last_used(link.to_str().unwrap()), None);
         assert_eq!(last_used(&target), Some(1000.0));
@@ -764,22 +737,22 @@ mod tests {
 
     #[test]
     fn a_date_is_read_once_until_its_folder_is_forgotten() {
-        let scratch = Scratch::new("kept");
-        let file = scratch.file("a/report.txt", Some(EPOCH + 10));
+        let scratch = Scratch::new("used-kept");
+        let file = scratch.used("a/report.txt", Some(EPOCH + 10));
         let used = UsedDates::default();
         assert_eq!(dates(&used, &[&file]), [Some(10.0)]);
         mark_used(Path::new(&file), EPOCH + 20);
         assert_eq!(dates(&used, &[&file]), [Some(10.0)]);
-        used.forget(&scratch.0.join("a"), false);
+        used.forget(&scratch.at("a"), false);
         assert_eq!(dates(&used, &[&file]), [Some(20.0)]);
     }
 
     #[test]
     fn thousands_of_dates_read_at_once_land_beside_their_own_paths() {
-        let scratch = Scratch::new("many");
+        let scratch = Scratch::new("used-many");
         let paths: Vec<String> = (0..2000)
             .map(|at| {
-                scratch.file(
+                scratch.used(
                     &format!("p{}/f{at}.txt", at % 40),
                     (at % 3 != 0).then_some(EPOCH + at),
                 )
@@ -797,9 +770,9 @@ mod tests {
 
     #[test]
     fn typing_on_stops_the_reading_and_keeps_what_was_read() {
-        let scratch = Scratch::new("stopped");
+        let scratch = Scratch::new("used-stopped");
         let paths: Vec<String> = (0..10_000)
-            .map(|at| scratch.file(&format!("f{}/{at}.txt", at % 100), None))
+            .map(|at| scratch.used(&format!("f{}/{at}.txt", at % 100), None))
             .collect();
         let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
         let used = UsedDates::default();
@@ -816,9 +789,9 @@ mod tests {
 
     #[test]
     fn reading_stops_at_its_time_limit_and_says_dates_are_missing() {
-        let scratch = Scratch::new("late");
+        let scratch = Scratch::new("used-late");
         let paths: Vec<String> = (0..10_000)
-            .map(|at| scratch.file(&format!("f{}/{at}.txt", at % 100), Some(EPOCH + at)))
+            .map(|at| scratch.used(&format!("f{}/{at}.txt", at % 100), Some(EPOCH + at)))
             .collect();
         let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
         let used = UsedDates::default();
@@ -848,17 +821,6 @@ mod tests {
         assert_eq!(kept.count, 2);
         assert_eq!(kept.get("/new/one"), Some(Some(1.0)));
         assert_eq!(kept.get("/old/one"), None);
-    }
-
-    fn settled(used: &UsedDates) {
-        let started = Instant::now();
-        while used.busy() {
-            assert!(
-                started.elapsed() < Duration::from_secs(60),
-                "the dates were never all read"
-            );
-            std::thread::sleep(Duration::from_millis(5));
-        }
     }
 
     fn known(used: &UsedDates, path: &str) -> Option<Option<f64>> {
@@ -893,10 +855,10 @@ mod tests {
 
     #[test]
     fn a_folder_spotlight_does_not_index_leaves_dates_to_be_read_as_searches_go() {
-        let scratch = Scratch::new("unindexed");
-        let report = scratch.file("a/report.txt", Some(EPOCH + 10));
+        let scratch = Scratch::new("used-unindexed");
+        let report = scratch.used("a/report.txt", Some(EPOCH + 10));
         let used = UsedDates::default();
-        used.start_over(scratch.0.to_str());
+        used.start_over(Some(&scratch.home()));
         settled(&used);
         assert_eq!(used.seeded(), None);
         assert_eq!(known(&used, &report), None);
@@ -905,13 +867,13 @@ mod tests {
 
     #[test]
     fn a_refreshed_folder_has_its_own_dates_read_again_and_nothing_else() {
-        let scratch = Scratch::new("again");
-        let report = scratch.file("a/report.txt", Some(EPOCH + 15));
-        let deeper = scratch.file("a/b/notes.md", Some(EPOCH + 25));
-        let beside = scratch.file("ab/report.txt", Some(EPOCH + 15));
+        let scratch = Scratch::new("used-again");
+        let report = scratch.used("a/report.txt", Some(EPOCH + 15));
+        let deeper = scratch.used("a/b/notes.md", Some(EPOCH + 25));
+        let beside = scratch.used("ab/report.txt", Some(EPOCH + 15));
         let used = UsedDates::default();
         used.seeded_from(&[(&report, 10.0), (&deeper, 20.0), (&beside, 10.0)]);
-        used.forget(&scratch.0.join("a"), false);
+        used.forget(&scratch.at("a"), false);
         settled(&used);
         assert_eq!(known(&used, &report), Some(Some(15.0)));
         assert_eq!(known(&used, &deeper), Some(Some(20.0)));
@@ -954,13 +916,13 @@ mod tests {
 
     #[test]
     fn a_folder_read_again_knows_its_undated_names_without_keeping_them() {
-        let scratch = Scratch::new("undated");
-        let dated = scratch.file("a/report.txt", Some(EPOCH + 4));
+        let scratch = Scratch::new("used-undated");
+        let dated = scratch.used("a/report.txt", Some(EPOCH + 4));
         let undated: Vec<String> = (0..50)
-            .map(|at| scratch.file(&format!("a/draft {at}.txt"), None))
+            .map(|at| scratch.used(&format!("a/draft {at}.txt"), None))
             .collect();
         let used = UsedDates::default();
-        used.forget(&scratch.0.join("a"), false);
+        used.forget(&scratch.at("a"), false);
         settled(&used);
         assert_eq!(known(&used, &dated), Some(Some(4.0)));
         assert!(undated.iter().all(|path| known(&used, path) == Some(None)));
@@ -984,13 +946,12 @@ mod tests {
 
     #[test]
     fn folders_read_again_once_spotlight_gave_the_dates_keep_only_their_dates() {
-        let scratch = Scratch::new("marks");
-        let dated = scratch.file("dated/report.txt", Some(EPOCH + 5));
+        let scratch = Scratch::new("used-marks");
+        let dated = scratch.used("dated/report.txt", Some(EPOCH + 5));
         let folders: Vec<std::path::PathBuf> = (0..50)
             .map(|at| {
-                let folder = scratch.0.join(format!("undated {at}"));
-                scratch.file(&format!("undated {at}/draft.txt"), None);
-                folder
+                scratch.file(&format!("undated {at}/draft.txt"));
+                scratch.at(&format!("undated {at}"))
             })
             .collect();
         let used = UsedDates::default();
@@ -998,7 +959,7 @@ mod tests {
         for folder in &folders {
             used.forget(folder, false);
         }
-        used.forget(&scratch.0.join("dated"), false);
+        used.forget(&scratch.at("dated"), false);
         settled(&used);
         assert_eq!(used.kept().by_folder.len(), 1);
         assert_eq!(used.kept().count, 2);
@@ -1028,16 +989,16 @@ mod tests {
 
     #[test]
     fn withholding_a_folder_drops_the_reads_queued_inside_it() {
-        let scratch = Scratch::new("withheld-queued");
-        let desktop = scratch.0.join("Desktop");
-        let shot = scratch.file("Desktop/Shots/shot.png", Some(EPOCH + 9));
-        let notes = scratch.file("Notes/notes.md", Some(EPOCH + 7));
+        let scratch = Scratch::new("used-withheld-queued");
+        let desktop = scratch.at("Desktop");
+        let shot = scratch.used("Desktop/Shots/shot.png", Some(EPOCH + 9));
+        let notes = scratch.used("Notes/notes.md", Some(EPOCH + 7));
         let reads = raiden_core::reads::Watch::new(&desktop);
         let used = UsedDates::default();
         used.shared.work().reading = true;
         used.forget(&desktop, false);
         used.forget(&desktop.join("Shots"), false);
-        used.forget(&scratch.0.join("Notes"), false);
+        used.forget(&scratch.at("Notes"), false);
         used.withhold(&desktop);
         work_through(&used.shared);
         assert_eq!(reads.reads(), 0, "something inside Desktop was read");
@@ -1053,20 +1014,20 @@ mod tests {
 
     #[test]
     fn a_withheld_folder_and_what_is_inside_are_never_read() {
-        let scratch = Scratch::new("withheld");
-        let desktop = scratch.0.join("Desktop");
-        let shot = scratch.file("Desktop/shot.png", Some(EPOCH + 9));
-        let notes = scratch.file("notes.md", Some(EPOCH + 7));
+        let scratch = Scratch::new("used-withheld");
+        let desktop = scratch.at("Desktop");
+        let shot = scratch.used("Desktop/shot.png", Some(EPOCH + 9));
+        let notes = scratch.used("notes.md", Some(EPOCH + 7));
         mark_used(&desktop, EPOCH + 9);
         let reads = raiden_core::reads::Watch::new(&desktop);
         let desktop = desktop.to_str().unwrap().to_owned();
         let used = UsedDates::default();
-        used.start_over(scratch.0.to_str());
+        used.start_over(Some(&scratch.home()));
         settled(&used);
         used.seeded_from(&[(&desktop, 3.0), (&shot, 3.0)]);
         used.withhold(Path::new(&desktop));
         used.forget(Path::new(&desktop), false);
-        used.forget(&scratch.0, false);
+        used.forget(Path::new(&scratch.home()), false);
         settled(&used);
         assert_eq!(known(&used, &notes), Some(Some(7.0)));
         assert_eq!(known(&used, &desktop), Some(Some(3.0)));
@@ -1076,18 +1037,18 @@ mod tests {
 
     #[test]
     fn a_withheld_folder_named_in_another_case_is_never_read() {
-        let scratch = Scratch::new("withheld-case");
-        let desktop = scratch.0.join("Desktop");
-        scratch.file("Desktop/Shots/shot.png", Some(EPOCH + 9));
-        let notes = scratch.file("notes.md", Some(EPOCH + 7));
+        let scratch = Scratch::new("used-withheld-case");
+        let desktop = scratch.at("Desktop");
+        scratch.used("Desktop/Shots/shot.png", Some(EPOCH + 9));
+        let notes = scratch.used("notes.md", Some(EPOCH + 7));
         let reads = raiden_core::reads::Watch::new(&desktop);
         let used = UsedDates::default();
-        used.start_over(scratch.0.to_str());
+        used.start_over(Some(&scratch.home()));
         settled(&used);
-        used.withhold(&scratch.0.join("DESKTOP"));
+        used.withhold(&scratch.at("DESKTOP"));
         used.forget(&desktop.join("Shots"), false);
         used.forget(&desktop, true);
-        used.forget(&scratch.0, false);
+        used.forget(Path::new(&scratch.home()), false);
         settled(&used);
         assert_eq!(known(&used, &notes), Some(Some(7.0)));
         assert_eq!(reads.reads(), 0, "something inside Desktop was read");

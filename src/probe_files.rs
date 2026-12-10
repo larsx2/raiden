@@ -371,22 +371,11 @@ fn idle() -> Idle {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    struct Home(PathBuf);
-
-    impl Drop for Home {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
+    use crate::scratch::Scratch;
 
     #[test]
     fn a_quick_files_check_of_a_small_home_passes_and_leaves_nothing_behind() {
-        let folder =
-            std::env::temp_dir().join(format!("raiden-probe-files-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&folder);
-        let scratch = Home(folder);
-        let home = scratch.0.join("home");
+        let scratch = Scratch::with_state("probe-files");
         for file in [
             "Code/raiden/README.md",
             "Code/raiden/test/plan.txt",
@@ -394,13 +383,11 @@ mod tests {
             "Música/canción.mp3",
             "Notes/project plan.md",
         ] {
-            let path = home.join(file);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, "").unwrap();
+            scratch.file(file);
         }
-        let state = scratch.0.join("state");
-        std::fs::create_dir_all(&state).unwrap();
-        let reads = raiden_core::reads::Watch::new(&home.canonicalize().unwrap());
+        let linked = std::env::temp_dir().join(scratch.0.file_name().unwrap());
+        let (home, state) = (linked.join("home"), linked.join("state"));
+        let reads = raiden_core::reads::Watch::new(Path::new(&scratch.home()));
         let measured = measure(home.to_str().unwrap(), &state, true);
         assert!(reads.reads() > 0);
         assert_eq!(
@@ -439,11 +426,8 @@ mod tests {
 
     #[test]
     fn the_probe_starts_from_a_copy_of_the_saved_index_and_never_touches_it() {
-        let folder = std::env::temp_dir().join(format!("raiden-probe-copy-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&folder);
-        let scratch = Home(folder);
-        let state = scratch.0.join("state");
-        std::fs::create_dir_all(&state).unwrap();
+        let scratch = Scratch::with_state("probe-copy");
+        let state = scratch.state();
         std::fs::write(state.join("names.idx"), "saved").unwrap();
         std::fs::write(state.join("names.swept"), "").unwrap();
         let swept_at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);

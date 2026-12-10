@@ -15,6 +15,7 @@ use raiden_core::probe::Drift;
 use raiden_core::reads;
 
 use crate::names::{self, Index};
+use crate::scratch::{Scratch, left_in, opened_up, touch};
 
 const READY_WITHIN: Duration = Duration::from_secs(180);
 const SLOW_SEARCH: Duration = Duration::from_millis(50);
@@ -22,65 +23,6 @@ const HOST_HOME: &str = "RAIDEN_STRESS_HOST_HOME";
 const HOST_STATE: &str = "RAIDEN_STRESS_HOST_STATE";
 const HOST_READY: &str = "RAIDEN-STRESS-HOST-READY";
 const WORKERS: usize = 8;
-
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new(label: &str) -> Self {
-        let folder =
-            std::env::temp_dir().join(format!("raiden-stress-{label}-{}", std::process::id()));
-        if folder.exists() {
-            opened_up(&folder);
-            let _ = std::fs::remove_dir_all(&folder);
-        }
-        for part in ["home", "outside", "state"] {
-            std::fs::create_dir_all(folder.join(part)).unwrap();
-        }
-        Self(folder.canonicalize().unwrap())
-    }
-
-    fn home(&self) -> String {
-        self.0.join("home").to_str().unwrap().to_owned()
-    }
-
-    fn at(&self, relative: &str) -> PathBuf {
-        self.0.join("home").join(relative)
-    }
-
-    fn outside(&self, relative: &str) -> PathBuf {
-        self.0.join("outside").join(relative)
-    }
-
-    fn state(&self) -> PathBuf {
-        self.0.join("state")
-    }
-
-    fn file(&self, relative: &str) -> PathBuf {
-        let path = self.at(relative);
-        touch(&path);
-        path
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        opened_up(&self.0);
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn opened_up(folder: &Path) {
-    let _ = Command::new("/bin/chmod")
-        .args(["-R", "u+rwx"])
-        .arg(folder)
-        .stderr(Stdio::null())
-        .status();
-}
-
-fn touch(path: &Path) {
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    File::create(path).unwrap();
-}
 
 fn dated(path: &Path, at: SystemTime) {
     File::open(path).unwrap().set_modified(at).unwrap();
@@ -429,20 +371,10 @@ fn index_host_for_restarts() {
     std::thread::sleep(Duration::from_secs(600));
 }
 
-fn left_in(state: &Path) -> Vec<String> {
-    let mut left: Vec<String> = std::fs::read_dir(state)
-        .unwrap()
-        .flatten()
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .collect();
-    left.sort();
-    left
-}
-
 #[test]
 #[ignore = "stress scenario: minutes of disk churn"]
 fn stress_bursts_of_files_while_searching() {
-    let scratch = Scratch::new("burst");
+    let scratch = Scratch::with_state("stress-burst");
     scratch.file("Seed/seed.txt");
     let home = scratch.home();
     let index = started(&home, &scratch.state(), Vec::new());
@@ -492,7 +424,7 @@ fn stress_bursts_of_files_while_searching() {
 #[test]
 #[ignore = "stress scenario: minutes of disk churn"]
 fn stress_a_huge_folder_and_a_compaction_never_hold_searches_up() {
-    let scratch = Scratch::new("huge");
+    let scratch = Scratch::with_state("stress-huge");
     let huge: Vec<PathBuf> = (0..150_000)
         .map(|at| scratch.at(&format!("Huge/item {at:06}.dat")))
         .collect();
@@ -530,7 +462,7 @@ fn stress_a_huge_folder_and_a_compaction_never_hold_searches_up() {
 #[test]
 #[ignore = "stress scenario: minutes of disk churn"]
 fn stress_deep_moves_in_out_and_between_watched_folders() {
-    let scratch = Scratch::new("moves");
+    let scratch = Scratch::with_state("stress-moves");
     scratch.file("A/a.txt");
     scratch.file("B/b.txt");
     tree(&scratch.at("X"), 20, 10);
@@ -583,7 +515,7 @@ fn stress_deep_moves_in_out_and_between_watched_folders() {
 #[test]
 #[ignore = "stress scenario: minutes of disk churn"]
 fn stress_a_folder_moved_out_changed_and_moved_back_quickly() {
-    let scratch = Scratch::new("out-and-back");
+    let scratch = Scratch::with_state("stress-out-and-back");
     scratch.file("A/a.txt");
     tree(&scratch.at("A/Quick"), 10, 5);
     let home = scratch.home();
@@ -606,7 +538,7 @@ fn stress_a_folder_moved_out_changed_and_moved_back_quickly() {
 #[test]
 #[ignore = "stress scenario: minutes of disk churn"]
 fn stress_case_only_and_unicode_renames() {
-    let scratch = Scratch::new("unicode");
+    let scratch = Scratch::with_state("stress-unicode");
     scratch.file("Notes/inner.txt");
     scratch.file("Notes/Deeper/deep-note.txt");
     scratch.file("Uni/caf\u{e9}.txt");
@@ -712,7 +644,7 @@ fn stress_case_only_and_unicode_renames() {
 #[test]
 #[ignore = "stress scenario: minutes of disk churn"]
 fn stress_killed_mid_burst_changed_while_down_and_restarted() {
-    let scratch = Scratch::new("restart");
+    let scratch = Scratch::with_state("stress-restart");
     let base: Vec<PathBuf> = (0..2000)
         .map(|at| scratch.at(&format!("Base/g{:02}/base-{at:04}.txt", at / 100)))
         .collect();
@@ -800,7 +732,7 @@ fn saved_once(scratch: &Scratch) -> Vec<u8> {
 #[test]
 #[ignore = "stress scenario: minutes of disk churn"]
 fn stress_a_damaged_saved_index_is_rebuilt_and_saved_again() {
-    let scratch = Scratch::new("damaged");
+    let scratch = Scratch::with_state("stress-damaged");
     tree(&scratch.at("Code"), 30, 20);
     scratch.file("Notes/kept.txt");
     let good = saved_once(&scratch);
@@ -844,7 +776,7 @@ fn stress_a_damaged_saved_index_is_rebuilt_and_saved_again() {
 #[test]
 #[ignore = "stress scenario: minutes of disk churn"]
 fn stress_a_save_left_unfinished_by_a_killed_process_is_cleared_away() {
-    let scratch = Scratch::new("unfinished");
+    let scratch = Scratch::with_state("stress-unfinished");
     scratch.file("Notes/kept.txt");
     let state = scratch.state();
     let stale = state.join("names.writing.99999");
@@ -867,7 +799,7 @@ fn stress_a_save_left_unfinished_by_a_killed_process_is_cleared_away() {
 #[test]
 #[ignore = "stress scenario: minutes of disk churn"]
 fn stress_a_saved_index_with_a_damaged_name_is_corrected() {
-    let scratch = Scratch::new("bitrot");
+    let scratch = Scratch::with_state("stress-bitrot");
     scratch.file("Archive/2019/original-report.txt");
     scratch.file("Notes/kept.txt");
     let long_ago = year(2019);
@@ -896,7 +828,7 @@ fn stress_a_saved_index_with_a_damaged_name_is_corrected() {
 #[ignore = "stress scenario: minutes of disk churn"]
 fn stress_links_in_loops_out_of_home_and_into_a_withheld_folder() {
     use std::os::unix::fs::symlink;
-    let scratch = Scratch::new("links");
+    let scratch = Scratch::with_state("stress-links");
     let home = scratch.home();
     scratch.file("Documents/Inner/secret-in-documents.txt");
     scratch.file("Code/app/main.rs");
@@ -945,7 +877,7 @@ fn stress_links_in_loops_out_of_home_and_into_a_withheld_folder() {
 #[test]
 #[ignore = "stress scenario: minutes of disk churn"]
 fn stress_a_withheld_folder_renamed_in_another_case_stays_unread() {
-    let scratch = Scratch::new("withheld-case");
+    let scratch = Scratch::with_state("stress-withheld-case");
     let home = scratch.home();
     scratch.file("Documents/Taxes/secret-return.pdf");
     scratch.file("Code/kept.txt");
@@ -979,7 +911,7 @@ fn stress_a_withheld_folder_renamed_in_another_case_stays_unread() {
 #[test]
 #[ignore = "stress scenario: minutes of disk churn"]
 fn stress_permission_flips_and_folders_swapped_for_files() {
-    let scratch = Scratch::new("permissions");
+    let scratch = Scratch::with_state("stress-permissions");
     for name in ["a", "b", "c", "d", "e"] {
         scratch.file(&format!("Perm/Locked/locked-{name}.txt"));
     }
@@ -1086,7 +1018,7 @@ fn held_up(index: &Arc<Index>, for_how_long: Duration) -> JoinHandle<()> {
 #[test]
 #[ignore = "stress scenario: minutes of disk churn"]
 fn stress_lost_track_storms_and_the_thirty_second_catch_up_limit() {
-    let scratch = Scratch::new("storm");
+    let scratch = Scratch::with_state("stress-storm");
     scratch.file("Calm/calm.txt");
     let home = scratch.home();
     let state = scratch.state();
@@ -1132,7 +1064,7 @@ fn stress_lost_track_storms_and_the_thirty_second_catch_up_limit() {
 #[test]
 #[ignore = "stress scenario: minutes of disk churn"]
 fn stress_folders_with_old_dates_changed_while_events_were_lost() {
-    let scratch = Scratch::new("storm-dates");
+    let scratch = Scratch::with_state("stress-storm-dates");
     tree(&scratch.at("Restored"), 40, 5);
     let home = scratch.home();
     let state = scratch.state();
@@ -1178,7 +1110,7 @@ fn stress_folders_with_old_dates_changed_while_events_were_lost() {
 #[test]
 #[ignore = "stress scenario: minutes of disk churn"]
 fn stress_dates_in_the_future_in_1970_and_restored_with_old_dates() {
-    let scratch = Scratch::new("clock");
+    let scratch = Scratch::with_state("stress-clock");
     scratch.file("Code/app/src/main.rs");
     scratch.file("Code/app/docs/old.md");
     let home = scratch.home();
@@ -1247,7 +1179,7 @@ fn stress_dates_in_the_future_in_1970_and_restored_with_old_dates() {
 #[test]
 #[ignore = "stress scenario: minutes of disk churn"]
 fn stress_old_dated_restores_while_closed_are_seen_after_a_restart() {
-    let scratch = Scratch::new("clock-restart");
+    let scratch = Scratch::with_state("stress-clock-restart");
     scratch.file("Code/app/src/main.rs");
     scratch.file("Code/app/docs/old.md");
     let home = scratch.home();
@@ -1283,7 +1215,7 @@ fn stress_old_dated_restores_while_closed_are_seen_after_a_restart() {
 #[test]
 #[ignore = "stress scenario: minutes of disk churn"]
 fn stress_icloud_drive_that_appears_after_launch() {
-    let scratch = Scratch::new("late-drive");
+    let scratch = Scratch::with_state("stress-late-drive");
     scratch.file("Code/kept.txt");
     let home = scratch.home();
     let index = started(&home, &scratch.state(), Vec::new());
@@ -1310,7 +1242,7 @@ fn stress_icloud_drive_that_appears_after_launch() {
 #[test]
 #[ignore = "stress scenario: minutes of disk churn"]
 fn stress_folders_nested_past_the_longest_path() {
-    let scratch = Scratch::new("deep");
+    let scratch = Scratch::with_state("stress-deep");
     let home = scratch.home();
     scratch.file("Deep/top.txt");
     let index = started(&home, &scratch.state(), Vec::new());

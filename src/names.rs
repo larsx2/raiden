@@ -1444,6 +1444,7 @@ pub fn reading_thread<T: Send + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scratch::{Scratch, eventually, left_in, settled};
     use raiden_core::reads::may_download;
 
     fn write(names: &Names, stamp: &Stamp, to: &Path) -> std::io::Result<()> {
@@ -1517,19 +1518,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
-    fn left_in(state: &Path) -> Vec<String> {
-        let mut left: Vec<String> = std::fs::read_dir(state)
-            .unwrap()
-            .flatten()
-            .map(|entry| entry.file_name().to_string_lossy().into_owned())
-            .collect();
-        left.sort();
-        left
-    }
-
     #[test]
     fn a_save_that_fails_leaves_nothing_half_written() {
-        let scratch = Scratch::new("failed-save");
+        let scratch = Scratch::new("index-failed-save");
         let state = scratch.state();
         let saved = state.join(SAVED);
         std::fs::create_dir_all(saved.join("inside")).unwrap();
@@ -1540,7 +1531,7 @@ mod tests {
     #[test]
     fn what_earlier_saves_left_is_cleared_at_launch() {
         use std::os::unix::fs::symlink;
-        let scratch = Scratch::new("save-leftovers");
+        let scratch = Scratch::new("index-save-leftovers");
         let state = scratch.state();
         let saved = state.join(SAVED);
         std::fs::create_dir_all(saved.join("inside")).unwrap();
@@ -1568,7 +1559,7 @@ mod tests {
 
     #[test]
     fn a_saved_index_that_is_a_folder_is_replaced_by_a_good_one() {
-        let scratch = Scratch::new("saved-folder");
+        let scratch = Scratch::new("index-saved-folder");
         scratch.file("Notes/kept.txt");
         let saved = scratch.state().join(SAVED);
         std::fs::create_dir_all(saved.join("inside")).unwrap();
@@ -1593,71 +1584,22 @@ mod tests {
         assert!(history_of("/no/such/folder").is_empty());
     }
 
-    struct Scratch(PathBuf);
-
-    impl Scratch {
-        fn new(label: &str) -> Self {
-            let folder =
-                std::env::temp_dir().join(format!("raiden-index-{label}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&folder);
-            std::fs::create_dir_all(folder.join("home")).unwrap();
-            Self(folder.canonicalize().unwrap())
-        }
-
-        fn home(&self) -> String {
-            self.0.join("home").to_str().unwrap().to_owned()
-        }
-
-        fn state(&self) -> PathBuf {
-            self.0.join("state")
-        }
-
-        fn file(&self, relative: &str) {
-            let path = self.0.join("home").join(relative);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, relative).unwrap();
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    fn eventually(index: &Index, query: &str, wanted: bool) -> Duration {
-        let started = Instant::now();
-        while started.elapsed() < Duration::from_secs(15) {
-            let found = index
-                .search(query, 10)
-                .is_some_and(|found| !found.hits.is_empty());
-            if found == wanted {
-                return started.elapsed();
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        panic!(
-            "{query:?} was still {} after 15 s",
-            if wanted { "missing" } else { "there" }
-        );
-    }
-
     #[test]
     fn a_new_file_is_found_moments_after_it_is_written() {
-        let scratch = Scratch::new("live");
+        let scratch = Scratch::new("index-live");
         scratch.file("Documents/existing.txt");
         let index = start(&scratch.home(), &scratch.state());
         eventually(&index, "existing", true);
         scratch.file("Documents/Projects/brand-new-raiden-file.md");
         let took = eventually(&index, "brand-new-raiden", true);
         eprintln!("a new file was found {took:?} after it was written");
-        std::fs::remove_dir_all(scratch.0.join("home/Documents/Projects")).unwrap();
+        std::fs::remove_dir_all(scratch.at("Documents/Projects")).unwrap();
         eventually(&index, "brand-new-raiden", false);
     }
 
     #[test]
     fn changes_made_while_raiden_was_closed_are_caught_up_without_a_rescan() {
-        let scratch = Scratch::new("replay");
+        let scratch = Scratch::new("index-replay");
         scratch.file("Documents/before.txt");
         scratch.file("Documents/doomed.txt");
         scratch.file("Elsewhere/Deep/only-in-the-saved-index.txt");
@@ -1669,7 +1611,7 @@ mod tests {
                 .join("home/Elsewhere/Deep/only-in-the-saved-index.txt"),
         )
         .unwrap();
-        File::open(scratch.0.join("home/Elsewhere/Deep"))
+        File::open(scratch.at("Elsewhere/Deep"))
             .unwrap()
             .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000))
             .unwrap();
@@ -1684,9 +1626,9 @@ mod tests {
         write(&names, &stamp, &saved).unwrap();
         mark_swept(&saved, SystemTime::now());
         scratch.file("Documents/while-closed.txt");
-        std::fs::remove_file(scratch.0.join("home/Documents/doomed.txt")).unwrap();
+        std::fs::remove_file(scratch.at("Documents/doomed.txt")).unwrap();
         scratch.file("Unrelated/after.txt");
-        std::fs::remove_dir_all(scratch.0.join("home/Unrelated")).unwrap();
+        std::fs::remove_dir_all(scratch.at("Unrelated")).unwrap();
         std::thread::sleep(Duration::from_secs(2));
         let index = start(&home, &scratch.state());
         eventually(&index, "before", true);
@@ -1701,19 +1643,19 @@ mod tests {
 
     #[test]
     fn changes_deep_inside_accented_folders_are_seen() {
-        let scratch = Scratch::new("accents");
+        let scratch = Scratch::new("index-accents");
         scratch.file("Música/Álbumes/Año 2026/viejo.txt");
         let index = start(&scratch.home(), &scratch.state());
         eventually(&index, "viejo", true);
         scratch.file("Música/Álbumes/Año 2026/canción-nueva.txt");
         eventually(&index, "cancion-nueva", true);
-        std::fs::remove_file(scratch.0.join("home/Música/Álbumes/Año 2026/viejo.txt")).unwrap();
+        std::fs::remove_file(scratch.at("Música/Álbumes/Año 2026/viejo.txt")).unwrap();
         eventually(&index, "viejo", false);
     }
 
     #[test]
     fn icloud_drive_is_watched_although_library_is_left_out() {
-        let scratch = Scratch::new("icloud");
+        let scratch = Scratch::new("index-icloud");
         let drive = "Library/Mobile Documents/com~apple~CloudDocs";
         scratch.file(&format!("{drive}/Work/old.key"));
         let index = start(&scratch.home(), &scratch.state());
@@ -1731,7 +1673,7 @@ mod tests {
 
     #[test]
     fn a_saved_index_last_read_in_full_over_a_week_ago_is_read_again() {
-        let scratch = Scratch::new("weekly");
+        let scratch = Scratch::new("index-weekly");
         scratch.file("Documents/kept.txt");
         scratch.file("Elsewhere/Deep/only-in-the-saved-index.txt");
         let home = scratch.home();
@@ -1770,14 +1712,14 @@ mod tests {
 
     #[test]
     fn a_running_index_reads_everything_again_once_a_week() {
-        let scratch = Scratch::new("weekly-running");
+        let scratch = Scratch::new("index-weekly-running");
         scratch.file("Documents/kept.txt");
         scratch.file("Elsewhere/Deep/missed.txt");
         let home = scratch.home();
         let mut watch = watch(&home);
         watch.saved_to = scratch.state().join("names.idx");
         watch.index.set(Some(Names::build(&home)));
-        std::fs::remove_file(scratch.0.join("home/Elsewhere/Deep/missed.txt")).unwrap();
+        std::fs::remove_file(scratch.at("Elsewhere/Deep/missed.txt")).unwrap();
         watch.took_in(Root::Home, &[]);
         assert_eq!(
             watch
@@ -1815,7 +1757,7 @@ mod tests {
 
     #[test]
     fn a_withheld_folder_stays_unread_through_changes_catch_ups_and_full_reads() {
-        let scratch = Scratch::new("withheld-watch");
+        let scratch = Scratch::new("index-withheld-watch");
         scratch.file("Documents/Taxes/secret-return.pdf");
         scratch.file("Code/app/notes.txt");
         let home = scratch.home();
@@ -1853,7 +1795,7 @@ mod tests {
 
     #[test]
     fn a_saved_index_forgets_what_it_held_in_a_folder_now_withheld() {
-        let scratch = Scratch::new("withheld-saved");
+        let scratch = Scratch::new("index-withheld-saved");
         scratch.file("Desktop/old-secret.txt");
         scratch.file("Code/kept.txt");
         let home = scratch.home();
@@ -1877,7 +1819,7 @@ mod tests {
 
     #[test]
     fn the_running_index_reads_a_withheld_folder_only_once_it_is_allowed() {
-        let scratch = Scratch::new("withheld-live");
+        let scratch = Scratch::new("index-withheld-live");
         scratch.file("Documents/secret.txt");
         scratch.file("Code/kept.txt");
         let home = scratch.home();
@@ -1890,9 +1832,7 @@ mod tests {
         eventually(&index, "written-later-kept", true);
         std::thread::sleep(Duration::from_millis(1500));
         assert!(index.search("secret", 10).unwrap().hits.is_empty());
-        while index.used.busy() {
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        settled(&index.used);
         assert_eq!(reads.reads(), 0, "something inside Documents was read");
         let finished = allow_in_background(&index, vec![documents]);
         assert!(finished.recv_timeout(Duration::from_secs(15)).is_ok());
@@ -1906,7 +1846,7 @@ mod tests {
 
     #[test]
     fn changes_are_taken_in_at_utility_priority_so_a_busy_mac_cannot_starve_them() {
-        let scratch = Scratch::new("promptly");
+        let scratch = Scratch::new("index-promptly");
         scratch.file("Notes/old.md");
         let home = scratch.home();
         let index = start(&home, &scratch.state());
@@ -1944,7 +1884,7 @@ mod tests {
 
     #[test]
     fn the_index_is_changed_at_the_highest_priority_and_then_drops_back() {
-        let scratch = Scratch::new("raised");
+        let scratch = Scratch::new("index-raised");
         let index = Arc::new(Index::holding(Names::new(&scratch.home())));
         let (during, after) = std::thread::spawn(move || {
             run_promptly();
@@ -1968,7 +1908,7 @@ mod tests {
 
     #[test]
     fn a_search_during_a_big_change_finds_part_of_it_without_waiting_for_the_rest() {
-        let scratch = Scratch::new("steps");
+        let scratch = Scratch::new("index-steps");
         for at in 0..200 {
             scratch.file(&format!("Big/old-{at:03}.txt"));
         }
@@ -2007,7 +1947,7 @@ mod tests {
 
     #[test]
     fn a_compaction_is_built_while_searches_go_on() {
-        let scratch = Scratch::new("compacting");
+        let scratch = Scratch::new("index-compacting");
         for at in 0..40 {
             scratch.file(&format!("Temp/file {at}.txt"));
         }
@@ -2057,7 +1997,7 @@ mod tests {
 
     #[test]
     fn a_folder_allowed_while_a_refresh_reads_the_disk_is_read_after_it_by_the_watcher() {
-        let scratch = Scratch::new("allow-race");
+        let scratch = Scratch::new("index-allow-race");
         let count = 30;
         scratch.file("Notes/old.md");
         for at in 0..count {
@@ -2074,7 +2014,7 @@ mod tests {
         let mut names = Names::build(&home);
         names.block(&documents);
         index.set(Some(names));
-        std::fs::remove_dir_all(scratch.0.join("home/Junk")).unwrap();
+        std::fs::remove_dir_all(scratch.at("Junk")).unwrap();
         index.refresh(Path::new(&home), false, Dates::Forget);
         let generation = index.with(Names::generation).unwrap();
         scratch.file("Notes/new.md");
@@ -2111,7 +2051,7 @@ mod tests {
 
     #[test]
     fn a_search_never_waits_for_a_refresh_reading_the_disk_or_an_allow_waiting_its_turn() {
-        let scratch = Scratch::new("slow-listing");
+        let scratch = Scratch::new("index-slow-listing");
         scratch.file("Notes/old-note.md");
         scratch.file("Documents/plan.txt");
         let home = scratch.home();
@@ -2159,7 +2099,7 @@ mod tests {
 
     #[test]
     fn a_folder_withheld_while_a_read_has_its_subfolders_queued_is_never_read_again() {
-        let scratch = Scratch::new("withhold-queued");
+        let scratch = Scratch::new("index-withhold-queued");
         for folder in ["A", "B", "C"] {
             scratch.file(&format!("Documents/{folder}/Deep/secret.txt"));
         }
@@ -2185,9 +2125,7 @@ mod tests {
         watch.caught_up_at = [None; 2];
         read_through(&mut watch);
         watch.catch_up(Root::Home);
-        while watch.index.used.busy() {
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        settled(&watch.index.used);
         assert_eq!(reads.reads(), 0, "something inside Documents was read");
         assert_eq!(found(&watch, "secret"), 0);
         assert_eq!(found(&watch, "kept"), 1);
@@ -2195,7 +2133,7 @@ mod tests {
 
     #[test]
     fn stopping_the_index_waits_for_the_save_in_flight() {
-        let scratch = Scratch::new("stop-saving");
+        let scratch = Scratch::new("index-stop-saving");
         scratch.file("Notes/a.md");
         let home = scratch.home();
         let mut watch = watch(&home);
@@ -2222,7 +2160,7 @@ mod tests {
 
     #[test]
     fn a_running_index_stops_when_asked() {
-        let scratch = Scratch::new("stop-running");
+        let scratch = Scratch::new("index-stop-running");
         scratch.file("Notes/a.md");
         let index = start(&scratch.home(), &scratch.state());
         eventually(&index, "a.md", true);
@@ -2234,7 +2172,7 @@ mod tests {
 
     #[test]
     fn a_folder_allowed_and_withheld_in_one_batch_is_only_withheld_and_never_read() {
-        let scratch = Scratch::new("allow-then-withhold");
+        let scratch = Scratch::new("index-allow-then-withhold");
         scratch.file("Documents/Taxes/secret.pdf");
         scratch.file("Code/kept.txt");
         let home = scratch.home();
@@ -2249,9 +2187,7 @@ mod tests {
         watch.index.withhold(&documents);
         watch.obey();
         assert!(finished.recv_timeout(Duration::from_secs(5)).is_ok());
-        while watch.index.used.busy() {
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        settled(&watch.index.used);
         assert_eq!(reads.reads(), 0, "something inside Documents was read");
         assert_eq!(watch.index.withheld(), std::slice::from_ref(&documents));
         assert_eq!(found(&watch, "secret"), 0);
@@ -2264,7 +2200,7 @@ mod tests {
     #[test]
     fn a_folder_withheld_from_another_thread_leaves_answers_at_once_and_only_the_watcher_drops_it()
     {
-        let scratch = Scratch::new("withhold-order");
+        let scratch = Scratch::new("index-withhold-order");
         scratch.file("Documents/secret-plan.txt");
         scratch.file("Code/kept.txt");
         let home = scratch.home();
@@ -2309,7 +2245,7 @@ mod tests {
 
     #[test]
     fn a_full_read_of_unchanged_folders_reads_no_last_used_dates_again() {
-        let scratch = Scratch::new("dates-kept");
+        let scratch = Scratch::new("index-dates-kept");
         scratch.file("A/Deep/a.txt");
         scratch.file("B/b.txt");
         scratch.file("C/c.txt");
@@ -2330,7 +2266,7 @@ mod tests {
 
     #[test]
     fn last_used_dates_are_read_in_every_folder_read_beside_the_one_reported() {
-        let scratch = Scratch::new("dates-beside");
+        let scratch = Scratch::new("index-dates-beside");
         scratch.file("A/Inner/old.txt");
         let home = scratch.home();
         let mut watch = watch(&home);
@@ -2345,7 +2281,7 @@ mod tests {
 
     #[test]
     fn changes_inside_build_folders_read_no_last_used_dates() {
-        let scratch = Scratch::new("dates-noise");
+        let scratch = Scratch::new("index-dates-noise");
         scratch.file("App/src/main.rs");
         scratch.file("App/node_modules/x/index.js");
         let home = scratch.home();
@@ -2384,7 +2320,7 @@ mod tests {
 
     #[test]
     fn withheld_folders_are_left_out_of_the_streams_until_they_are_allowed() {
-        let scratch = Scratch::new("streams");
+        let scratch = Scratch::new("index-streams");
         let drive_files = "Library/Mobile Documents/com~apple~CloudDocs";
         scratch.file("Documents/a.txt");
         scratch.file("Code/b.txt");
@@ -2501,11 +2437,11 @@ mod tests {
     #[test]
     fn a_saved_index_rechecks_protected_folders_before_it_is_used() {
         use std::os::unix::fs::PermissionsExt;
-        let scratch = Scratch::new("recheck");
+        let scratch = Scratch::new("index-recheck");
         scratch.file("Documents/secret.txt");
         let home = scratch.home();
         let mut names = Names::build(&home);
-        let documents = scratch.0.join("home/Documents");
+        let documents = scratch.at("Documents");
         std::fs::set_permissions(&documents, std::fs::Permissions::from_mode(0o000)).unwrap();
         recheck_access(&mut names, &home);
         std::fs::set_permissions(&documents, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -2528,7 +2464,7 @@ mod tests {
 
     #[test]
     fn saving_replaces_the_index_whole_and_leaves_nothing_half_written() {
-        let scratch = Scratch::new("save");
+        let scratch = Scratch::new("index-save");
         scratch.file("Documents/a.txt");
         let home = scratch.home();
         let saved = scratch.state().join("names.idx");
@@ -2552,7 +2488,7 @@ mod tests {
 
     #[test]
     fn a_lost_track_event_during_replay_reads_again_everything_since_the_saved_index() {
-        let scratch = Scratch::new("replay-lost");
+        let scratch = Scratch::new("index-replay-lost");
         scratch.file("Code/app/src/old.rs");
         let home = scratch.home();
         let mut watch = watch(&home);
@@ -2575,7 +2511,7 @@ mod tests {
 
     #[test]
     fn a_saved_index_from_an_unknown_event_history_is_never_used() {
-        let scratch = Scratch::new("no-history");
+        let scratch = Scratch::new("index-no-history");
         let home = scratch.home();
         let saved = scratch.state().join("names.idx");
         let stamp = Stamp {
@@ -2590,13 +2526,13 @@ mod tests {
     #[test]
     fn every_folder_raiden_cannot_read_is_left_to_spotlight() {
         use std::os::unix::fs::PermissionsExt;
-        let scratch = Scratch::new("protected");
+        let scratch = Scratch::new("index-protected");
         scratch.file("Documents/Taxes/a.pdf");
         scratch.file("Code/pgdata/x");
         let home = scratch.home();
         let mut names = Names::build(&home);
         for folder in ["Documents/Taxes", "Code/pgdata"] {
-            let path = scratch.0.join("home").join(folder);
+            let path = scratch.at(folder);
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
             names.refresh(&path, false);
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -2660,7 +2596,7 @@ mod tests {
     #[test]
     fn the_saved_index_is_readable_only_by_its_owner() {
         use std::os::unix::fs::PermissionsExt;
-        let scratch = Scratch::new("owner-only");
+        let scratch = Scratch::new("index-owner-only");
         let saved = scratch.state().join("names.idx");
         let stamp = Stamp {
             home: 1,
@@ -2674,7 +2610,7 @@ mod tests {
 
     #[test]
     fn each_process_saves_through_its_own_unfinished_file() {
-        let scratch = Scratch::new("own-unfinished");
+        let scratch = Scratch::new("index-own-unfinished");
         let saved = scratch.state().join("names.idx");
         std::fs::create_dir_all(saved.with_extension("writing")).unwrap();
         put(b"index", &saved).unwrap();
@@ -2690,12 +2626,12 @@ mod tests {
     #[test]
     fn stale_names_in_any_unreadable_folder_are_left_out_of_answers() {
         use std::os::unix::fs::PermissionsExt;
-        let scratch = Scratch::new("stale-unreadable");
+        let scratch = Scratch::new("index-stale-unreadable");
         scratch.file("Code/private/old-secret.txt");
         let home = scratch.home();
         let index = Index::default();
         index.set(Some(Names::build(&home)));
-        let private = scratch.0.join("home/Code/private");
+        let private = scratch.at("Code/private");
         std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o000)).unwrap();
         index.refresh(&private, false, Dates::Forget);
         let found = index.search("old-secret", 10).unwrap();
@@ -2706,13 +2642,13 @@ mod tests {
 
     #[test]
     fn a_lost_track_catch_up_reads_folders_changed_long_before_it_was_heard() {
-        let scratch = Scratch::new("lost-long-ago");
+        let scratch = Scratch::new("index-lost-long-ago");
         scratch.file("Code/app/src/old.rs");
         let home = scratch.home();
         let mut watch = watch(&home);
         watch.index.set(Some(Names::build(&home)));
         scratch.file("Code/app/src/written-before-the-backlog.rs");
-        File::open(scratch.0.join("home/Code/app/src"))
+        File::open(scratch.at("Code/app/src"))
             .unwrap()
             .set_modified(SystemTime::now() - Duration::from_secs(3600))
             .unwrap();
@@ -2725,13 +2661,13 @@ mod tests {
 
     #[test]
     fn a_folder_restored_with_an_old_date_is_read_when_reported_beside_a_deep_check() {
-        let scratch = Scratch::new("restored");
+        let scratch = Scratch::new("index-restored");
         scratch.file("Code/app/src/old.rs");
         let home = scratch.home();
         let mut watch = watch(&home);
         watch.index.set(Some(Names::build(&home)));
         scratch.file("Code/app/src/restored.rs");
-        let src = scratch.0.join("home/Code/app/src");
+        let src = scratch.at("Code/app/src");
         let long_ago = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
         File::open(&src).unwrap().set_modified(long_ago).unwrap();
         watch.took_in(
@@ -2765,7 +2701,7 @@ mod tests {
 
     #[test]
     fn no_thread_that_reads_the_home_can_download_icloud_files() {
-        let scratch = Scratch::new("no-downloads");
+        let scratch = Scratch::new("index-no-downloads");
         scratch.file("Documents/plan.txt");
         scratch.file("Code/app/main.rs");
         let home = scratch.home();
@@ -2784,7 +2720,7 @@ mod tests {
 
     #[test]
     fn a_second_lost_track_within_thirty_seconds_waits_but_plain_changes_do_not() {
-        let scratch = Scratch::new("held");
+        let scratch = Scratch::new("index-held");
         scratch.file("Code/app/src/old.rs");
         scratch.file("Notes/old.md");
         let home = scratch.home();
@@ -2886,7 +2822,7 @@ mod tests {
 
     #[test]
     fn the_weekly_read_goes_a_slice_at_a_time_and_notes_itself_only_when_saved() {
-        let scratch = Scratch::new("slices");
+        let scratch = Scratch::new("index-slices");
         for folder in ["A", "B", "C", "D"] {
             scratch.file(&format!("{folder}/Deep/kept.txt"));
         }
@@ -2895,7 +2831,7 @@ mod tests {
         let mut watch = watch(&home);
         watch.saved_to = scratch.state().join("names.idx");
         watch.index.set(Some(Names::build(&home)));
-        std::fs::remove_file(scratch.0.join("home/D/Deep/missed.txt")).unwrap();
+        std::fs::remove_file(scratch.at("D/Deep/missed.txt")).unwrap();
         watch.slice = Duration::ZERO;
         watch.swept_at = SystemTime::now() - SWEPT_EVERY;
         watch.took_in(Root::Home, &[]);
@@ -2923,7 +2859,7 @@ mod tests {
 
     #[test]
     fn a_change_heard_during_the_weekly_read_is_taken_in_at_once() {
-        let scratch = Scratch::new("slices-live");
+        let scratch = Scratch::new("index-slices-live");
         scratch.file("A/old.txt");
         scratch.file("Z/old.txt");
         let home = scratch.home();
@@ -2940,15 +2876,15 @@ mod tests {
 
     #[test]
     fn after_its_replay_a_saved_index_rereads_every_folder_whose_change_time_moved() {
-        let scratch = Scratch::new("launch-check");
+        let scratch = Scratch::new("index-launch-check");
         scratch.file("Documents/old.txt");
         scratch.file("Elsewhere/Deep/stale.txt");
         let home = scratch.home();
         let mut watch = watch(&home);
         watch.saved_to = scratch.state().join("names.idx");
         watch.index.set(Some(Names::build(&home)));
-        std::fs::remove_file(scratch.0.join("home/Elsewhere/Deep/stale.txt")).unwrap();
-        File::open(scratch.0.join("home/Elsewhere/Deep"))
+        std::fs::remove_file(scratch.at("Elsewhere/Deep/stale.txt")).unwrap();
+        File::open(scratch.at("Elsewhere/Deep"))
             .unwrap()
             .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000))
             .unwrap();
@@ -2968,7 +2904,7 @@ mod tests {
 
     #[test]
     fn a_saved_index_ahead_of_the_volume_event_history_is_never_used() {
-        let scratch = Scratch::new("ahead");
+        let scratch = Scratch::new("index-ahead");
         let home = scratch.home();
         let saved = scratch.state().join("names.idx");
         let stamp = Stamp {
@@ -2983,7 +2919,7 @@ mod tests {
 
     #[test]
     fn missed_changes_bring_the_full_read_forward_to_that_night() {
-        let scratch = Scratch::new("tonight");
+        let scratch = Scratch::new("index-tonight");
         let mut watch = watch(&scratch.home());
         watch.saved_to = scratch.state().join("names.idx");
         std::fs::create_dir_all(scratch.state()).unwrap();
@@ -3015,7 +2951,7 @@ mod tests {
 
     #[test]
     fn changes_are_saved_at_most_once_an_hour() {
-        let scratch = Scratch::new("hourly");
+        let scratch = Scratch::new("index-hourly");
         scratch.file("Notes/a.md");
         let home = scratch.home();
         let mut watch = watch(&home);
