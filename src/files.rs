@@ -23,6 +23,7 @@ type MDQueryRef = *const c_void;
 
 const SYNCHRONOUS: usize = 1;
 const LONGEST: Duration = Duration::from_secs(2);
+const SEED_LONGEST: Duration = Duration::from_secs(5);
 const SLICE: f64 = 0.01;
 const REMEMBERED: usize = 400;
 const LAST_USED_QUERY: &str = "kMDItemLastUsedDate == *";
@@ -168,7 +169,11 @@ fn index_on_now() -> bool {
 pub fn last_used_dates(folders: &[String]) -> Option<Vec<(String, f64)>> {
     let values = unsafe { [kMDItemLastUsedDate] };
     let query = Query::new(LAST_USED_QUERY, folders, MOST_LAST_USED, &values)?;
-    if !query.start(SYNCHRONOUS) {
+    if !query.start(0) {
+        return None;
+    }
+    wait_for(&query, SEED_LONGEST, || None);
+    if !query.gathered() {
         return None;
     }
     Some(
@@ -222,9 +227,9 @@ pub enum Outcome<T> {
     Replaced(T),
 }
 
-fn wait_for(query: &Query, mut newer: impl FnMut() -> Option<()>) -> bool {
+fn wait_for(query: &Query, longest: Duration, mut newer: impl FnMut() -> Option<()>) -> bool {
     let started = Instant::now();
-    while !query.gathered() && started.elapsed() < LONGEST {
+    while !query.gathered() && started.elapsed() < longest {
         if newer().is_some() {
             return false;
         }
@@ -391,7 +396,7 @@ pub fn search<T>(
         return Outcome::Done(answer(rows, off));
     }
     let mut replaced = None;
-    let finished = wait_for(&query, || {
+    let finished = wait_for(&query, LONGEST, || {
         replaced = newer();
         replaced.as_ref().map(|_| ())
     });
