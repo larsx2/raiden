@@ -6,11 +6,11 @@ static WATCHING: AtomicBool = AtomicBool::new(false);
 static WATCHED: RwLock<Vec<(PathBuf, Arc<Counts>)>> = RwLock::new(Vec::new());
 
 #[cfg(target_os = "macos")]
-const MATERIALIZE_DATALESS_FILES: i32 = 3;
+pub const MATERIALIZE_DATALESS_FILES: i32 = 3;
 #[cfg(target_os = "macos")]
-const THIS_THREAD: i32 = 1;
+pub const THIS_THREAD: i32 = 1;
 #[cfg(target_os = "macos")]
-const MATERIALIZE_OFF: i32 = 1;
+pub const MATERIALIZE_OFF: i32 = 1;
 
 #[cfg(target_os = "macos")]
 unsafe extern "C" {

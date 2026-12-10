@@ -327,12 +327,13 @@ pub fn queries(names: &[&str]) -> Vec<String> {
     asked
 }
 
+fn half_and_95(timed: &[(String, f64)]) -> Option<(f64, f64)> {
+    let timings: Vec<f64> = timed.iter().map(|(_, ms)| *ms).collect();
+    speed::percentile(&timings, 50).zip(speed::percentile_95(&timings))
+}
+
 pub fn search_line(searches: &[(String, f64)]) -> (String, bool) {
-    let timings: Vec<f64> = searches.iter().map(|(_, ms)| *ms).collect();
-    let (Some(p50), Some(p95)) = (
-        speed::percentile(&timings, 50),
-        speed::percentile_95(&timings),
-    ) else {
+    let Some((p50, p95)) = half_and_95(searches) else {
         return (
             "search     no searches were timed: fail\n".to_owned(),
             false,
@@ -385,19 +386,15 @@ pub fn complete_line(
     reordered: usize,
     spotlight: &[String],
 ) -> (String, bool) {
-    let timings: Vec<f64> = complete.iter().map(|(_, ms)| *ms).collect();
-    let mut line = match (
-        speed::percentile(&timings, 50),
-        speed::percentile_95(&timings),
-    ) {
-        (Some(p50), Some(p95)) => format!(
+    let mut line = match half_and_95(complete) {
+        Some((p50, p95)) => format!(
             "complete   whole answers, Spotlight's part included, came 95% within {p95:.1} ms, \
              half within {p50:.1} ms, slowest {}, over {} searches that had more, of which \
              {reordered} reordered the first answer's rows (no limit)\n",
             slowest(complete),
             complete.len()
         ),
-        _ => "complete   every first answer was already whole\n".to_owned(),
+        None => "complete   every first answer was already whole\n".to_owned(),
     };
     if !spotlight.is_empty() {
         let _ = writeln!(

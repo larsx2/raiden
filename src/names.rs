@@ -24,6 +24,7 @@ use core_foundation::string::{CFString, CFStringRef};
 use raiden_core::files;
 use raiden_core::names::{Hit, Look, Names, Plan, Stamp};
 use raiden_core::protected::{self, Folder, same_place};
+use raiden_core::reads::{MATERIALIZE_DATALESS_FILES, MATERIALIZE_OFF, THIS_THREAD};
 
 use crate::used::UsedDates;
 
@@ -47,10 +48,6 @@ const STEP: usize = 16_384;
 const SAVED: &str = "names.idx";
 const UNFINISHED: &str = "writing.";
 const UNFINISHED_AT_MOST: Duration = Duration::from_secs(60 * 60);
-
-const MATERIALIZE_DATALESS_FILES: c_int = 3;
-const THIS_THREAD: c_int = 1;
-const MATERIALIZE_OFF: c_int = 1;
 
 const MUST_SCAN_SUBDIRS: u32 = 0x0000_0001;
 const USER_DROPPED: u32 = 0x0000_0002;
@@ -1447,6 +1444,7 @@ pub fn reading_thread<T: Send + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use raiden_core::reads::may_download;
 
     fn write(names: &Names, stamp: &Stamp, to: &Path) -> std::io::Result<()> {
         let mut bytes = Vec::new();
@@ -2747,10 +2745,6 @@ mod tests {
         assert_eq!(found.hits.len(), 1);
     }
 
-    unsafe extern "C" {
-        fn getiopolicy_np(kind: c_int, scope: c_int) -> c_int;
-    }
-
     fn found(watch: &Watch, query: &str) -> usize {
         watch
             .index
@@ -2760,11 +2754,13 @@ mod tests {
 
     #[test]
     fn the_file_index_thread_never_downloads_icloud_files() {
-        let policy = || unsafe { getiopolicy_np(MATERIALIZE_DATALESS_FILES, THIS_THREAD) };
-        let before = std::thread::spawn(policy).join().unwrap();
-        let after = reading_thread("reading", policy).unwrap().join().unwrap();
-        assert_ne!(before, MATERIALIZE_OFF);
-        assert_eq!(after, MATERIALIZE_OFF);
+        assert!(std::thread::spawn(may_download).join().unwrap());
+        assert!(
+            !reading_thread("reading", may_download)
+                .unwrap()
+                .join()
+                .unwrap()
+        );
     }
 
     #[test]
