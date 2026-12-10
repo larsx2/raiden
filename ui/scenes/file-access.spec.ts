@@ -184,6 +184,7 @@ test.describe("the File search screen", () => {
     await expect(states(page)).toHaveText(["Allowed", "Allowed", "Allowed"]);
     await expect(page.locator("#primary")).toBeHidden();
     await expect(page.locator("#notNow")).toHaveText("Done esc");
+    await expect(page.locator(".access .tell:not(.next):not(.small)")).toHaveCount(0);
     await expect(page.locator(".access .tell.next")).toHaveText(
       "Raiden searches these itself now.",
     );
