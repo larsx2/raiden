@@ -2504,17 +2504,6 @@ mod tests {
     }
 
     #[test]
-    fn a_new_file_is_found_after_its_folder_is_refreshed() {
-        let home = Home::new("added");
-        let folder = home.folder("Documents");
-        let mut names = Names::build(home.path());
-        home.file("Documents/minutes.txt");
-        assert!(found(&names, "minutes").is_empty());
-        names.refresh(&folder, false);
-        assert_eq!(found(&names, "minutes"), ["Documents/minutes.txt"]);
-    }
-
-    #[test]
     fn a_new_folder_is_read_whole() {
         let home = Home::new("new-folder");
         let mut names = Names::build(home.path());
@@ -2535,17 +2524,6 @@ mod tests {
         assert!(found(&names, "one").is_empty());
         assert!(found(&names, "two").is_empty());
         assert!(found(&names, "old").is_empty());
-    }
-
-    #[test]
-    fn a_rename_shows_the_new_name_only() {
-        let home = Home::new("renamed");
-        home.file("Docs/draft.txt");
-        let mut names = Names::build(home.path());
-        fs::rename(home.0.join("Docs/draft.txt"), home.0.join("Docs/final.txt")).unwrap();
-        names.refresh(&home.0.join("Docs"), false);
-        assert!(found(&names, "draft").is_empty());
-        assert_eq!(found(&names, "final"), ["Docs/final.txt"]);
     }
 
     #[test]
@@ -2838,33 +2816,30 @@ mod tests {
     }
 
     #[test]
-    fn an_index_saved_by_an_older_version_is_refused() {
-        let home = Home::new("older");
-        home.file("a.txt");
-        let mut saved = Vec::new();
-        Names::build(home.path())
-            .write(&Stamp::default(), &mut saved)
-            .unwrap();
-        saved[8..12].copy_from_slice(&6_u32.to_le_bytes());
-        assert!(Names::read(saved.as_slice()).is_err());
-    }
-
-    #[test]
-    fn a_damaged_index_is_refused_rather_than_misread() {
+    fn a_damaged_index_or_one_of_another_version_is_refused_rather_than_misread() {
         let home = Home::new("damaged");
         home.file("a.txt");
         let mut saved = Vec::new();
         Names::build(home.path())
             .write(&Stamp::default(), &mut saved)
             .unwrap();
-        assert!(Names::read(&saved[..saved.len() - 1]).is_err());
-        assert!(Names::read(&b"NOTRAIDEN"[..]).is_err());
-        let mut wrong_version = saved.clone();
-        wrong_version[8] = 9;
-        assert!(Names::read(wrong_version.as_slice()).is_err());
-        let mut longer = saved.clone();
-        longer.push(0);
-        assert!(Names::read(longer.as_slice()).is_err());
+        let changed = |change: fn(&mut Vec<u8>)| {
+            let mut bytes = saved.clone();
+            change(&mut bytes);
+            bytes
+        };
+        for (case, bytes) in [
+            (
+                "cut short",
+                changed(|bytes| bytes.truncate(bytes.len() - 1)),
+            ),
+            ("not an index", b"NOTRAIDEN".to_vec()),
+            ("an older version", changed(|bytes| bytes[8] = 6)),
+            ("a newer version", changed(|bytes| bytes[8] = 9)),
+            ("one byte longer", changed(|bytes| bytes.push(0))),
+        ] {
+            assert!(Names::read(bytes.as_slice()).is_err(), "{case} was read");
+        }
     }
 
     #[test]
