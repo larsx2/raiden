@@ -795,6 +795,7 @@ mod tests {
 
     fn warm_index(home: &str, state: &Path) -> Arc<Index> {
         let index = ready_index(home, state);
+        std::thread::sleep(Duration::from_millis(1_500));
         let started = Instant::now();
         while index.used.busy() {
             assert!(
