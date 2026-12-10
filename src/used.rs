@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 use raiden_core::files;
 use raiden_core::protected::{self, same_place};
 
+use crate::names::{keep_from_downloading, reading_thread, run_in_background, under};
+
 pub const LAST_USED: &CStr = c"com.apple.lastuseddate#PS";
 const SECONDS_FROM_1970_TO_2001: f64 = 978_307_200.0;
 const MOST_KEPT: usize = 2_000_000;
@@ -41,11 +43,6 @@ pub fn last_used(path: &str) -> Option<f64> {
 
 fn split(path: &str) -> (&str, &str) {
     path.rsplit_once('/').unwrap_or(("", path))
-}
-
-fn under(path: &str, folder: &str) -> bool {
-    path.strip_prefix(folder)
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 fn held_back(path: &str, folder: &str) -> bool {
@@ -282,12 +279,6 @@ impl Shared {
     }
 }
 
-fn run_in_background() {
-    unsafe {
-        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_BACKGROUND, 0);
-    }
-}
-
 fn read_folder(shared: &Shared, folder: &str, skip: &[String], home: &str) {
     raiden_core::reads::listing(Path::new(folder));
     let Ok(entries) = std::fs::read_dir(folder) else {
@@ -348,6 +339,14 @@ impl Work {
         self.withheld.iter().any(|folder| held_back(path, folder))
     }
 
+    fn withheld_in(&self, folder: &str) -> Vec<String> {
+        self.withheld
+            .iter()
+            .filter(|kept| same_place(Path::new(split(kept).0), Path::new(folder)))
+            .cloned()
+            .collect()
+    }
+
     fn next(&mut self) -> Option<(Job, Vec<String>)> {
         loop {
             let job = self.waiting.pop_front()?;
@@ -368,12 +367,7 @@ impl Work {
                 }
             };
             let skip = match &job {
-                Job::Read(folder) => self
-                    .withheld
-                    .iter()
-                    .filter(|kept| same_place(Path::new(split(kept).0), Path::new(folder)))
-                    .cloned()
-                    .collect(),
+                Job::Read(folder) => self.withheld_in(folder),
                 Job::Seed(_) => Vec::new(),
             };
             return Some((job, skip));
@@ -449,7 +443,7 @@ fn queue(shared: &Arc<Shared>, job: Job) {
         return;
     }
     let reading = Arc::clone(shared);
-    let started = crate::names::reading_thread("last used dates", move || work_through(&reading));
+    let started = reading_thread("last used dates", move || work_through(&reading));
     work.reading = started.is_ok();
 }
 
@@ -473,16 +467,12 @@ impl UsedDates {
             return;
         };
         let folder = folder.trim_end_matches('/');
-        let skip: Vec<String> = {
+        let skip = {
             let work = self.shared.work();
             if work.withholds(folder) {
                 return;
             }
-            work.withheld
-                .iter()
-                .filter(|kept| same_place(Path::new(split(kept).0), Path::new(folder)))
-                .cloned()
-                .collect()
+            work.withheld_in(folder)
         };
         let mut kept = self.kept();
         if deep {
@@ -656,7 +646,7 @@ fn read_all<T>(
         let helpers: Vec<_> = (1..readers)
             .map(|_| {
                 scope.spawn(|| {
-                    crate::names::keep_from_downloading();
+                    keep_from_downloading();
                     read(usize::MAX)
                 })
             })

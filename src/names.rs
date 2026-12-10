@@ -189,13 +189,7 @@ impl Look for Glances<'_> {
 
     #[cfg(test)]
     fn listing(&self, folder: &Path) {
-        let hook = self
-            .0
-            .before_listing
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        if let Some(hook) = hook {
+        if let Some(hook) = hook(&self.0.before_listing) {
             hook(folder);
         }
     }
@@ -374,7 +368,7 @@ impl Index {
         while self.with(|names| names.prepare(&mut plan)) == Some(true) {
             self.change(|names| names.carry_out(&mut plan, self.step()));
             #[cfg(test)]
-            hooked(&self.between_steps);
+            hook(&self.between_steps).inspect(|step| step());
         }
         self.compact();
         let changed = plan.changed();
@@ -404,7 +398,7 @@ impl Index {
                 return None;
             }
             #[cfg(test)]
-            hooked(&self.while_compacting);
+            hook(&self.while_compacting).inspect(|step| step());
             Some(names.compacted())
         });
         let Some(Some(fresh)) = fresh else {
@@ -427,11 +421,8 @@ impl Index {
 }
 
 #[cfg(test)]
-fn hooked(hook: &Mutex<Option<Step>>) {
-    let hook = hook.lock().unwrap_or_else(PoisonError::into_inner).clone();
-    if let Some(hook) = hook {
-        hook();
-    }
+fn hook<T: Clone>(hook: &Mutex<Option<T>>) -> Option<T> {
+    hook.lock().unwrap_or_else(PoisonError::into_inner).clone()
 }
 
 fn stored(bytes: &[u8], to: &Path) -> bool {
@@ -514,13 +505,6 @@ fn running(pid: u32) -> bool {
     answered == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
-fn protected(home: &str) -> Vec<String> {
-    Folder::ALL
-        .iter()
-        .map(|folder| folder.path(home).to_string_lossy().into_owned())
-        .collect()
-}
-
 fn read(from: &Path, home: &str, history: &str, now: u64) -> Option<(Names, Stamp)> {
     let (names, stamp) = Names::read(BufReader::new(File::open(from).ok()?)).ok()?;
     let current = names.home() == home.trim_end_matches('/')
@@ -589,7 +573,7 @@ fn local_hour(at: SystemTime) -> i32 {
     local.tm_hour
 }
 
-fn run_in_background() {
+pub fn run_in_background() {
     unsafe {
         libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_BACKGROUND, 0);
     }
@@ -628,7 +612,7 @@ fn run_promptly() {
     }
 }
 
-fn never_download() {
+pub fn keep_from_downloading() {
     let set = unsafe { setiopolicy_np(MATERIALIZE_DATALESS_FILES, THIS_THREAD, MATERIALIZE_OFF) };
     if set != 0 {
         eprintln!(
@@ -760,11 +744,7 @@ impl Watch {
                 Root::Drive => self.stamp.drive = *event,
             }
         }
-        let root_path = match root {
-            Root::Home => self.home.clone(),
-            Root::Drive => files::icloud_drive(&self.home),
-        };
-        for (path, deep) in merged(events, &self.home, &root_path) {
+        for (path, deep) in merged(events, &self.home, &self.root_path(root)) {
             if root == Root::Home && path == Path::new(&self.home) {
                 self.look_at_exclusions_soon();
             }
@@ -1176,7 +1156,7 @@ extern "C" fn told(info: *const c_void) {
     guarded(watch, Watch::obey);
 }
 
-fn under(path: &str, folder: &str) -> bool {
+pub fn under(path: &str, folder: &str) -> bool {
     path.strip_prefix(folder)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
@@ -1324,8 +1304,8 @@ fn follow(watch: Watch) {
 }
 
 fn recheck_access(names: &mut Names, home: &str) {
-    for folder in protected(home) {
-        names.recheck(Path::new(&folder));
+    for folder in Folder::ALL {
+        names.recheck(&folder.path(home));
     }
 }
 
@@ -1425,10 +1405,6 @@ pub fn allow_in_background(index: &Index, folders: Vec<PathBuf>) -> Receiver<()>
     finished
 }
 
-pub fn keep_from_downloading() {
-    never_download();
-}
-
 pub fn reading_thread<T: Send + 'static>(
     name: &str,
     work: impl FnOnce() -> T + Send + 'static,
@@ -1436,7 +1412,7 @@ pub fn reading_thread<T: Send + 'static>(
     std::thread::Builder::new()
         .name(name.to_owned())
         .spawn(move || {
-            never_download();
+            keep_from_downloading();
             work()
         })
 }
