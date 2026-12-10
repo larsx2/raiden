@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use objc2::rc::Retained;
 use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString, NSWorkspace};
 use objc2_foundation::{NSArray, NSString, NSURL};
 use tauri::{AppHandle, State};
@@ -57,20 +58,26 @@ fn is_web(url: &NSURL) -> bool {
 #[tauri::command]
 pub async fn open_link(app: AppHandle, url: String) -> Result<(), String> {
     let link = web_link(&url)?.to_owned();
-    crate::hide_panel(&app);
-    let (sender, receiver) = std::sync::mpsc::channel();
-    app.run_on_main_thread(move || {
-        let opened = NSURL::URLWithString(&NSString::from_str(&link))
-            .filter(|parsed| is_web(parsed))
-            .is_some_and(|parsed| NSWorkspace::sharedWorkspace().openURL(&parsed));
-        let _ = sender.send(opened);
-    })
-    .map_err(|error| error.to_string())?;
-    if receiver.recv_timeout(std::time::Duration::from_secs(5)) == Ok(true) {
+    let web = move || NSURL::URLWithString(&NSString::from_str(&link)).filter(|url| is_web(url));
+    if open_url(&app, web)? {
         Ok(())
     } else {
         Err(format!("macOS did not open {url}."))
     }
+}
+
+pub fn open_url(
+    app: &AppHandle,
+    url: impl FnOnce() -> Option<Retained<NSURL>> + Send + 'static,
+) -> Result<bool, String> {
+    crate::hide_panel(app);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    app.run_on_main_thread(move || {
+        let opened = url().is_some_and(|url| NSWorkspace::sharedWorkspace().openURL(&url));
+        let _ = sender.send(opened);
+    })
+    .map_err(|error| error.to_string())?;
+    Ok(receiver.recv_timeout(std::time::Duration::from_secs(5)) == Ok(true))
 }
 
 fn is_app_folder(path: &str) -> bool {

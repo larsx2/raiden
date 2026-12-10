@@ -3,7 +3,6 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use objc2_app_kit::NSWorkspace;
 use objc2_foundation::{NSString, NSURL};
 use raiden_core::apps::App;
 use raiden_core::{search, usage};
@@ -82,21 +81,16 @@ pub async fn open(
             "Raiden opens only apps and settings, and {path} is neither."
         ));
     }
-    crate::hide_panel(&app);
     let target = path.clone();
-    let (sender, receiver) = std::sync::mpsc::channel();
-    app.run_on_main_thread(move || {
+    let url = move || {
         let target = NSString::from_str(&target);
-        let url = if setting {
+        if setting {
             NSURL::URLWithString(&target)
         } else {
             Some(NSURL::fileURLWithPath(&target))
-        };
-        let opened = url.is_some_and(|url| NSWorkspace::sharedWorkspace().openURL(&url));
-        let _ = sender.send(opened);
-    })
-    .map_err(|error| error.to_string())?;
-    if receiver.recv_timeout(std::time::Duration::from_secs(5)) != Ok(true) {
+        }
+    };
+    if !crate::actions::open_url(&app, url)? {
         return Err(format!("macOS did not open {path}."));
     }
     record(

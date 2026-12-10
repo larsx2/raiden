@@ -148,12 +148,13 @@ export function settingAction(
   view: AccessView,
   open: () => void,
   openSystemSettings: () => void,
+  allow = "Allow access",
 ): Action | undefined {
   if (view.choice === "fullDisk") {
     return undefined;
   }
   if (view.asking || named(view, "spotlight").length > 0) {
-    return { title: "Allow access", keys: "↵", hides: false, run: open };
+    return { title: allow, keys: "↵", hides: false, run: open };
   }
   if (named(view, "declined").length > 0) {
     return {
@@ -244,26 +245,9 @@ export function createFileAccess(options: { call: Call; wait?: (ms: number) => P
 
   const primary = (): Action | undefined => {
     const now = view();
-    if (!now || now.asking || now.choice === "fullDisk") {
-      return undefined;
-    }
-    if (named(now, "spotlight").length > 0) {
-      return {
-        title: "Allow",
-        keys: "↵",
-        hides: false,
-        run: () => void allow(),
-      };
-    }
-    if (named(now, "declined").length > 0) {
-      return {
-        title: "Open System Settings",
-        keys: "↵",
-        hides: true,
-        run: openSystemSettings,
-      };
-    }
-    return undefined;
+    return now && !now.asking
+      ? settingAction(now, () => void allow(), openSystemSettings, "Allow")
+      : undefined;
   };
 
   const leaving = () => {
@@ -304,14 +288,12 @@ export function createFileAccess(options: { call: Call; wait?: (ms: number) => P
     follow,
     asking,
     allow,
-    stop,
     back,
     noteOffer,
     forgetOffer,
     primary,
     leaving,
     context,
-    openSystemSettings,
   };
 }
 

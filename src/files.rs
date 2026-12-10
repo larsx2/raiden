@@ -371,38 +371,30 @@ pub fn search<T>(
         Err(next) => return Outcome::Replaced(next),
     };
     let from_index = ask_spotlight.first().is_none_or(|first| first != home);
-    let shape = |path: &str| shapes.get(path).copied().unwrap_or(Shape::Folder);
-    if part == Part::First || ask_spotlight.is_empty() {
-        return Outcome::Done(Answer {
-            more: !dated || !ask_spotlight.is_empty(),
-            ..answer(files::ranked(found, text, home, lifts, shape), false)
-        });
-    }
+    let asks = part == Part::Whole && !ask_spotlight.is_empty();
     let values = unsafe { [kMDItemLastUsedDate, kMDItemContentType] };
-    let Some(query) = Query::new(&spotlight, &ask_spotlight, files::GATHERED, &values) else {
-        return Outcome::Done(answer(
-            files::ranked(found, text, home, lifts, shape),
-            false,
-        ));
-    };
-    if !query.start(0) {
-        let rows = files::ranked(found, text, home, lifts, shape);
-        let off = rows.is_empty() && !from_index && !index_on();
-        return Outcome::Done(answer(rows, off));
+    let mut asked = false;
+    if asks && let Some(query) = Query::new(&spotlight, &ask_spotlight, files::GATHERED, &values) {
+        asked = true;
+        if query.start(0) {
+            let mut replaced = None;
+            let finished = wait_for(&query, || {
+                replaced = newer();
+                replaced.as_ref().map(|_| ())
+            });
+            if let (false, Some(next)) = (finished, replaced) {
+                return Outcome::Replaced(next);
+            }
+            found.extend(query.found());
+        }
     }
-    let mut replaced = None;
-    let finished = wait_for(&query, || {
-        replaced = newer();
-        replaced.as_ref().map(|_| ())
-    });
-    if let (false, Some(next)) = (finished, replaced) {
-        return Outcome::Replaced(next);
-    }
-    found.extend(query.found());
-    drop(query);
+    let shape = |path: &str| shapes.get(path).copied().unwrap_or(Shape::Folder);
     let rows = files::ranked(found, text, home, lifts, shape);
-    let off = rows.is_empty() && !from_index && !index_on();
-    Outcome::Done(answer(rows, off))
+    let off = asked && rows.is_empty() && !from_index && !index_on();
+    Outcome::Done(Answer {
+        more: !asks && (!dated || !ask_spotlight.is_empty()),
+        ..answer(rows, off)
+    })
 }
 
 struct Request {
@@ -591,17 +583,8 @@ pub async fn files(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scratch::{Scratch, settled};
     use crate::used::mark_used;
-
-    struct Scratch(std::path::PathBuf);
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            if let Some(folder) = self.0.parent() {
-                let _ = std::fs::remove_dir_all(folder);
-            }
-        }
-    }
 
     fn rows(outcome: Outcome<()>) -> Answer {
         match outcome {
@@ -610,16 +593,13 @@ mod tests {
         }
     }
 
+    fn searched(text: &str, home: &str, index: &Index, part: Part) -> Answer {
+        rows(search(text, home, index, &HashMap::new(), part, || None))
+    }
+
     #[test]
     fn short_queries_search_nothing() {
-        let answer = rows(search(
-            "ab",
-            &home(),
-            &Index::default(),
-            &HashMap::new(),
-            Part::Whole,
-            || None,
-        ));
+        let answer = searched("ab", &home(), &Index::default(), Part::Whole);
         assert!(answer.files.is_empty());
         assert!(!answer.index_off);
     }
@@ -784,26 +764,15 @@ mod tests {
     }
 
     fn scratch_home(label: &str) -> (Scratch, String) {
-        let folder =
-            std::env::temp_dir().join(format!("raiden-file-search-{label}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&folder);
-        std::fs::create_dir_all(folder.join("home")).unwrap();
-        let scratch = Scratch(folder.join("home").canonicalize().unwrap());
-        let home = scratch.0.to_str().unwrap().to_owned();
+        let scratch = Scratch::new(&format!("file-search-{label}"));
+        let home = scratch.home();
         (scratch, home)
     }
 
     fn warm_index(home: &str, state: &Path) -> Arc<Index> {
         let index = ready_index(home, state);
         std::thread::sleep(Duration::from_millis(1_500));
-        let started = Instant::now();
-        while index.used.busy() {
-            assert!(
-                started.elapsed() < Duration::from_secs(60),
-                "the dates were never all read"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        settled(&index.used);
         index
     }
 
@@ -829,10 +798,8 @@ mod tests {
     #[test]
     fn a_new_file_is_found_within_two_seconds() {
         let (scratch, home) = scratch_home("new");
-        let index = ready_index(&home, &scratch.0.with_file_name("state"));
-        let file = scratch.0.join("Documents/raiden-brand-new.txt");
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(&file, "found").unwrap();
+        let index = ready_index(&home, &scratch.state());
+        let file = scratch.file("Documents/raiden-brand-new.txt");
         let started = Instant::now();
         let mut found = false;
         let allowed = if std::env::var_os("CI").is_some() {
@@ -841,17 +808,10 @@ mod tests {
             LONGEST
         };
         while !found && started.elapsed() < allowed {
-            found = rows(search(
-                "raiden-brand-new",
-                &home,
-                &index,
-                &HashMap::new(),
-                Part::Whole,
-                || None,
-            ))
-            .files
-            .iter()
-            .any(|row| Path::new(&row.path) == file);
+            found = searched("raiden-brand-new", &home, &index, Part::Whole)
+                .files
+                .iter()
+                .any(|row| Path::new(&row.path) == file);
             if !found {
                 std::thread::sleep(Duration::from_millis(50));
             }
@@ -865,21 +825,12 @@ mod tests {
     fn the_index_answers_with_recently_opened_files_first() {
         let (scratch, home) = scratch_home("used");
         for name in ["a/report.txt", "b/report.txt", "c/report.txt"] {
-            let path = scratch.0.join(name);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, "").unwrap();
+            scratch.file(name);
         }
-        mark_used(&scratch.0.join("b/report.txt"), 1_800_000_000);
-        mark_used(&scratch.0.join("c/report.txt"), 1_700_000_000);
-        let index = ready_index(&home, &scratch.0.with_file_name("state"));
-        let answer = rows(search(
-            "report",
-            &home,
-            &index,
-            &HashMap::new(),
-            Part::Whole,
-            || None,
-        ));
+        mark_used(&scratch.at("b/report.txt"), 1_800_000_000);
+        mark_used(&scratch.at("c/report.txt"), 1_700_000_000);
+        let index = ready_index(&home, &scratch.state());
+        let answer = searched("report", &home, &index, Part::Whole);
         let folders: Vec<&str> = answer.files.iter().map(|row| row.folder.as_str()).collect();
         assert!(!answer.index_off);
         assert_eq!(answer.files[0].icon, ".txt");
@@ -894,35 +845,24 @@ mod tests {
     fn a_recently_opened_deep_file_beats_hundreds_of_shallow_namesakes() {
         let (scratch, home) = scratch_home("namesakes");
         for at in 0..700 {
-            let path = scratch.0.join(format!("repo-{at}/README.md"));
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, "").unwrap();
+            scratch.file(&format!("repo-{at}/README.md"));
         }
-        let deep = scratch.0.join("work/clients/acme/2026/q4/notes/README.md");
-        std::fs::create_dir_all(deep.parent().unwrap()).unwrap();
-        std::fs::write(&deep, "").unwrap();
+        let deep = scratch.file("work/clients/acme/2026/q4/notes/README.md");
         mark_used(&deep, 1_800_000_000);
-        let index = ready_index(&home, &scratch.0.with_file_name("state"));
-        let answer = rows(search(
-            "readme",
-            &home,
-            &index,
-            &HashMap::new(),
-            Part::Whole,
-            || None,
-        ));
+        let index = ready_index(&home, &scratch.state());
+        let answer = searched("readme", &home, &index, Part::Whole);
         assert_eq!(Path::new(&answer.files[0].path), deep);
     }
 
     #[test]
     fn folders_macos_keeps_closed_are_spotlight_instead_of_the_index() {
         let (scratch, home) = scratch_home("closed");
-        let documents = scratch.0.join("Documents");
+        let documents = scratch.at("Documents");
         std::fs::create_dir_all(&documents).unwrap();
         std::fs::write(documents.join("contract.pdf"), "").unwrap();
-        std::fs::write(scratch.0.join("contract notes.txt"), "").unwrap();
+        scratch.file("contract notes.txt");
         let closed = Closed::new(&documents);
-        let index = ready_index(&home, &scratch.0.with_file_name("state"));
+        let index = ready_index(&home, &scratch.state());
         let gathered = gathered("contract", &home, &index);
         drop(closed);
         assert_eq!(*gathered.ask_spotlight, [documents.to_str().unwrap()]);
@@ -931,37 +871,20 @@ mod tests {
             .iter()
             .map(|item| item.path.as_str())
             .collect();
-        assert_eq!(
-            paths,
-            [scratch.0.join("contract notes.txt").to_str().unwrap()]
-        );
+        assert_eq!(paths, [scratch.at("contract notes.txt").to_str().unwrap()]);
     }
 
     #[test]
     fn the_quick_answer_comes_from_the_index_and_says_spotlight_has_more() {
         let (scratch, home) = scratch_home("quick");
-        let documents = scratch.0.join("Documents");
+        let documents = scratch.at("Documents");
         std::fs::create_dir_all(&documents).unwrap();
         std::fs::write(documents.join("contract.pdf"), "").unwrap();
-        std::fs::write(scratch.0.join("contract notes.txt"), "").unwrap();
+        scratch.file("contract notes.txt");
         let closed = Closed::new(&documents);
-        let index = ready_index(&home, &scratch.0.with_file_name("state"));
-        let quick = rows(search(
-            "contract",
-            &home,
-            &index,
-            &HashMap::new(),
-            Part::First,
-            || None,
-        ));
-        let whole = rows(search(
-            "contract",
-            &home,
-            &index,
-            &HashMap::new(),
-            Part::Whole,
-            || None,
-        ));
+        let index = ready_index(&home, &scratch.state());
+        let quick = searched("contract", &home, &index, Part::First);
+        let whole = searched("contract", &home, &index, Part::Whole);
         drop(closed);
         let names: Vec<&str> = quick.files.iter().map(|row| row.name.as_str()).collect();
         assert_eq!(names, ["contract notes.txt"]);
@@ -972,16 +895,9 @@ mod tests {
     #[test]
     fn a_quick_answer_needs_no_more_when_the_index_reads_everything() {
         let (scratch, home) = scratch_home("whole");
-        std::fs::write(scratch.0.join("contract notes.txt"), "").unwrap();
-        let index = ready_index(&home, &scratch.0.with_file_name("state"));
-        let quick = rows(search(
-            "contract",
-            &home,
-            &index,
-            &HashMap::new(),
-            Part::First,
-            || None,
-        ));
+        scratch.file("contract notes.txt");
+        let index = ready_index(&home, &scratch.state());
+        let quick = searched("contract", &home, &index, Part::First);
         assert_eq!(quick.files.len(), 1);
         assert!(!quick.more);
     }
@@ -1023,28 +939,18 @@ mod tests {
     fn a_file_opened_again_moves_up_once_the_index_hears_of_it() {
         let (scratch, home) = scratch_home("reopened");
         for name in ["a/plan.txt", "b/plan.txt"] {
-            let path = scratch.0.join(name);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, "").unwrap();
+            scratch.file(name);
         }
-        mark_used(&scratch.0.join("a/plan.txt"), 1_700_000_000);
-        let index = ready_index(&home, &scratch.0.with_file_name("state"));
+        mark_used(&scratch.at("a/plan.txt"), 1_700_000_000);
+        let index = ready_index(&home, &scratch.state());
         let first = || {
-            rows(search(
-                "plan",
-                &home,
-                &index,
-                &HashMap::new(),
-                Part::First,
-                || None,
-            ))
-            .files[0]
+            searched("plan", &home, &index, Part::First).files[0]
                 .folder
                 .clone()
         };
         assert!(first().ends_with("/a"));
         std::thread::sleep(Duration::from_secs(2));
-        mark_used(&scratch.0.join("b/plan.txt"), 1_800_000_000);
+        mark_used(&scratch.at("b/plan.txt"), 1_800_000_000);
         let started = Instant::now();
         while !first().ends_with("/b") {
             assert!(
@@ -1058,11 +964,11 @@ mod tests {
     #[test]
     fn every_folder_raiden_cannot_read_is_handed_to_spotlight() {
         let (scratch, home) = scratch_home("unprotected");
-        let private = scratch.0.join("Code/db/pgdata");
+        let private = scratch.at("Code/db/pgdata");
         std::fs::create_dir_all(&private).unwrap();
-        std::fs::write(scratch.0.join("Code/db/schema.sql"), "").unwrap();
+        scratch.file("Code/db/schema.sql");
         let closed = Closed::new(&private);
-        let index = ready_index(&home, &scratch.0.with_file_name("state"));
+        let index = ready_index(&home, &scratch.state());
         let gathered = gathered("schema", &home, &index);
         drop(closed);
         assert_eq!(*gathered.ask_spotlight, [private.to_string_lossy()]);
@@ -1086,7 +992,7 @@ mod tests {
         use raiden_core::names::Names;
         let (scratch, home) = scratch_home("many-closed");
         for folder in 0..60 {
-            let at = scratch.0.join(format!("Work/project {folder}"));
+            let at = scratch.at(&format!("Work/project {folder}"));
             std::fs::create_dir_all(&at).unwrap();
             for file in 0..100 {
                 std::fs::write(at.join(format!("report {file}.txt")), "").unwrap();
@@ -1094,9 +1000,7 @@ mod tests {
         }
         let vaults: Vec<PathBuf> = (0..2000)
             .map(|folder| {
-                let at = scratch
-                    .0
-                    .join(format!("Locked/area {}/vault {folder}", folder % 40));
+                let at = scratch.at(&format!("Locked/area {}/vault {folder}", folder % 40));
                 std::fs::create_dir_all(&at).unwrap();
                 at
             })
@@ -1122,9 +1026,9 @@ mod tests {
     fn typing_on_stops_reading_last_used_dates_for_the_old_query() {
         let (scratch, home) = scratch_home("superseded");
         for at in 0..400 {
-            std::fs::write(scratch.0.join(format!("draft {at}.txt")), "").unwrap();
+            scratch.file(&format!("draft {at}.txt"));
         }
-        let index = cold_index(&home, &scratch.0.with_file_name("state"));
+        let index = cold_index(&home, &scratch.state());
         let mut asked = 0;
         let outcome = gather("draft", &home, &index, &HashMap::new(), None, &mut || {
             asked += 1;
@@ -1138,13 +1042,11 @@ mod tests {
     fn once_spotlight_has_given_the_dates_the_first_answer_needs_no_time_for_them() {
         let (scratch, home) = scratch_home("warm");
         for at in 0..2000 {
-            std::fs::write(scratch.0.join(format!("report {at}.txt")), "").unwrap();
+            scratch.file(&format!("report {at}.txt"));
         }
-        let deep = scratch.0.join("work/clients/acme/report final.txt");
-        std::fs::create_dir_all(deep.parent().unwrap()).unwrap();
-        std::fs::write(&deep, "").unwrap();
+        let deep = scratch.file("work/clients/acme/report final.txt");
         mark_used(&deep, 1_800_000_000);
-        let index = warm_index(&home, &scratch.0.with_file_name("state"));
+        let index = warm_index(&home, &scratch.state());
         index
             .used
             .seeded_from(&[(deep.to_str().unwrap(), 1_800_000_000.0)]);
@@ -1171,13 +1073,11 @@ mod tests {
     fn a_picked_file_has_its_date_read_first_when_time_runs_short() {
         let (scratch, home) = scratch_home("picked-first");
         for at in 0..4_000 {
-            std::fs::write(scratch.0.join(format!("draft {at}.txt")), "").unwrap();
+            scratch.file(&format!("draft {at}.txt"));
         }
-        let deep = scratch.0.join("work/clients/acme/draft final.txt");
-        std::fs::create_dir_all(deep.parent().unwrap()).unwrap();
-        std::fs::write(&deep, "").unwrap();
+        let deep = scratch.file("work/clients/acme/draft final.txt");
         mark_used(&deep, 1_800_000_000);
-        let index = cold_index(&home, &scratch.0.with_file_name("state"));
+        let index = cold_index(&home, &scratch.state());
         let lifts = lifted(&deep, "draft");
         let Ok(gathered) = gather(
             "draft",
@@ -1209,10 +1109,10 @@ mod tests {
     #[test]
     fn a_picked_file_inside_a_withheld_folder_is_left_to_spotlight_and_never_looked_at() {
         let (scratch, _home) = scratch_home("picked-withheld");
-        let desktop = scratch.0.join("Desktop");
+        let desktop = scratch.at("Desktop");
         std::fs::create_dir_all(&desktop).unwrap();
         let shot = desktop.join("shot.png");
-        let notes = scratch.0.join("notes.md");
+        let notes = scratch.at("notes.md");
         std::fs::write(&shot, "").unwrap();
         std::fs::write(&notes, "").unwrap();
         let lifts: HashMap<String, f32> = [&shot, &notes]
@@ -1220,7 +1120,7 @@ mod tests {
             .map(|path| (path.to_string_lossy().into_owned(), 1.0))
             .collect();
         let reads = raiden_core::reads::Watch::new(&desktop);
-        for blocked in [&desktop, &scratch.0.join("DESKTOP")] {
+        for blocked in [&desktop, &scratch.at("DESKTOP")] {
             let blocked = [blocked.to_string_lossy().into_owned()];
             let picked = picked_but_cut(&lifts, &[], &blocked);
             assert_eq!(reads.reads(), 0);
@@ -1234,26 +1134,18 @@ mod tests {
     #[test]
     fn a_link_gets_its_icon_from_its_name_and_never_from_where_it_points() {
         let (scratch, home) = scratch_home("links");
-        let documents = scratch.0.join("Documents");
+        let documents = scratch.at("Documents");
         std::fs::create_dir_all(documents.join("Plans")).unwrap();
         std::fs::write(documents.join("linked-notes.md"), "").unwrap();
         std::os::unix::fs::symlink(
             documents.join("linked-notes.md"),
-            scratch.0.join("linked-notes.md"),
+            scratch.at("linked-notes.md"),
         )
         .unwrap();
-        std::os::unix::fs::symlink(documents.join("Plans"), scratch.0.join("linked-plans"))
-            .unwrap();
-        let index = ready_index(&home, &scratch.0.with_file_name("state"));
+        std::os::unix::fs::symlink(documents.join("Plans"), scratch.at("linked-plans")).unwrap();
+        let index = ready_index(&home, &scratch.state());
         let icon = |query: &str| {
-            let answer = rows(search(
-                query,
-                &home,
-                &index,
-                &HashMap::new(),
-                Part::First,
-                || None,
-            ));
+            let answer = searched(query, &home, &index, Part::First);
             answer
                 .files
                 .into_iter()
@@ -1268,13 +1160,11 @@ mod tests {
     fn a_picked_file_survives_more_namesakes_than_are_gathered() {
         let (scratch, home) = scratch_home("cut");
         for at in 0..=files::GATHERED {
-            std::fs::write(scratch.0.join(format!("report {at}.txt")), "").unwrap();
+            scratch.file(&format!("report {at}.txt"));
         }
-        let deep = scratch.0.join("work/clients/acme/q4/report final.txt");
-        std::fs::create_dir_all(deep.parent().unwrap()).unwrap();
-        std::fs::write(&deep, "").unwrap();
-        let gone = scratch.0.join("work/report gone.txt");
-        let index = ready_index(&home, &scratch.0.with_file_name("state"));
+        let deep = scratch.file("work/clients/acme/q4/report final.txt");
+        let gone = scratch.at("work/report gone.txt");
+        let index = ready_index(&home, &scratch.state());
         let mut lifts = lifted(&deep, "report");
         lifts.extend(lifted(&gone, "report"));
         let answer = rows(search("report", &home, &index, &lifts, Part::Whole, || {
@@ -1288,7 +1178,7 @@ mod tests {
     #[test]
     fn a_pick_is_written_down_and_read_back_on_the_next_start() {
         let (scratch, _) = scratch_home("picks");
-        let usage = scratch.0.with_file_name("state").join("usage");
+        let usage = scratch.state().join("usage");
         let home = crate::names::real_home(&home());
         let path = format!("{home}/raiden-picked-{}.md", std::process::id());
         let files = Files::start(Arc::default(), usage.clone());
@@ -1304,7 +1194,7 @@ mod tests {
     fn large_home(label: &str) -> (Scratch, String) {
         let (scratch, home) = scratch_home(label);
         for folder in 0..2000 {
-            let at = scratch.0.join(format!("project-{folder}"));
+            let at = scratch.at(&format!("project-{folder}"));
             std::fs::create_dir_all(&at).unwrap();
             for name in [
                 "report.txt",
@@ -1328,7 +1218,7 @@ mod tests {
     #[ignore = "writes 20,000 files; run with --ignored --nocapture to measure"]
     fn measures_search_on_a_large_home() {
         let (scratch, home) = large_home("measured");
-        let index = ready_index(&home, &scratch.0.with_file_name("state"));
+        let index = ready_index(&home, &scratch.state());
         let mut picks = Picks::new(&home);
         for at in 0..3000 {
             let name = ["report draft.txt", "notes.md", "budget.xlsx"][at % 3];
@@ -1368,21 +1258,14 @@ mod tests {
 
     #[test]
     fn a_home_reached_through_a_link_still_finds_its_files() {
-        let (scratch, _) = scratch_home("linked");
-        std::fs::write(scratch.0.join("through-link.txt"), "").unwrap();
-        let link = scratch.0.with_file_name("home-link");
-        std::os::unix::fs::symlink(&scratch.0, &link).unwrap();
+        let (scratch, home) = scratch_home("linked");
+        scratch.file("through-link.txt");
+        let link = scratch.0.join("home-link");
+        std::os::unix::fs::symlink(&home, &link).unwrap();
         let link = link.to_str().unwrap().to_owned();
-        let index = ready_index(&link, &scratch.0.with_file_name("state"));
+        let index = ready_index(&link, &scratch.state());
         let home = crate::names::real_home(&link);
-        let answer = rows(search(
-            "through-link",
-            &home,
-            &index,
-            &HashMap::new(),
-            Part::Whole,
-            || None,
-        ));
+        let answer = searched("through-link", &home, &index, Part::Whole);
         assert_eq!(answer.files.len(), 1);
         assert_eq!(answer.files[0].folder, "~");
     }
@@ -1409,7 +1292,7 @@ mod tests {
         let marked = std::sync::Mutex::new(Vec::new());
         std::thread::scope(|scope| {
             for part in 0..8 {
-                let root = &scratch.0;
+                let root = Path::new(&home);
                 let marked = &marked;
                 scope.spawn(move || {
                     for folder in (part..18_000).step_by(8) {
@@ -1443,10 +1326,8 @@ mod tests {
     #[ignore = "writes 200,000 files; run in release with --ignored --nocapture"]
     fn first_answers_on_a_seeded_home_of_two_hundred_thousand_entries_are_whole_within_8_ms() {
         let (scratch, home, marked) = huge_home("huge");
-        let index = ready_index(&home, &scratch.0.with_file_name("state"));
-        while index.used.busy() {
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        let index = ready_index(&home, &scratch.state());
+        settled(&index.used);
         let seeding = Instant::now();
         let marked: Vec<(&str, f64)> = marked
             .iter()
@@ -1457,7 +1338,7 @@ mod tests {
         let entries = index.with(raiden_core::names::Names::len).unwrap_or(0);
         let asked = |text: &str, part: Part| {
             let started = Instant::now();
-            let answer = rows(search(text, &home, &index, &HashMap::new(), part, || None));
+            let answer = searched(text, &home, &index, part);
             (answer, started.elapsed())
         };
         let mut first = Vec::new();

@@ -36,12 +36,12 @@ impl Kind {
         }
     }
 
-    fn from_code(code: u8) -> io::Result<Self> {
+    fn from_code(code: u8) -> Self {
         match code {
-            0 => Ok(Self::Root),
-            1 => Ok(Self::Folder),
-            2 => Ok(Self::File),
-            _ => Ok(Self::Other),
+            0 => Self::Root,
+            1 => Self::Folder,
+            2 => Self::File,
+            _ => Self::Other,
         }
     }
 }
@@ -223,7 +223,7 @@ struct Reader<'a, V> {
     withheld: &'a [PathBuf],
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct Compared {
     folder: u32,
     changed_at: u64,
@@ -379,12 +379,16 @@ impl Names {
         for child in gone {
             self.kill_below(child);
         }
-        self.first_child[id as usize] = NONE;
-        for child in kept.into_iter().rev() {
-            self.next_sibling[child as usize] = self.first_child[id as usize];
-            self.first_child[id as usize] = child;
-        }
+        self.keep_only(id, kept);
         self.note_changed(id, 0);
+    }
+
+    fn keep_only(&mut self, folder: u32, kept: Vec<u32>) {
+        self.first_child[folder as usize] = NONE;
+        for child in kept.into_iter().rev() {
+            self.next_sibling[child as usize] = self.first_child[folder as usize];
+            self.first_child[folder as usize] = child;
+        }
     }
 
     pub fn allow(&mut self, path: &Path) {
@@ -534,12 +538,7 @@ impl Names {
     }
 
     fn kind(&self, id: u32) -> Kind {
-        match self.flags[id as usize] & KIND_BITS {
-            0 => Kind::Root,
-            1 => Kind::Folder,
-            2 => Kind::File,
-            _ => Kind::Other,
-        }
+        Kind::from_code(self.flags[id as usize] & KIND_BITS)
     }
 
     fn alive(&self, id: u32) -> bool {
@@ -805,11 +804,10 @@ impl Names {
             if on_disk.foreign {
                 compared.push(Compared {
                     folder,
-                    changed_at: 0,
                     on_disk: Some(Vec::new()),
                     anew: true,
                     foreign: true,
-                    local: false,
+                    ..Compared::default()
                 });
                 continue;
             }
@@ -1005,11 +1003,7 @@ impl Names {
         changed |= self.blocked_at(folder);
         self.unblock(folder);
         changed |= !edit.doomed.is_empty() || !edit.grafts.is_empty();
-        self.first_child[folder as usize] = NONE;
-        for child in std::mem::take(&mut edit.kept).into_iter().rev() {
-            self.next_sibling[child as usize] = self.first_child[folder as usize];
-            self.first_child[folder as usize] = child;
-        }
+        self.keep_only(folder, std::mem::take(&mut edit.kept));
         changed
     }
 
@@ -1092,15 +1086,6 @@ impl Names {
             entries: held.len(),
             cleared: 0,
         }
-    }
-
-    pub fn search(&self, query: &str, most: usize, leave_out: &[String]) -> Vec<Hit> {
-        let left_out: Vec<u32> = leave_out
-            .iter()
-            .map(|path| self.locate(Path::new(path)))
-            .filter(|id| *id != NONE)
-            .collect();
-        self.search_leaving(query, most, left_out)
     }
 
     pub fn search_readable(&self, query: &str, most: usize, also: &[PathBuf]) -> Vec<Hit> {
@@ -1234,16 +1219,18 @@ impl Names {
         after + offset(ahead.saturating_sub(1))
     }
 
-    fn live_in_order(&self) -> (Vec<u32>, Vec<u32>) {
+    fn live_in_order(&self) -> Vec<(u32, u32)> {
         let mut order = Vec::with_capacity(self.len());
         let mut renumbered = vec![NONE; self.parent.len()];
         let mut waiting = vec![0];
         while let Some(old) = waiting.pop() {
             renumbered[old as usize] = offset(order.len());
-            order.push(old);
+            let parent = self.parent[old as usize];
+            let parent = renumbered.get(parent as usize).copied().unwrap_or(NONE);
+            order.push((old, parent));
             waiting.extend(self.children(old));
         }
-        (order, renumbered)
+        order
     }
 
     pub fn compacted(&self) -> Self {
@@ -1252,14 +1239,7 @@ impl Names {
             device: self.device,
             ..Self::default()
         };
-        let (order, renumbered) = self.live_in_order();
-        for old in order {
-            let parent = self.parent[old as usize];
-            let parent = if parent == NONE {
-                NONE
-            } else {
-                renumbered[parent as usize]
-            };
+        for (old, parent) in self.live_in_order() {
             let new = fresh.push(
                 parent,
                 self.kind(old),
@@ -1289,19 +1269,13 @@ impl Names {
     }
 
     fn write_body(&self, stamp: &Stamp, out: &mut Vec<u8>) -> io::Result<()> {
-        let (order, renumbered) = self.live_in_order();
+        let order = self.live_in_order();
         out.write_all(&stamp.home.to_le_bytes())?;
         out.write_all(&stamp.drive.to_le_bytes())?;
         out.write_all(&offset(stamp.history.len()).to_le_bytes())?;
         out.write_all(stamp.history.as_bytes())?;
         out.write_all(&offset(order.len()).to_le_bytes())?;
-        for old in order {
-            let parent = self.parent[old as usize];
-            let parent = if parent == NONE {
-                NONE
-            } else {
-                renumbered[parent as usize]
-            };
+        for (old, parent) in order {
             let name = self.name(old).as_bytes();
             out.write_all(&parent.to_le_bytes())?;
             out.write_all(&[self.flags[old as usize] & KEPT_FLAGS])?;
@@ -1351,7 +1325,7 @@ impl Names {
             let parent = read_u32(&mut from)?;
             let mut flags = [0];
             from.read_exact(&mut flags)?;
-            let kind = Kind::from_code(flags[0] & KIND_BITS)?;
+            let kind = Kind::from_code(flags[0] & KIND_BITS);
             let inode = read_u64(&mut from)?;
             let name = read_string(&mut from)?;
             let in_order = if id == 0 { parent == NONE } else { parent < id };
@@ -1539,13 +1513,10 @@ fn device_of(path: &str) -> u64 {
 
 #[cfg(test)]
 thread_local! {
-    static LISTED: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
     static EXAMINED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn listing(folder: &Path, at_home: bool, device: u64) -> Option<Vec<(Listed, u64)>> {
-    #[cfg(test)]
-    LISTED.with(|listed| listed.borrow_mut().push(folder.to_owned()));
     crate::reads::listing(folder);
     let entries = match std::fs::read_dir(folder) {
         Ok(entries) => entries,
@@ -1635,6 +1606,28 @@ impl Tree {
             withheld: true,
         }
     }
+
+    fn read(
+        folder: &Path,
+        listed: Listed,
+        changed_at: u64,
+        device: u64,
+        withheld: &[PathBuf],
+    ) -> Self {
+        if !descends(&listed) {
+            return Self::empty(listed);
+        }
+        let inside = folder.join(&listed.name);
+        if withholds(withheld, &inside) {
+            return Self::withheld(listed);
+        }
+        Self {
+            inside: read_tree(&inside, false, device, withheld),
+            listed,
+            changed_at,
+            withheld: false,
+        }
+    }
 }
 
 fn first_on_disk(chain: &[(u32, String)]) -> u32 {
@@ -1657,11 +1650,7 @@ impl<V: Look> Reader<'_, V> {
         let Some(listed) = listing(path, folder == 0, self.device) else {
             let unreadable = Compared {
                 folder,
-                changed_at: 0,
-                on_disk: None,
-                anew: false,
-                foreign: false,
-                local: false,
+                ..Compared::default()
             };
             return (unreadable, Vec::new());
         };
@@ -1682,20 +1671,7 @@ impl<V: Look> Reader<'_, V> {
                     }
                     return Tree::empty(listed);
                 }
-                if descends(&listed) {
-                    let inside = path.join(&listed.name);
-                    if withholds(self.withheld, &inside) {
-                        return Tree::withheld(listed);
-                    }
-                    Tree {
-                        inside: read_tree(&inside, false, self.device, self.withheld),
-                        listed,
-                        changed_at,
-                        withheld: false,
-                    }
-                } else {
-                    Tree::empty(listed)
-                }
+                Tree::read(path, listed, changed_at, self.device, self.withheld)
             })
             .collect();
         let read = Compared {
@@ -1703,8 +1679,7 @@ impl<V: Look> Reader<'_, V> {
             changed_at,
             on_disk: Some(on_disk),
             anew,
-            foreign: false,
-            local: false,
+            ..Compared::default()
         };
         (read, changed_inside)
     }
@@ -1713,21 +1688,7 @@ impl<V: Look> Reader<'_, V> {
 fn read_tree(folder: &Path, at_home: bool, device: u64, withheld: &[PathBuf]) -> Option<Vec<Tree>> {
     let trees = listing(folder, at_home, device)?
         .into_iter()
-        .map(|(listed, changed_at)| {
-            if !descends(&listed) {
-                return Tree::empty(listed);
-            }
-            let inside = folder.join(&listed.name);
-            if withholds(withheld, &inside) {
-                return Tree::withheld(listed);
-            }
-            Tree {
-                inside: read_tree(&inside, false, device, withheld),
-                listed,
-                changed_at,
-                withheld: false,
-            }
-        })
+        .map(|(listed, changed_at)| Tree::read(folder, listed, changed_at, device, withheld))
         .collect();
     Some(trees)
 }
@@ -1735,6 +1696,7 @@ fn read_tree(folder: &Path, at_home: bool, device: u64, withheld: &[PathBuf]) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::reads::Watch;
     use std::fs;
     use std::path::PathBuf;
     use std::time::SystemTime;
@@ -1781,7 +1743,7 @@ mod tests {
     fn found(names: &Names, query: &str) -> Vec<String> {
         let home = format!("{}/", names.home());
         names
-            .search(query, 5000, &[])
+            .search_leaving(query, 5000, Vec::new())
             .into_iter()
             .map(|hit| hit.path.trim_start_matches(&home).to_owned())
             .collect()
@@ -1949,15 +1911,12 @@ mod tests {
         home.file("Code/old/unseen.rs");
         home.file("Code/new/seen.rs");
         age(&home.0.join("Code/old"));
-        forget_listed();
+        let quiet = Watch::new(&home.0.join("Code/quiet"));
         names.refresh(&home.0.join("Code"), true);
         let mut both = found(&names, "seen.rs");
         both.sort();
         assert_eq!(both, ["Code/new/seen.rs", "Code/old/unseen.rs"]);
-        assert_eq!(
-            listed_inside(&home.0.join("Code/quiet")),
-            Vec::<PathBuf>::new()
-        );
+        assert_eq!(quiet.reads(), 0, "an unchanged folder was read again");
     }
 
     #[test]
@@ -1975,7 +1934,7 @@ mod tests {
         fs::create_dir(away.join("Brand new")).unwrap();
         fs::remove_file(away.join("d1/old.txt")).unwrap();
         fs::rename(&away, &quick).unwrap();
-        forget_listed();
+        let still = Watch::new(&quick.join("still"));
         names.refresh(&home.0.join("A"), false);
         assert_eq!(
             found(&names, "shallow-added"),
@@ -1988,8 +1947,8 @@ mod tests {
         assert_eq!(found(&names, "brand new"), ["A/Quick/Brand new"]);
         assert_eq!(found(&names, "old.txt"), ["A/Quick/d2/Deeper/deep-old.txt"]);
         assert_eq!(
-            listed_inside(&quick.join("still")),
-            Vec::<PathBuf>::new(),
+            still.reads(),
+            0,
             "an unchanged folder inside was read again"
         );
     }
@@ -2112,7 +2071,7 @@ mod tests {
         home.file("Real/inside.txt");
         std::os::unix::fs::symlink(home.0.join("Real"), home.0.join("Shortcut")).unwrap();
         let names = Names::build(home.path());
-        let hits = names.search("shortcut", 10, &[]);
+        let hits = names.search_readable("shortcut", 10, &[]);
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].shape, files::Shape::Other);
         assert_eq!(found(&names, "inside"), ["Real/inside.txt"]);
@@ -2206,7 +2165,7 @@ mod tests {
         names.refresh(&home.0.join("Work"), false);
         assert!(found(&names, "kept").is_empty());
         assert_eq!(found(&names, "secret"), ["Elsewhere/secret.txt"]);
-        let work = names.search("work", 10, &[]);
+        let work = names.search_readable("work", 10, &[]);
         assert_eq!(work.len(), 1);
         assert_eq!(work[0].shape, files::Shape::Other);
     }
@@ -2287,26 +2246,11 @@ mod tests {
         }
         home.file("Code/deep/er/still/report.txt");
         let names = Names::build(home.path());
-        let documents = home.0.join("Documents").to_str().unwrap().to_owned();
-        let hits = names.search("report", 5, std::slice::from_ref(&documents));
+        let documents = home.0.join("Documents");
+        let hits = names.search_readable("report", 5, std::slice::from_ref(&documents));
         assert_eq!(hits.len(), 1);
         assert!(hits[0].path.ends_with("Code/deep/er/still/report.txt"));
-        assert_eq!(names.search("report", 5, &[]).len(), 5);
-    }
-
-    fn listed_inside(folder: &Path) -> Vec<PathBuf> {
-        LISTED.with(|listed| {
-            listed
-                .borrow()
-                .iter()
-                .filter(|path| path.starts_with(folder))
-                .cloned()
-                .collect()
-        })
-    }
-
-    fn forget_listed() {
-        LISTED.with(|listed| listed.borrow_mut().clear());
+        assert_eq!(names.search_readable("report", 5, &[]).len(), 5);
     }
 
     #[test]
@@ -2315,7 +2259,7 @@ mod tests {
         home.file("Documents/Taxes/secret-return.pdf");
         home.file("Code/notes.txt");
         let documents = home.0.join("Documents");
-        forget_listed();
+        let reads = Watch::new(&documents);
         let mut names = Names::build_withholding(home.path(), std::slice::from_ref(&documents));
         home.file("Documents/Taxes/new-secret.pdf");
         names.refresh(&documents.join("Taxes"), false);
@@ -2329,7 +2273,7 @@ mod tests {
         home.file("Documents/Taxes/after-a-swap.pdf");
         names.refresh(&home.0, false);
         names.refresh(&home.0, true);
-        assert_eq!(listed_inside(&documents), Vec::<PathBuf>::new());
+        assert_eq!(reads.reads(), 0, "something inside Documents was read");
         assert!(found(&names, "secret").is_empty());
         assert!(found(&names, "after-a-swap").is_empty());
         assert_eq!(found(&names, "notes"), ["Code/notes.txt"]);
@@ -2345,13 +2289,14 @@ mod tests {
         let renamed = home.0.join("documents");
         let mut names = Names::build_withholding(home.path(), std::slice::from_ref(&documents));
         fs::rename(&documents, &renamed).unwrap();
-        forget_listed();
+        let reads = [Watch::new(&renamed), Watch::new(&documents)];
         names.refresh(&home.0, false);
         names.refresh(&renamed.join("Taxes"), false);
         names.refresh(&home.0, true);
         names.withhold(&documents);
-        assert_eq!(listed_inside(&renamed), Vec::<PathBuf>::new());
-        assert_eq!(listed_inside(&documents), Vec::<PathBuf>::new());
+        for (reads, spelled) in reads.iter().zip(["documents", "Documents"]) {
+            assert_eq!(reads.reads(), 0, "something inside {spelled} was read");
+        }
         assert!(found(&names, "secret").is_empty());
         assert_eq!(found(&names, "notes"), ["Code/notes.txt"]);
         assert_eq!(names.withheld(), std::slice::from_ref(&documents));
@@ -2371,11 +2316,11 @@ mod tests {
         let home = Home::new("withheld-drive");
         home.file("Library/Mobile Documents/com~apple~CloudDocs/Work/plan.key");
         let drive = PathBuf::from(files::icloud_drive(home.path()));
-        forget_listed();
+        let reads = Watch::new(&drive);
         let mut names = Names::build_withholding(home.path(), std::slice::from_ref(&drive));
         names.refresh(&drive, true);
         names.refresh(&drive.join("Work"), false);
-        assert_eq!(listed_inside(&drive), Vec::<PathBuf>::new());
+        assert_eq!(reads.reads(), 0, "something inside iCloud Drive was read");
         assert!(found(&names, "plan").is_empty());
         assert_eq!(names.blocked(), [drive.to_str().unwrap()]);
     }
@@ -2405,10 +2350,10 @@ mod tests {
         let mut names = Names::build(home.path());
         assert_eq!(found(&names, "totals"), ["Desktop/Q3 totals.numbers"]);
         names.withhold(&desktop);
-        forget_listed();
+        let reads = Watch::new(&desktop);
         names.refresh(&desktop, true);
         names.refresh(&home.0, true);
-        assert_eq!(listed_inside(&desktop), Vec::<PathBuf>::new());
+        assert_eq!(reads.reads(), 0, "something inside Desktop was read");
         assert!(found(&names, "totals").is_empty());
         assert_eq!(names.blocked(), [desktop.to_str().unwrap()]);
     }
@@ -2420,9 +2365,9 @@ mod tests {
         let desktop = home.0.join("Desktop");
         let mut names = Names::build_withholding(home.path(), std::slice::from_ref(&desktop));
         home.file("Desktop/new-on-desktop.txt");
-        forget_listed();
+        let reads = Watch::new(&desktop);
         names.refresh(&home.0, false);
-        assert_eq!(listed_inside(&desktop), Vec::<PathBuf>::new());
+        assert_eq!(reads.reads(), 0, "something inside Desktop was read");
         assert!(found(&names, "new-on-desktop").is_empty());
         assert_eq!(names.blocked(), [desktop.to_str().unwrap()]);
     }
@@ -2437,9 +2382,9 @@ mod tests {
         names.write(&Stamp::default(), &mut saved).unwrap();
         let (mut loaded, _) = Names::read(saved.as_slice()).unwrap();
         assert_eq!(loaded.withheld(), std::slice::from_ref(&documents));
-        forget_listed();
+        let reads = Watch::new(&documents);
         loaded.refresh(&documents, true);
-        assert_eq!(listed_inside(&documents), Vec::<PathBuf>::new());
+        assert_eq!(reads.reads(), 0, "something inside Documents was read");
         assert!(found(&loaded, "secret").is_empty());
     }
 
@@ -2483,7 +2428,7 @@ mod tests {
         home.file("abc");
         assert!(
             Names::build(home.path())
-                .search("\u{301}", 10, &[])
+                .search_readable("\u{301}", 10, &[])
                 .is_empty()
         );
     }
@@ -2552,21 +2497,10 @@ mod tests {
         }
         home.file("report");
         let names = Names::build(home.path());
-        let hits = names.search("report", 5, &[]);
+        let hits = names.search_readable("report", 5, &[]);
         assert_eq!(hits.len(), 5);
         assert!(hits[0].path.ends_with("/report"));
         assert_eq!(hits[0].shape, files::Shape::File);
-    }
-
-    #[test]
-    fn a_new_file_is_found_after_its_folder_is_refreshed() {
-        let home = Home::new("added");
-        let folder = home.folder("Documents");
-        let mut names = Names::build(home.path());
-        home.file("Documents/minutes.txt");
-        assert!(found(&names, "minutes").is_empty());
-        names.refresh(&folder, false);
-        assert_eq!(found(&names, "minutes"), ["Documents/minutes.txt"]);
     }
 
     #[test]
@@ -2593,17 +2527,6 @@ mod tests {
     }
 
     #[test]
-    fn a_rename_shows_the_new_name_only() {
-        let home = Home::new("renamed");
-        home.file("Docs/draft.txt");
-        let mut names = Names::build(home.path());
-        fs::rename(home.0.join("Docs/draft.txt"), home.0.join("Docs/final.txt")).unwrap();
-        names.refresh(&home.0.join("Docs"), false);
-        assert!(found(&names, "draft").is_empty());
-        assert_eq!(found(&names, "final"), ["Docs/final.txt"]);
-    }
-
-    #[test]
     fn a_deep_refresh_catches_changes_below_the_folder() {
         let home = Home::new("deep");
         home.file("Code/app/src/old.rs");
@@ -2625,7 +2548,7 @@ mod tests {
         fs::remove_file(home.0.join("thing")).unwrap();
         home.file("thing/inside.txt");
         names.refresh(&home.0, false);
-        let hits = names.search("thing", 10, &[]);
+        let hits = names.search_readable("thing", 10, &[]);
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].shape, files::Shape::Folder);
         assert_eq!(found(&names, "inside"), ["thing/inside.txt"]);
@@ -2893,33 +2816,30 @@ mod tests {
     }
 
     #[test]
-    fn an_index_saved_by_an_older_version_is_refused() {
-        let home = Home::new("older");
-        home.file("a.txt");
-        let mut saved = Vec::new();
-        Names::build(home.path())
-            .write(&Stamp::default(), &mut saved)
-            .unwrap();
-        saved[8..12].copy_from_slice(&6_u32.to_le_bytes());
-        assert!(Names::read(saved.as_slice()).is_err());
-    }
-
-    #[test]
-    fn a_damaged_index_is_refused_rather_than_misread() {
+    fn a_damaged_index_or_one_of_another_version_is_refused_rather_than_misread() {
         let home = Home::new("damaged");
         home.file("a.txt");
         let mut saved = Vec::new();
         Names::build(home.path())
             .write(&Stamp::default(), &mut saved)
             .unwrap();
-        assert!(Names::read(&saved[..saved.len() - 1]).is_err());
-        assert!(Names::read(&b"NOTRAIDEN"[..]).is_err());
-        let mut wrong_version = saved.clone();
-        wrong_version[8] = 9;
-        assert!(Names::read(wrong_version.as_slice()).is_err());
-        let mut longer = saved.clone();
-        longer.push(0);
-        assert!(Names::read(longer.as_slice()).is_err());
+        let changed = |change: fn(&mut Vec<u8>)| {
+            let mut bytes = saved.clone();
+            change(&mut bytes);
+            bytes
+        };
+        for (case, bytes) in [
+            (
+                "cut short",
+                changed(|bytes| bytes.truncate(bytes.len() - 1)),
+            ),
+            ("not an index", b"NOTRAIDEN".to_vec()),
+            ("an older version", changed(|bytes| bytes[8] = 6)),
+            ("a newer version", changed(|bytes| bytes[8] = 9)),
+            ("one byte longer", changed(|bytes| bytes.push(0))),
+        ] {
+            assert!(Names::read(bytes.as_slice()).is_err(), "{case} was read");
+        }
     }
 
     #[test]
@@ -2978,9 +2898,9 @@ mod tests {
     fn keeping_only_the_best_gives_the_top_of_the_full_list() {
         let names = invented(20_000);
         for query in ["ste", "ra", "ko md", "chi ra", "ra ste", "la ra"] {
-            let all = names.search(query, 0, &[]);
+            let all = names.search_readable(query, 0, &[]);
             assert!(all.len() > 14, "{query}");
-            assert_eq!(names.search(query, 7, &[]), all[..7], "{query}");
+            assert_eq!(names.search_readable(query, 7, &[]), all[..7], "{query}");
         }
     }
 
@@ -3007,7 +2927,7 @@ mod tests {
             let mut count = 0;
             for _ in 0..20 {
                 let started = std::time::Instant::now();
-                count = names.search(query, 5000, &[]).len();
+                count = names.search_readable(query, 5000, &[]).len();
                 best = best.min(started.elapsed());
             }
             eprintln!("{query:>10}: {count:>5} hits in {best:?}");
@@ -3036,7 +2956,7 @@ mod tests {
         );
         for query in ["e", "ent", "agents", "readme md", "canción", "zzzqqq"] {
             let started = std::time::Instant::now();
-            let hits = loaded.search(query, 5000, &[]);
+            let hits = loaded.search_readable(query, 5000, &[]);
             eprintln!(
                 "{query:>10}: {:>6} hits in {:?}",
                 hits.len(),

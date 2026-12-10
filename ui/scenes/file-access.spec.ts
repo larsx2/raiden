@@ -3,10 +3,14 @@ import { expect, test, type Page } from "@playwright/test";
 const sent = (page: Page, command: string) =>
   page.evaluate((name) => window.sent.filter((call) => call.command === name), command);
 
-const search = async (page: Page, params: string, query = "invoice") => {
-  await page.goto(`/scene.html?fixture=files${params}`);
+const launch = async (page: Page, params: string) => {
+  await page.goto(`/scene.html?fixture=${params}`);
   await page.waitForLoadState("load");
   await page.locator(".row.selected").waitFor();
+};
+
+const search = async (page: Page, params: string, query = "invoice") => {
+  await launch(page, `files${params}`);
   await page.keyboard.type(query);
   await expect(page.locator(".sec").first()).toHaveText("Files");
 };
@@ -47,9 +51,7 @@ test.describe("the offer in file results", () => {
   test("a search with no match names the folders it can't reach and how to open them", async ({
     page,
   }) => {
-    await page.goto("/scene.html?fixture=files&access=notasked");
-    await page.waitForLoadState("load");
-    await page.locator(".row.selected").waitFor();
+    await launch(page, "files&access=notasked");
     await page.keyboard.type("qqqzzz");
     await expect(page.locator(".none")).toContainText(
       "Files in Desktop, Documents and Downloads can be missing. Press ⌘ ⇧ F to set up file search.",
@@ -79,9 +81,7 @@ test.describe("the offer in file results", () => {
 
 test.describe("the File search screen", () => {
   test("⌘⇧F opens it from anywhere, with no file selected", async ({ page }) => {
-    await page.goto("/scene.html?fixture=files&access=notasked");
-    await page.waitForLoadState("load");
-    await page.locator(".row.selected").waitFor();
+    await launch(page, "files&access=notasked");
     await page.keyboard.press("Meta+Shift+f");
     await expect(page.locator("#chip")).toHaveText("File search");
     await expect(page.locator("#q")).not.toBeEditable();
@@ -237,9 +237,7 @@ test.describe("the File search screen", () => {
 });
 
 const openSettings = async (page: Page, params: string) => {
-  await page.goto(`/scene.html?fixture=apps&commands=1${params}`);
-  await page.waitForLoadState("load");
-  await page.locator(".row.selected").waitFor();
+  await launch(page, `apps&commands=1${params}`);
   await page.keyboard.press("Meta+Comma");
   await expect(page.locator(".set").first()).toBeVisible();
 };

@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 
 use block2::RcBlock;
@@ -91,18 +91,10 @@ impl FileAccess {
     }
 
     pub fn withheld(&self) -> Vec<PathBuf> {
-        if self.full_disk {
-            return Vec::new();
+        if self.index.on() && !self.full_disk {
+            return self.index.withheld();
         }
-        self.index.with(|_| ()).map_or_else(
-            || {
-                Folder::ALL
-                    .iter()
-                    .flat_map(|folder| folder.paths(&self.home))
-                    .collect()
-            },
-            |()| self.index.withheld(),
-        )
+        protected::withheld(&self.home, None, self.full_disk)
     }
 
     fn offered(&self) -> u32 {
@@ -125,11 +117,12 @@ impl FileAccess {
         })
     }
 
+    fn run(&self) -> MutexGuard<'_, Asking> {
+        self.run.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn last_run(&self) -> Asking {
-        self.run
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.run().clone()
     }
 
     fn fresh(&self, allowed: Option<&[Folder]>, last: &Asking) -> Asking {
@@ -182,7 +175,7 @@ impl FileAccess {
         if !run.start() || ASKING.swap(true, Ordering::SeqCst) {
             return None;
         }
-        *self.run.lock().unwrap_or_else(PoisonError::into_inner) = run;
+        *self.run() = run;
         let shared = Arc::clone(&self.run);
         let started = names::reading_thread("file access", move || {
             let mut now = allowed.unwrap_or_default();
@@ -192,12 +185,9 @@ impl FileAccess {
         match started {
             Ok(running) => Some(running),
             Err(error) => {
-                self.run
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .give_up(format!(
-                        "Raiden could not ask macOS for its folders: {error}"
-                    ));
+                self.run().give_up(format!(
+                    "Raiden could not ask macOS for its folders: {error}"
+                ));
                 ASKING.store(false, Ordering::SeqCst);
                 None
             }
@@ -228,10 +218,7 @@ impl FileAccess {
     }
 
     fn stop(&self) {
-        self.run
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .stop();
+        self.run().stop();
     }
 }
 
@@ -326,15 +313,8 @@ pub fn count_file_offer(access: State<'_, FileAccess>) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn open_files_and_folders(app: AppHandle) -> Result<(), String> {
-    crate::hide_panel(&app);
-    let (sender, receiver) = std::sync::mpsc::channel();
-    app.run_on_main_thread(move || {
-        let opened = NSURL::URLWithString(&NSString::from_str(protected::FILES_AND_FOLDERS))
-            .is_some_and(|url| NSWorkspace::sharedWorkspace().openURL(&url));
-        let _ = sender.send(opened);
-    })
-    .map_err(|error| error.to_string())?;
-    if receiver.recv_timeout(std::time::Duration::from_secs(5)) == Ok(true) {
+    let settings = || NSURL::URLWithString(&NSString::from_str(protected::FILES_AND_FOLDERS));
+    if crate::actions::open_url(&app, settings)? {
         Ok(())
     } else {
         Err("macOS did not open System Settings.".to_owned())
@@ -344,45 +324,11 @@ pub async fn open_files_and_folders(app: AppHandle) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scratch::{Scratch, eventually, settled};
     use raiden_core::protected::State as Shown;
-    use std::time::{Duration, Instant};
-
-    struct Scratch(PathBuf);
-
-    impl Scratch {
-        fn new(label: &str) -> Self {
-            let folder = std::env::temp_dir()
-                .join(format!("raiden-file-access-{label}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&folder);
-            std::fs::create_dir_all(folder.join("home")).unwrap();
-            std::fs::create_dir_all(folder.join("state")).unwrap();
-            Self(folder.canonicalize().unwrap())
-        }
-
-        fn home(&self) -> String {
-            self.0.join("home").to_string_lossy().into_owned()
-        }
-
-        fn file(&self, relative: &str) {
-            let path = self.0.join("home").join(relative);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, relative).unwrap();
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
 
     fn access(scratch: &Scratch, full_disk: bool) -> FileAccess {
-        FileAccess::new(
-            Arc::default(),
-            &scratch.home(),
-            &scratch.0.join("state"),
-            full_disk,
-        )
+        FileAccess::new(Arc::default(), &scratch.home(), &scratch.state(), full_disk)
     }
 
     fn states(view: &View) -> Vec<Shown> {
@@ -445,7 +391,7 @@ mod tests {
     #[test]
     fn folders_macos_already_allows_never_come_back_as_spotlight() {
         let _one = one_run();
-        let scratch = Scratch::new("granted");
+        let scratch = Scratch::with_state("file-access-granted");
         let access = access(&scratch, false);
         for _ in 0..100 {
             let saved = Saved::default();
@@ -468,7 +414,7 @@ mod tests {
     #[test]
     fn a_look_reads_the_settings_only_after_it_has_seen_the_run() {
         let _one = one_run();
-        let scratch = Scratch::new("look-order");
+        let scratch = Scratch::with_state("file-access-look-order");
         let access = access(&scratch, false);
         let saved = Saved::default();
         let (answer, answered) = std::sync::mpsc::channel::<()>();
@@ -503,7 +449,7 @@ mod tests {
     #[test]
     fn a_look_while_an_answer_is_being_saved_never_shows_that_folder_as_spotlight() {
         let _one = one_run();
-        let scratch = Scratch::new("mid-answer");
+        let scratch = Scratch::with_state("file-access-mid-answer");
         let access = access(&scratch, false);
         let saved = Saved::default();
         let (saving, being_saved) = std::sync::mpsc::channel();
@@ -539,7 +485,7 @@ mod tests {
     #[test]
     fn a_choice_that_cannot_be_saved_is_reported_and_leaves_the_rest_to_spotlight() {
         let _one = one_run();
-        let scratch = Scratch::new("unsaved");
+        let scratch = Scratch::with_state("file-access-unsaved");
         let access = access(&scratch, false);
         let running = access
             .ask(
@@ -565,7 +511,7 @@ mod tests {
 
     #[test]
     fn the_offer_shows_on_three_searches_at_most_and_never_after_not_now() {
-        let scratch = Scratch::new("offers");
+        let scratch = Scratch::with_state("file-access-offers");
         let access = access(&scratch, false);
         let view = access.view(|| None);
         assert_eq!(view.choice, Choice::NotAsked);
@@ -577,15 +523,26 @@ mod tests {
         assert!(access.view(|| None).offer);
         access.note_offer().unwrap();
         assert!(!access.view(|| None).offer);
-        let fresh = Scratch::new("offers-not-now");
+        let fresh = Scratch::with_state("file-access-offers-not-now");
         let not_now = self::access(&fresh, false).view(|| Some(Vec::new()));
         assert_eq!(not_now.choice, Choice::NotNow);
         assert!(!not_now.offer);
     }
 
     #[test]
+    fn every_folder_counts_as_withheld_while_the_index_is_off() {
+        let scratch = Scratch::with_state("file-access-index-off");
+        let withheld = access(&scratch, false).withheld();
+        for folder in Folder::ALL {
+            let path = folder.path(&scratch.home());
+            assert!(withheld.contains(&path), "{folder:?} could be read");
+        }
+        assert!(access(&scratch, true).withheld().is_empty());
+    }
+
+    #[test]
     fn showing_the_folders_never_lists_one() {
-        let scratch = Scratch::new("never-lists");
+        let scratch = Scratch::with_state("file-access-never-lists");
         for folder in ["Desktop", "Documents", "Downloads"] {
             scratch.file(&format!("{folder}/kept.txt"));
         }
@@ -599,13 +556,13 @@ mod tests {
             let view = access(&scratch, full_disk).view(|| Some(three.clone()));
             assert_eq!(states(&view), [Shown::Allowed; 3]);
         }
-        let index = names::start_withholding(&home, &scratch.0.join("state"), Vec::new());
+        let index = names::start_withholding(&home, &scratch.state(), Vec::new());
         eventually(&index, "kept", true);
         let before: Vec<usize> = watches
             .iter()
             .map(raiden_core::reads::Watch::reads)
             .collect();
-        let access = FileAccess::new(index, &home, &scratch.0.join("state"), false);
+        let access = FileAccess::new(index, &home, &scratch.state(), false);
         let view = access.view(|| Some(three.clone()));
         assert_eq!(states(&view), [Shown::Allowed; 3]);
         let after: Vec<usize> = watches
@@ -629,16 +586,16 @@ mod tests {
     #[test]
     fn a_folder_macos_keeps_closed_shows_as_declined_from_what_the_index_found() {
         use std::os::unix::fs::PermissionsExt;
-        let scratch = Scratch::new("declined-from-index");
+        let scratch = Scratch::with_state("file-access-declined-from-index");
         scratch.file("Desktop/shot.png");
         scratch.file("Code/kept.txt");
         let home = scratch.home();
         let desktop = Folder::Desktop.path(&home);
         std::fs::set_permissions(&desktop, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let index = names::start_withholding(&home, &scratch.0.join("state"), Vec::new());
+        let index = names::start_withholding(&home, &scratch.state(), Vec::new());
         eventually(&index, "kept", true);
         std::fs::set_permissions(&desktop, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let access = FileAccess::new(index, &home, &scratch.0.join("state"), false);
+        let access = FileAccess::new(index, &home, &scratch.state(), false);
         let view = access.view(|| Some(vec![Folder::Desktop, Folder::Downloads]));
         assert_eq!(
             states(&view),
@@ -648,33 +605,16 @@ mod tests {
 
     #[test]
     fn with_full_disk_access_every_folder_is_allowed_and_nothing_is_offered() {
-        let scratch = Scratch::new("full-disk");
+        let scratch = Scratch::with_state("file-access-full-disk");
         let view = access(&scratch, true).view(|| None);
         assert_eq!(view.choice, Choice::FullDisk);
         assert_eq!(states(&view), [Shown::Allowed; 3]);
         assert!(!view.offer);
     }
 
-    fn eventually(index: &Index, query: &str, wanted: bool) {
-        let started = Instant::now();
-        while started.elapsed() < Duration::from_secs(15) {
-            let shown = index
-                .search(query, 10)
-                .is_some_and(|found| !found.hits.is_empty());
-            if shown == wanted {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        panic!(
-            "{query:?} was never {}",
-            if wanted { "found" } else { "gone" }
-        );
-    }
-
     #[test]
     fn allowing_only_icloud_drive_leaves_the_desktop_kept_in_it_unread() {
-        let scratch = Scratch::new("drive-desktop");
+        let scratch = Scratch::with_state("file-access-drive-desktop");
         let drive = "Library/Mobile Documents/com~apple~CloudDocs";
         scratch.file(&format!("{drive}/Desktop/drive-desktop-secret.txt"));
         scratch.file(&format!("{drive}/drive-kept.txt"));
@@ -682,7 +622,7 @@ mod tests {
         let reads =
             raiden_core::reads::Watch::new(&Folder::IcloudDrive.path(&home).join("Desktop"));
         let (withheld, _) = withheld_at_launch(&home, Some(&[Folder::IcloudDrive]));
-        let index = names::start_withholding(&home, &scratch.0.join("state"), withheld);
+        let index = names::start_withholding(&home, &scratch.state(), withheld);
         eventually(&index, "drive-kept", true);
         assert!(
             index
@@ -691,15 +631,13 @@ mod tests {
                 .hits
                 .is_empty()
         );
-        while index.used.busy() {
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        settled(&index.used);
         assert_eq!(
             reads.reads(),
             0,
             "something inside iCloud Drive's Desktop was read"
         );
-        let access = FileAccess::new(Arc::clone(&index), &home, &scratch.0.join("state"), false);
+        let access = FileAccess::new(Arc::clone(&index), &home, &scratch.state(), false);
         access.follow(
             Some(&[Folder::IcloudDrive]),
             Some(&[Folder::IcloudDrive, Folder::Desktop]),
@@ -714,15 +652,15 @@ mod tests {
 
     #[test]
     fn choosing_a_folder_opens_it_to_the_index_and_dropping_it_closes_it_again() {
-        let scratch = Scratch::new("follow");
+        let scratch = Scratch::with_state("file-access-follow");
         scratch.file("Documents/plan-in-documents.txt");
         scratch.file("Code/kept.txt");
         let home = scratch.home();
         let (withheld, full_disk) = withheld_at_launch(&home, None);
         assert!(!full_disk);
-        let index = names::start_withholding(&home, &scratch.0.join("state"), withheld);
+        let index = names::start_withholding(&home, &scratch.state(), withheld);
         eventually(&index, "kept", true);
-        let access = FileAccess::new(Arc::clone(&index), &home, &scratch.0.join("state"), false);
+        let access = FileAccess::new(Arc::clone(&index), &home, &scratch.state(), false);
         access.follow(None, Some(&[Folder::Documents]));
         eventually(&index, "plan-in-documents", true);
         access.follow(Some(&[Folder::Documents]), Some(&[]));
