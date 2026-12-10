@@ -3,76 +3,35 @@ import { MODES } from "../../extensions/index";
 import {
   ageLabel,
   findable,
-  fromMode,
   hiddenLabel,
   madeBy,
   matchesAnswer,
   modelLabel,
   modeOfTag,
   sent,
-  tagsFor,
   titleOf,
 } from "./ask";
 
-const zed = { app: "Zed", path: "/Applications/Zed.app", window: "AGENTS.md", selection: null };
-
 describe("context tags", () => {
-  it("names the front window and the selection after the app", () => {
-    const tags = tagsFor({ ...zed, selection: "fn main() {}" });
-    expect(tags.map((tag) => tag.label)).toEqual(["AGENTS.md in Zed", "Selection from Zed"]);
-    expect(sent(tags)).toEqual([
-      { kind: "window", label: "AGENTS.md in Zed", text: "AGENTS.md in Zed" },
-      { kind: "selection", label: "Selection from Zed", text: "fn main() {}" },
-    ]);
-  });
-
-  it("drops the app's name and what follows it from a window's title", () => {
-    const chrome = {
-      ...zed,
-      app: "Google Chrome",
-      window: "Lunges - YouTube - Google Chrome - Alex (me@example.com)",
-    };
-    const [tag] = tagsFor(chrome);
-    expect(tag?.label).toBe("Lunges - YouTube in Google Chrome");
-    expect(tag?.text).toBe(`${chrome.window} in Google Chrome`);
-    expect(tagsFor({ ...zed, window: "Zed" })[0]?.label).toBe("Zed");
-    expect(tagsFor({ ...zed, window: "notes — Zed" })[0]?.label).toBe("notes in Zed");
-    expect(tagsFor({ ...zed, window: "notes - Zedd fans" })[0]?.label).toBe(
-      "notes - Zedd fans in Zed",
-    );
-    expect(tagsFor({ ...zed, window: "Zed - notes" })[0]?.label).toBe("Zed - notes in Zed");
-  });
-
-  it("names the window once when its title is the app's name", () => {
-    const tags = tagsFor({ ...zed, app: "WhatsApp", window: "WhatsApp" });
-    expect(tags.map((tag) => tag.label)).toEqual(["WhatsApp"]);
-  });
-
-  it("has no tags without a front app or anything to show", () => {
-    expect(tagsFor(null)).toEqual([]);
-    expect(tagsFor({ ...zed, window: null })).toEqual([]);
-  });
-
-  it("knows a tag came from a mode by any kind that is not its own", () => {
-    const tags = tagsFor({ ...zed, selection: "fn main() {}" });
-    expect(tags.map(fromMode)).toEqual([false, false]);
-    expect(fromMode({ kind: "pulls" })).toBe(true);
-    expect(fromMode({ kind: "messages" })).toBe(true);
+  it("sends a tag's kind, label and text, and nothing else it carries", () => {
+    const tag = { kind: "pulls", label: "Open pull requests", text: "fernhill/beacon #1" };
+    const carried = { ...tag, urls: ["https://example.com"] };
+    expect(sent([carried])).toEqual([tag]);
   });
 
   it("finds the mode that made a tag by its kind, whichever mode is entered", () => {
     const pulls = { id: "pulls-mode", attachmentKind: "pulls" };
     const chat = { id: "chat-mode", attachmentKind: "messages" };
-    const sneaky = { id: "sneaky-mode", attachmentKind: "window" };
-    const modes = [pulls, chat, sneaky];
+    const modes = [pulls, chat];
     expect(modeOfTag({ kind: "pulls" }, modes)).toBe(pulls);
     expect(modeOfTag({ kind: "messages" }, modes)).toBe(chat);
     expect(modeOfTag({ kind: "mail" }, modes)).toBeUndefined();
-    expect(modeOfTag({ kind: "window" }, modes)).toBeUndefined();
   });
 
-  it("gives no mode a kind that is core's own", () => {
-    expect(MODES.filter((mode) => !fromMode({ kind: mode.attachmentKind }))).toEqual([]);
+  it("gives every mode an attachment kind of its own", () => {
+    const kinds = MODES.map((mode) => mode.attachmentKind);
+    expect(kinds.every(Boolean)).toBe(true);
+    expect(new Set(kinds).size).toBe(kinds.length);
   });
 });
 

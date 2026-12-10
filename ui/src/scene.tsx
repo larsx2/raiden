@@ -196,14 +196,7 @@ const clips =
   fixture === "clipboard" || params.get("clips") === "1"
     ? FIXTURE_CLIPS.map((clip, at) => ({ ...clip, id: `clip-${at}` }))
     : [];
-const front: Front | null =
-  fixture === "answer" || fixture === "clipboard"
-    ? {
-        ...recorded.front,
-        window: params.get("window") ?? recorded.front.window,
-        selection: params.get("selection") ?? recorded.front.selection,
-      }
-    : null;
+const front: Front | null = fixture === "answer" || fixture === "clipboard" ? recorded.front : null;
 let signedIn = params.get("signedout") !== "1";
 let chatgptSignedIn = params.get("chatgptsignedout") !== "1";
 let chosenAi = params.get("ai") ?? "claude";

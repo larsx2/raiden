@@ -100,9 +100,9 @@ are core settings, in `core/src/settings.rs` and `src/settings.rs`.
 - **Commands are private and listed once**, in `mod.rs`'s `commands!`, which makes both the handler
   and `COMMANDS`. Call each one as `call("<command>")`, with its name written out: tests fail when
   the screen calls a command that isn't listed, or never calls one that is.
-- **Its own attachment kind.** What the mode hands Ask AI carries its `attachmentKind`. Any kind
-  but core's `window` and `selection` turns web search off for that conversation, so text from an
-  outside account can't lead the AI to send it to the web.
+- **Its own attachment kind.** What the mode hands Ask AI carries its `attachmentKind`. Anything
+  attached turns web search off for that conversation, so text from an outside account can't lead
+  the AI to send it to the web.
 - **Text stays text.** Show what a service returns through JSX, which Solid escapes. A test
   refuses `innerHTML` and the like under `extensions/`.
 - **No hidden files or Markdown** under `extensions/`, so no extension brings instructions for AI

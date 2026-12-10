@@ -736,7 +736,7 @@ export function App(props: {
       field.value = "";
     }
     field?.focus();
-    void asking.beginWith([{ ...attachment, kind: entry.mode.attachmentKind, icon: null }]);
+    void asking.beginWith([{ ...attachment, kind: entry.mode.attachmentKind }]);
   };
 
   const catchUpRows = () => {
@@ -2060,13 +2060,7 @@ export function App(props: {
               {(tag, index) => (
                 <span class="cx" title={tag().label}>
                   <Show when={modeOfTag(tag(), MODES)}>{(mode) => mode().icon()}</Show>
-                  <Show when={icon(tag().icon ?? "")}>
-                    {(url) => <img class="cx-icon" alt="" src={url()} />}
-                  </Show>
-                  <span class="cx-label">{tag().title ?? tag().label}</span>
-                  <Show when={tag().place}>
-                    {(place) => <span class="cx-place">{place()}</span>}
-                  </Show>
+                  <span class="cx-label">{tag().label}</span>
                   <Show when={!asking.tagsFixed()}>
                     <button
                       class="cx-x"

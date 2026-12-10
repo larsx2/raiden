@@ -1,20 +1,7 @@
 export type AccountId = "claude" | "chatgpt";
 export type Account = { id: AccountId; name: string; through: string; signedIn: boolean };
-export type Front = {
-  app: string;
-  path: string | null;
-  window: string | null;
-  selection: string | null;
-};
-export type Tag = {
-  kind: string;
-  label: string;
-  text: string;
-  icon: string | null;
-  title?: string;
-  place?: string;
-};
-export type Sent = Pick<Tag, "kind" | "label" | "text">;
+export type Front = { app: string };
+export type Tag = { kind: string; label: string; text: string };
 export type AnswerEvent = {
   id: string;
   kind: "delta" | "searching" | "done" | "error";
@@ -30,55 +17,12 @@ export const DEFAULT_ACCOUNT: AccountId = "claude";
 export const isAccountId = (value: unknown): value is AccountId =>
   value === "claude" || value === "chatgpt";
 
-const CORE_KINDS = ["window", "selection"];
-
-export const fromMode = (tag: Pick<Tag, "kind">) => !CORE_KINDS.includes(tag.kind);
-
 export const modeOfTag = <M extends { attachmentKind: string }>(
   tag: Pick<Tag, "kind">,
   modes: M[],
-): M | undefined =>
-  fromMode(tag) ? modes.find((mode) => mode.attachmentKind === tag.kind) : undefined;
+): M | undefined => modes.find((mode) => mode.attachmentKind === tag.kind);
 
-const SEPARATORS = [" - ", " — ", " – "];
-
-export function windowTitle(window: string, app: string): string {
-  let cut = -1;
-  for (const separator of SEPARATORS) {
-    const ending = `${separator}${app}`;
-    for (let at = window.indexOf(ending); at > 0; at = window.indexOf(ending, at + 1)) {
-      const after = window.slice(at + ending.length);
-      if (after === "" || SEPARATORS.some((next) => after.startsWith(next))) {
-        cut = Math.max(cut, at);
-      }
-    }
-  }
-  return cut > 0 ? window.slice(0, cut) : window;
-}
-
-export function tagsFor(front: Front | null): Tag[] {
-  if (!front?.app) {
-    return [];
-  }
-  const tags: Tag[] = [];
-  if (front.window) {
-    const title = windowTitle(front.window, front.app);
-    const place = title === front.app ? "" : ` in ${front.app}`;
-    const text = front.window === front.app ? front.app : `${front.window} in ${front.app}`;
-    tags.push({ kind: "window", label: `${title}${place}`, text, icon: front.path, title, place });
-  }
-  if (front.selection) {
-    tags.push({
-      kind: "selection",
-      label: `Selection from ${front.app}`,
-      text: front.selection,
-      icon: front.path,
-    });
-  }
-  return tags;
-}
-
-export function sent(tags: Tag[]): Sent[] {
+export function sent(tags: Tag[]): Tag[] {
   return tags.map(({ kind, label, text }) => ({ kind, label, text }));
 }
 
