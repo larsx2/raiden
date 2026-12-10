@@ -54,6 +54,7 @@ import { CLIPBOARD_PLACEHOLDER, CLIPBOARD_TITLE, DELETE_KEYS, createClipboard } 
 import {
   searchesFiles,
   stillMatching,
+  withEarlier,
   wordPositions,
   type FileAnswer,
   type FileRow,
@@ -456,7 +457,7 @@ export function App(props: {
       const more = answer?.more === true;
       batch(() => {
         if (answer) {
-          setFiles(answer.files);
+          setFiles((before) => (more ? withEarlier(answer.files, before, wanted) : answer.files));
           setIndexOff(answer.indexOff);
         }
         setFilesPending(more);

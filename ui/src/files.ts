@@ -24,6 +24,11 @@ export function wordPositions(name: string, text: string): number[] {
   return [...marked].toSorted((a, b) => a - b);
 }
 
+export function withEarlier(first: FileRow[], earlier: FileRow[], text: string): FileRow[] {
+  const shown = new Set(first.map((file) => file.path));
+  return [...first, ...stillMatching(earlier, text).filter((file) => !shown.has(file.path))];
+}
+
 export function stillMatching(files: FileRow[], text: string): FileRow[] {
   const words = wordsOf(text);
   return files.filter((file) => {

@@ -381,7 +381,10 @@ impl Index {
         }
         self.compact();
         let changed = plan.changed();
-        if deep || dates == Dates::Forget || changed {
+        let held = path
+            .components()
+            .all(|part| part.as_os_str().to_str().is_none_or(files::opened));
+        if held && (deep || dates == Dates::Forget || changed) {
             self.used.forget(path, deep);
             for (folder, deep) in &also_read {
                 self.used.forget(folder, *deep);
@@ -2340,6 +2343,30 @@ mod tests {
         watch.took_in(Root::Home, &[(format!("{home}/A"), 0, 10)]);
         assert_eq!(found(&watch, "new-inside"), 1);
         assert_eq!(watch.index.used.reads_queued(), before + 2);
+    }
+
+    #[test]
+    fn changes_inside_build_folders_read_no_last_used_dates() {
+        let scratch = Scratch::new("dates-noise");
+        scratch.file("App/src/main.rs");
+        scratch.file("App/node_modules/x/index.js");
+        let home = scratch.home();
+        let mut watch = watch(&home);
+        watch.index.set(Some(Names::build(&home)));
+        let before = watch.index.used.reads_queued();
+        scratch.file("App/node_modules/x/new.js");
+        scratch.file("App/node_modules/y/other.js");
+        watch.took_in(
+            Root::Home,
+            &[
+                (format!("{home}/App/node_modules/x"), 0, 10),
+                (format!("{home}/App/node_modules"), 0, 11),
+            ],
+        );
+        assert_eq!(watch.index.used.reads_queued(), before);
+        scratch.file("App/src/lib.rs");
+        watch.took_in(Root::Home, &[(format!("{home}/App/src"), 0, 12)]);
+        assert_eq!(watch.index.used.reads_queued(), before + 1);
     }
 
     #[test]

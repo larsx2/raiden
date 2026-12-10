@@ -61,6 +61,14 @@ pub fn withheld_at_launch(home: &str, allowed: Option<&[Folder]>) -> (Vec<PathBu
     (protected::withheld(&home, allowed, full_disk), full_disk)
 }
 
+fn readable(index: Option<bool>, answered: Option<bool>) -> bool {
+    match (index, answered) {
+        (Some(true), _) | (None, None) => true,
+        (Some(false), Some(answer)) | (None, Some(answer)) => answer,
+        (Some(false), None) => false,
+    }
+}
+
 fn choice_of(allowed: Option<&[Folder]>, full_disk: bool) -> Choice {
     match allowed {
         _ if full_disk => Choice::FullDisk,
@@ -130,12 +138,7 @@ impl FileAccess {
             &protected::shown(&self.home),
             allowed,
             self.full_disk,
-            |folder| {
-                self.index
-                    .readable(folder)
-                    .or_else(|| last.answer_for(folder))
-                    .unwrap_or(true)
-            },
+            |folder| readable(self.index.readable(folder), last.answer_for(folder)),
         )
     }
 
@@ -611,6 +614,16 @@ mod tests {
             .collect();
         assert_eq!(before, after, "showing the folders listed one");
         assert!(watches[..3].iter().all(|watch| watch.reads() > 0));
+    }
+
+    #[test]
+    fn a_folder_just_allowed_counts_as_allowed_while_the_index_still_reads_it() {
+        assert!(readable(Some(false), Some(true)));
+        assert!(!readable(Some(false), Some(false)));
+        assert!(!readable(Some(false), None));
+        assert!(readable(Some(true), Some(false)));
+        assert!(readable(None, None));
+        assert!(!readable(None, Some(false)));
     }
 
     #[test]

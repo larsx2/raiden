@@ -608,7 +608,7 @@ impl Names {
 
     fn mark(&mut self, id: u32, flags: u8) {
         self.flags[id as usize] |= flags;
-        if flags & BLOCKED != 0 && self.blocked.insert(id) {
+        if flags & BLOCKED != 0 && self.blocked.insert(id) || flags & FOREIGN != 0 {
             self.blocked_paths.take();
         }
     }
@@ -636,7 +636,7 @@ impl Names {
     fn kill(&mut self, id: u32) {
         if self.alive(id) {
             self.flags[id as usize] &= !ALIVE;
-            if self.blocked.remove(&id) {
+            if self.blocked.remove(&id) || self.flags[id as usize] & FOREIGN != 0 {
                 self.blocked_paths.take();
             }
             self.dead += 1;
@@ -988,9 +988,11 @@ impl Names {
         if edit.foreign {
             changed |= self.flags[folder as usize] & FOREIGN == 0;
             self.flags[folder as usize] |= FOREIGN;
+            self.blocked_paths.take();
         }
         if edit.local {
             self.flags[folder as usize] &= !FOREIGN;
+            self.blocked_paths.take();
             changed = true;
         }
         if !edit.readable {
@@ -1049,7 +1051,17 @@ impl Names {
         self.blocked_paths.get_or_init(|| {
             #[cfg(test)]
             EXAMINED.with(|examined| examined.set(examined.get() + self.blocked.len()));
-            self.blocked.iter().map(|id| self.path(*id)).collect()
+            let mounted = (0..offset(self.flags.len())).filter(|id| {
+                self.flags[*id as usize] & FOREIGN != 0
+                    && self.alive(*id)
+                    && self.kind(*id) == Kind::Folder
+            });
+            self.blocked
+                .iter()
+                .copied()
+                .chain(mounted)
+                .map(|id| self.path(id))
+                .collect()
         })
     }
 
@@ -2154,6 +2166,7 @@ mod tests {
         let mut names = Names::build(home.path());
         assert_eq!(found(&names, "team"), ["Shares/team"]);
         assert!(found(&names, "remote-report").is_empty());
+        assert_eq!(names.blocked(), [volume.0.to_string_lossy()]);
         names.refresh(&volume.0, true);
         assert!(found(&names, "remote-report").is_empty());
         assert_eq!(found(&names, "local-note"), ["Shares/local-note.txt"]);

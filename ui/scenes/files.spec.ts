@@ -159,6 +159,18 @@ test("files Spotlight finds join the index's at once, and the row you moved to s
   await expect(page.locator(".row.selected .title")).toHaveText("notes.md");
 });
 
+test("rows Spotlight found stay while the next letter is searched", async ({ page }) => {
+  await open(page, "&spotlight=wait");
+  await page.keyboard.type("note");
+  await page.evaluate(() => window.finishFiles?.());
+  await expect(page.locator(".row .title")).toContainText(["Meeting notes"]);
+  await page.keyboard.type("s");
+  await expect
+    .poll(async () => (await sent(page, "files")).at(-1)?.args)
+    .toEqual({ query: "notes", asked: expect.any(Number), rest: true });
+  await expect(page.locator(".row .title")).toContainText(["Meeting notes"]);
+});
+
 test("no match is not claimed while Spotlight still searches", async ({ page }) => {
   await open(page, "&spotlight=wait");
   await page.keyboard.type("meeting");
