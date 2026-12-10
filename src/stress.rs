@@ -85,7 +85,7 @@ fn started(home: &str, state: &Path, withheld: Vec<PathBuf>) -> Arc<Index> {
 fn ready(index: &Index) {
     let begun = Instant::now();
     while begun.elapsed() < READY_WITHIN {
-        if index.with(|_| ()).is_some() && index.caught_up() {
+        if index.on() && index.caught_up() {
             eprintln!("[stress] the index was ready in {:?}", begun.elapsed());
             return;
         }

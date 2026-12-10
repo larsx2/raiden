@@ -102,7 +102,7 @@ fn measure_here(home: &str, state: &Path, quick: bool) -> Measured {
 fn ready(index: &names::Index, started: Instant) -> Result<Ready, String> {
     let mut took = None;
     while started.elapsed() < LONGEST_READY {
-        if took.is_none() && index.with(|_| ()).is_some() {
+        if took.is_none() && index.on() {
             took = Some(started.elapsed());
         }
         if let Some(took) = took

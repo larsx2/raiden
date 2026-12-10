@@ -243,6 +243,10 @@ impl Index {
         self.names().as_ref().map(look)
     }
 
+    pub fn on(&self) -> bool {
+        self.names().is_some()
+    }
+
     pub fn built(&self) -> bool {
         self.built.load(Ordering::Relaxed)
     }

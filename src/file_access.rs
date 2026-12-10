@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 
 use block2::RcBlock;
@@ -91,18 +91,10 @@ impl FileAccess {
     }
 
     pub fn withheld(&self) -> Vec<PathBuf> {
-        if self.full_disk {
-            return Vec::new();
+        if self.index.on() && !self.full_disk {
+            return self.index.withheld();
         }
-        self.index.with(|_| ()).map_or_else(
-            || {
-                Folder::ALL
-                    .iter()
-                    .flat_map(|folder| folder.paths(&self.home))
-                    .collect()
-            },
-            |()| self.index.withheld(),
-        )
+        protected::withheld(&self.home, None, self.full_disk)
     }
 
     fn offered(&self) -> u32 {
@@ -125,11 +117,12 @@ impl FileAccess {
         })
     }
 
+    fn run(&self) -> MutexGuard<'_, Asking> {
+        self.run.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn last_run(&self) -> Asking {
-        self.run
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.run().clone()
     }
 
     fn fresh(&self, allowed: Option<&[Folder]>, last: &Asking) -> Asking {
@@ -182,7 +175,7 @@ impl FileAccess {
         if !run.start() || ASKING.swap(true, Ordering::SeqCst) {
             return None;
         }
-        *self.run.lock().unwrap_or_else(PoisonError::into_inner) = run;
+        *self.run() = run;
         let shared = Arc::clone(&self.run);
         let started = names::reading_thread("file access", move || {
             let mut now = allowed.unwrap_or_default();
@@ -192,12 +185,9 @@ impl FileAccess {
         match started {
             Ok(running) => Some(running),
             Err(error) => {
-                self.run
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .give_up(format!(
-                        "Raiden could not ask macOS for its folders: {error}"
-                    ));
+                self.run().give_up(format!(
+                    "Raiden could not ask macOS for its folders: {error}"
+                ));
                 ASKING.store(false, Ordering::SeqCst);
                 None
             }
@@ -228,10 +218,7 @@ impl FileAccess {
     }
 
     fn stop(&self) {
-        self.run
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .stop();
+        self.run().stop();
     }
 }
 
@@ -326,15 +313,8 @@ pub fn count_file_offer(access: State<'_, FileAccess>) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn open_files_and_folders(app: AppHandle) -> Result<(), String> {
-    crate::hide_panel(&app);
-    let (sender, receiver) = std::sync::mpsc::channel();
-    app.run_on_main_thread(move || {
-        let opened = NSURL::URLWithString(&NSString::from_str(protected::FILES_AND_FOLDERS))
-            .is_some_and(|url| NSWorkspace::sharedWorkspace().openURL(&url));
-        let _ = sender.send(opened);
-    })
-    .map_err(|error| error.to_string())?;
-    if receiver.recv_timeout(std::time::Duration::from_secs(5)) == Ok(true) {
+    let settings = || NSURL::URLWithString(&NSString::from_str(protected::FILES_AND_FOLDERS));
+    if crate::actions::open_url(&app, settings)? {
         Ok(())
     } else {
         Err("macOS did not open System Settings.".to_owned())
@@ -547,6 +527,17 @@ mod tests {
         let not_now = self::access(&fresh, false).view(|| Some(Vec::new()));
         assert_eq!(not_now.choice, Choice::NotNow);
         assert!(!not_now.offer);
+    }
+
+    #[test]
+    fn every_folder_counts_as_withheld_while_the_index_is_off() {
+        let scratch = Scratch::with_state("file-access-index-off");
+        let withheld = access(&scratch, false).withheld();
+        for folder in Folder::ALL {
+            let path = folder.path(&scratch.home());
+            assert!(withheld.contains(&path), "{folder:?} could be read");
+        }
+        assert!(access(&scratch, true).withheld().is_empty());
     }
 
     #[test]
