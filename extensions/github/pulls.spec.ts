@@ -514,6 +514,88 @@ test.describe("asking AI", () => {
           }),
         ],
       ]);
+    await expect(page.locator("#ai")).toHaveAttribute("data-phase", "done");
+    await expect(page.locator(".cx:not(.shield)")).toHaveText("Failing pull requests");
+    await expect(page.locator(".cx-x")).toHaveCount(0);
+  });
+
+  test("the attached pull requests sit just above the field, and their button removes them", async ({
+    page,
+  }) => {
+    await openPulls(page, "&tab=failing");
+    await askAboutThese(page);
+    await expect(page.locator(".cx")).toHaveText("Failing pull requests");
+    const box = async (selector: string) => {
+      const found = await page.locator(selector).first().boundingBox();
+      if (!found) {
+        throw new Error(`${selector} is not on screen`);
+      }
+      return found;
+    };
+    const thread = await box("#ai");
+    const tags = await box(".cx-row");
+    const tag = await box(".cx");
+    const field = await box("#q");
+    expect(tags.y).toBeGreaterThanOrEqual(thread.y + thread.height);
+    expect(Math.round(field.y - (tag.y + tag.height))).toBe(8);
+    expect(Math.round(tag.x)).toBe(Math.round(field.x));
+    await page.locator(".cx-x").click();
+    await expect(page.locator(".cx-row")).toHaveCount(0);
+    await expect(page.locator(".ai-empty")).toContainText(
+      "Nothing from your screen goes with your question.",
+    );
+    await expect(page.locator("#q")).toBeFocused();
+    await page.keyboard.type("what is stuck?");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => sent(page, "ask")).toHaveLength(1);
+    expect((await sent(page, "ask"))[0]?.args?.["context"]).toEqual([]);
+  });
+
+  test("Backspace removes the attached pull requests, then goes back to the list", async ({
+    page,
+  }) => {
+    await openPulls(page, "&tab=failing");
+    await askAboutThese(page);
+    await expect(page.locator(".cx")).toHaveText("Failing pull requests");
+    await page.keyboard.press("Backspace");
+    await expect(page.locator(".cx")).toHaveCount(0);
+    await expect(page.locator("#chip")).toHaveText("Ask AI");
+    await page.keyboard.press("Backspace");
+    await expect(page.locator("#chip")).toHaveText("Pull Requests");
+    expect(await sent(page, "ask")).toEqual([]);
+  });
+
+  test("removing the pull requests while the answer streams asks again without them", async ({
+    page,
+  }) => {
+    await openPulls(page, "&tab=failing&hold=1");
+    await askAboutThese(page);
+    await expect(page.locator(".cx")).toHaveText("Failing pull requests");
+    await page.keyboard.type("what is stuck?");
+    await page.keyboard.press("Enter");
+    await expect(page.locator("#ai")).toHaveAttribute("data-phase", "streaming");
+    await expect.poll(() => sent(page, "ask")).toHaveLength(1);
+    const [first] = await sent(page, "ask");
+    await page.keyboard.press("Backspace");
+    await expect.poll(() => sent(page, "ask")).toHaveLength(2);
+    expect(await sent(page, "ai_stop")).toEqual([
+      { command: "ai_stop", args: { id: first?.args?.["answer"] } },
+    ]);
+    const [, second] = await sent(page, "ask");
+    expect(second?.args).toEqual({
+      id: "claude",
+      question: "what is stuck?",
+      context: [],
+      conversation: expect.any(String),
+      answer: expect.any(String),
+    });
+    expect(second?.args?.["conversation"]).not.toBe(first?.args?.["conversation"]);
+    await expect
+      .poll(() => sent(page, "ai_end"))
+      .toEqual([{ command: "ai_end", args: { conversation: first?.args?.["conversation"] } }]);
+    await expect(page.locator(".cx:not(.shield)")).toHaveCount(0);
+    await expect(page.locator(".ai-q")).toHaveText("what is stuck?");
+    await expect(page.locator("#ai")).toHaveAttribute("data-phase", "streaming");
   });
 
   test("⌘K offers no Ask AI while the first list is still being read", async ({ page }) => {

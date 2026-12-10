@@ -78,29 +78,6 @@ test("keys typed right after Tab land in the field at the bottom, in order", asy
   await expect(page.locator("#q")).toBeFocused();
 });
 
-test("the context tag sits on its own line just above the field, and its button removes it", async ({
-  page,
-}) => {
-  await openScene(page, "&selection=SELECT%201");
-  await page.locator(".row.selected").waitFor();
-  await page.keyboard.press("Tab");
-  await expect(page.locator(".cx")).toHaveText(["AGENTS.md in Zed", "Selection from Zed"]);
-  const thread = await box(page, "#ai");
-  const tags = await box(page, ".cx-row");
-  const tag = await box(page, ".cx");
-  const field = await box(page, "#q");
-  expect(tags.y).toBeGreaterThanOrEqual(thread.y + thread.height);
-  expect(Math.round(field.y - (tag.y + tag.height))).toBe(8);
-  expect(Math.round(tag.x)).toBe(Math.round(field.x));
-  await page.locator(".cx-x").last().click();
-  await expect(page.locator(".cx")).toHaveText(["AGENTS.md in Zed"]);
-  await expect(page.locator("#q")).toBeFocused();
-  await page.keyboard.press("Backspace");
-  await expect(page.locator(".cx")).toHaveCount(0);
-  await expect(page.locator(".cx-row")).toHaveCount(0);
-  await expect(page.locator("#ai")).toHaveAttribute("data-phase", "waiting");
-});
-
 test("the footer shows the Vim mode, the engine and its model, then the primary action and Actions", async ({
   page,
 }) => {
@@ -163,7 +140,7 @@ test("a short first answer starts under the header, and nothing is faded", async
   await expect(page.locator("#ai")).not.toHaveClass(/faded/);
 });
 
-test("Ask AI with nothing asked shows the short text in the middle, with the tag and field below", async ({
+test("Ask AI with nothing asked shows the short text in the middle, with the field below", async ({
   page,
 }) => {
   await openScene(page, "&moment=waiting");
@@ -172,10 +149,9 @@ test("Ask AI with nothing asked shows the short text in the middle, with the tag
   const empty = await box(page, ".ai-empty");
   const middle = empty.y + empty.height / 2;
   expect(Math.abs(middle - (thread.y + thread.height / 2))).toBeLessThanOrEqual(2);
-  const tag = await box(page, ".cx");
   const field = await box(page, "#q");
-  expect(tag.y).toBeGreaterThan(empty.y + empty.height);
-  expect(field.y).toBeGreaterThan(tag.y + tag.height);
+  await expect(page.locator(".cx-row")).toHaveCount(0);
+  expect(field.y).toBeGreaterThan(empty.y + empty.height);
 });
 
 test("growing the window keeps a long thread at its newest words", async ({ page }) => {

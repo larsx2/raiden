@@ -1047,22 +1047,10 @@ header.loading::after {
   color: var(--text-2);
 }
 
-.cx-icon {
-  flex: none;
-  width: 16px;
-  height: 16px;
-}
-
 .cx-label {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-}
-
-.cx-place {
-  flex: none;
-  margin-left: -6px;
-  white-space: pre;
 }
 
 .cx.shield {

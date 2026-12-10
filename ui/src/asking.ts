@@ -1,11 +1,9 @@
 import { batch, createSignal } from "solid-js";
 import {
   DEFAULT_ACCOUNT,
-  fromMode,
   isAccountId,
   madeBy,
   sent,
-  tagsFor,
   type Account,
   type AccountId,
   type AnswerEvent,
@@ -295,7 +293,6 @@ export function createAsking(options: {
     }
     batch(() => {
       setFront(seen);
-      setTags(tagsFor(seen));
       setChosen(engine);
       setUsing(engine);
     });
@@ -435,7 +432,7 @@ export function createAsking(options: {
     if (asked !== round) {
       return;
     }
-    const kept = tags().filter(fromMode);
+    const kept = tags();
     await (kept.length > 0 ? beginWith(kept) : begin());
     const mine = round;
     await refreshAccounts();

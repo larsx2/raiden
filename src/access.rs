@@ -63,7 +63,7 @@ pub struct Seen {
     pub pid: libc::pid_t,
     pub app: String,
     pub path: Option<String>,
-    pub window: Option<String>,
+    #[serde(skip)]
     pub selection: Option<String>,
 }
 
@@ -91,14 +91,12 @@ pub fn seen(pid: libc::pid_t) -> Option<Seen> {
         .and_then(|url| url.path())
         .map(|path| path.to_string());
     let element = application(pid);
-    let window = attribute(&element, "AXFocusedWindow").and_then(|window| text(&window, "AXTitle"));
     let selection = attribute(&element, "AXFocusedUIElement")
         .and_then(|focused| text(&focused, "AXSelectedText"));
     Some(Seen {
         pid,
         app,
         path,
-        window: filled(window),
         selection: filled(selection),
     })
 }

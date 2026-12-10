@@ -3,9 +3,7 @@
   "account": "claude",
   "front": {
     "app": "Zed",
-    "path": "/Applications/Zed.app",
-    "window": "AGENTS.md",
-    "selection": null
+    "path": "/Applications/Zed.app"
   },
   "events": {
     "model": "haiku",
