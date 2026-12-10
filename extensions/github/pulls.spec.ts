@@ -517,6 +517,36 @@ test.describe("asking AI", () => {
     await expect(page.locator("#ai")).toHaveAttribute("data-phase", "done");
     await expect(page.locator(".cx:not(.shield)")).toHaveText("Failing pull requests");
     await expect(page.locator(".cx-x")).toHaveCount(0);
+    await page.keyboard.type("and after that?");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => sent(page, "ask")).toHaveLength(2);
+    const [first, followUp] = await sent(page, "ask");
+    expect(followUp?.args?.["conversation"]).toBe(first?.args?.["conversation"]);
+    expect(followUp?.args?.["context"]).toEqual(first?.args?.["context"]);
+  });
+
+  test("choosing the other AI keeps the pull requests attached", async ({ page }) => {
+    await openPulls(page, "&tab=failing");
+    await askAboutThese(page);
+    await expect(page.locator(".cx")).toHaveText("Failing pull requests");
+    await page.keyboard.press("Meta+k");
+    await page.keyboard.type("Use ChatGPT");
+    await expect(page.locator(".act")).toHaveText(["Use ChatGPT"]);
+    await page.keyboard.press("Enter");
+    await expect
+      .poll(() => sent(page, "choose_ai"))
+      .toEqual([{ command: "choose_ai", args: { id: "chatgpt" } }]);
+    await expect(page.locator(".cx")).toHaveText("Failing pull requests");
+    await page.keyboard.type("what is stuck?");
+    await page.keyboard.press("Enter");
+    await expect
+      .poll(async () => (await sent(page, "ask")).map((call) => call.args))
+      .toEqual([
+        expect.objectContaining({
+          id: "chatgpt",
+          context: [expect.objectContaining({ kind: "pulls", label: "Failing pull requests" })],
+        }),
+      ]);
   });
 
   test("the attached pull requests sit just above the field, and their button removes them", async ({
@@ -539,6 +569,9 @@ test.describe("asking AI", () => {
     expect(tags.y).toBeGreaterThanOrEqual(thread.y + thread.height);
     expect(Math.round(field.y - (tag.y + tag.height))).toBe(8);
     expect(Math.round(tag.x)).toBe(Math.round(field.x));
+    expect(tag.height).toBeLessThanOrEqual(26);
+    await expect(page.locator(".cx-label")).toHaveCSS("white-space", "nowrap");
+    await expect(page.locator(".cx-label")).toHaveCSS("text-overflow", "ellipsis");
     await page.locator(".cx-x").click();
     await expect(page.locator(".cx-row")).toHaveCount(0);
     await expect(page.locator(".ai-empty")).toContainText(

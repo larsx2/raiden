@@ -2,8 +2,7 @@
   "question": "How do I land a change?",
   "account": "claude",
   "front": {
-    "app": "Zed",
-    "path": "/Applications/Zed.app"
+    "app": "Zed"
   },
   "events": {
     "model": "haiku",

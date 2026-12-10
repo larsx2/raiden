@@ -1,6 +1,6 @@
 export type AccountId = "claude" | "chatgpt";
 export type Account = { id: AccountId; name: string; through: string; signedIn: boolean };
-export type Front = { app: string; path: string | null };
+export type Front = { app: string };
 export type Tag = { kind: string; label: string; text: string };
 export type AnswerEvent = {
   id: string;

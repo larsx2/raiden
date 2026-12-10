@@ -62,7 +62,6 @@ pub struct Seen {
     #[serde(skip)]
     pub pid: libc::pid_t,
     pub app: String,
-    pub path: Option<String>,
     #[serde(skip)]
     pub selection: Option<String>,
 }
@@ -86,17 +85,12 @@ pub fn seen(pid: libc::pid_t) -> Option<Seen> {
     let running =
         objc2_app_kit::NSRunningApplication::runningApplicationWithProcessIdentifier(pid)?;
     let app = running.localizedName()?.to_string();
-    let path = running
-        .bundleURL()
-        .and_then(|url| url.path())
-        .map(|path| path.to_string());
     let element = application(pid);
     let selection = attribute(&element, "AXFocusedUIElement")
         .and_then(|focused| text(&focused, "AXSelectedText"));
     Some(Seen {
         pid,
         app,
-        path,
         selection: filled(selection),
     })
 }
@@ -163,4 +157,22 @@ pub fn bundle_id(pid: libc::pid_t) -> Option<String> {
 pub fn focused_text(pid: libc::pid_t) -> Option<String> {
     let focused = attribute(&application(pid), "AXFocusedUIElement")?;
     text(&focused, "AXValue")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Seen;
+
+    #[test]
+    fn the_screen_is_told_only_the_app_in_front() {
+        let seen = Seen {
+            pid: 7,
+            app: "Zed".to_owned(),
+            selection: Some("fn main() {}".to_owned()),
+        };
+        assert_eq!(
+            serde_json::to_value(&seen).ok(),
+            Some(serde_json::json!({ "app": "Zed" }))
+        );
+    }
 }

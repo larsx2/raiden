@@ -6,8 +6,8 @@
 </p>
 
 <p align="center">
-  A keyboard-first, extensible macOS launcher for developers. Its AI knows what's in front of you
-  and runs on your existing subscriptions.
+  A keyboard-first, extensible macOS launcher for developers. Its AI runs on your existing
+  subscriptions.
 </p>
 
 <p align="center">
@@ -20,8 +20,8 @@
 ---
 
 Press a hotkey, type a few letters, press Enter. Raiden opens apps and files, keeps what you copied,
-lists your pull requests, opens folders in your terminal, and answers questions about whatever is
-in front of you, all without leaving the keyboard.
+lists your pull requests, opens folders in your terminal, and answers your questions, all without
+leaving the keyboard.
 
 > **Status: alpha.** Raiden works day to day, but expect rough edges, and features and settings may
 > still change. It runs only on macOS.
