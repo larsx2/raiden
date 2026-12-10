@@ -1,6 +1,6 @@
 [package]
 name = "raiden"
-version = "0.1.1"
+version = "0.2.0"
 description = "A launcher for this Mac: apps, AI answers and extensions on ⌥Space."
 edition.workspace = true
 repository.workspace = true
