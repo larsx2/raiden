@@ -7,7 +7,9 @@ import {
   FIXTURE_APPS,
   FIXTURE_CLIPS,
   FIXTURE_FILES,
+  FIXTURE_FOLDERS,
   FIXTURE_HISTORY,
+  FIXTURE_STATE_FOLDER,
   FIXTURE_TERMINALS,
   QUICK_MESSAGE,
   SPOTLIGHT_REFUSAL,
@@ -25,6 +27,7 @@ import {
 import { Hud } from "./Hud";
 import type { Account, AnswerEvent, Conversation, Front } from "./ask";
 import type { AtLogin, Effort, SettingsView } from "./settings";
+import type { AccessChoice, AccessView, FolderState } from "./fileAccess";
 import type { TerminalId, TerminalRow } from "./terminals";
 import { fetchSearch } from "./search";
 import { EXPANDED } from "./window";
@@ -39,25 +42,28 @@ const shown = fixture === "empty" ? [] : FIXTURE_APPS;
 const HOME = "/Users/me";
 const fixtureFiles =
   fixture === "files"
-    ? FIXTURE_FILES.map(([path]) => {
+    ? FIXTURE_FILES.map(([path, key]) => {
         const name = path.slice(path.lastIndexOf("/") + 1);
         const folder = path.slice(0, path.lastIndexOf("/")).replace(HOME, "~");
-        return {
-          name,
-          path,
-          folder,
-          icon: name.includes(".") ? name.slice(name.lastIndexOf(".")) : path,
-        };
+        return { name, path, folder, icon: key };
       })
     : [];
 const commands: InstalledApp[] =
   params.get("commands") === "1"
     ? [
         { name: "Fix grammar", path: "raiden:fix-grammar" },
-        { name: "Clipboard History", path: "raiden:clipboard", under: "Raiden" },
+        {
+          name: "Clipboard History",
+          path: "raiden:clipboard",
+          under: "Raiden",
+        },
         ...SCENES.map((one) => one.row),
         { name: "Settings", path: "raiden:settings", under: "Raiden" },
-        { name: "Open Settings File", path: "raiden:settings-file", under: "raiden.toml" },
+        {
+          name: "Open Settings File",
+          path: "raiden:settings-file",
+          under: "raiden.toml",
+        },
       ]
     : [];
 const settings: InstalledApp[] =
@@ -93,8 +99,75 @@ const fixtureTerminals: TerminalRow[] = FIXTURE_TERMINALS.map(([id, name, app]) 
 const iconByPath = new Map([
   ...shown.map(([name, icon]): [string, string] => [`/Applications/${name}.app`, icon]),
   ...fixtureTerminals.flatMap(({ id, app }): Array<[string, string]> => (app ? [[app, id]] : [])),
-  ...(fixture === "files" ? FIXTURE_FILES : []),
+  ...(fixture === "files"
+    ? FIXTURE_FILES.map(([, key, icon]): [string, string] => [key, icon])
+    : []),
+  ...FIXTURE_FOLDERS.map(([, , path, icon]): [string, string] => [path, icon]),
+  [FIXTURE_STATE_FOLDER, "folder"],
 ]);
+
+const accessParam = params.get("access") ?? "allowed";
+const CHOICES: Record<string, AccessChoice> = {
+  notasked: "notAsked",
+  notnow: "notNow",
+  fulldisk: "fullDisk",
+};
+let accessChoice: AccessChoice = CHOICES[accessParam] ?? "chosen";
+const shownFolders = FIXTURE_FOLDERS.slice(0, params.get("icloud") === "1" ? 4 : 3);
+const startingStates = (params.get("folders") ?? "").split(",");
+let folderStates: FolderState[] = shownFolders.map(
+  (_, at) =>
+    (startingStates[at] as FolderState | undefined) ||
+    (accessChoice === "chosen" || accessChoice === "fullDisk" ? "allowed" : "spotlight"),
+);
+let offered = Number(params.get("offered") ?? 0);
+let stopping = false;
+const accessView = (): AccessView => ({
+  choice: accessChoice,
+  folders: shownFolders.map(([folder, name, path], at) => ({
+    folder,
+    name,
+    path,
+    state: folderStates[at] ?? "spotlight",
+  })),
+  asking: folderStates.some((state) => state === "waiting" || state === "asking"),
+  answered: folderStates.filter((state) => state === "allowed" || state === "declined").length,
+  offer: accessChoice === "notAsked" && offered < 3,
+  folderIcon: FIXTURE_STATE_FOLDER,
+  problem: null,
+});
+const askNext = () => {
+  if (stopping) {
+    stopping = false;
+    folderStates = folderStates.map((state) => (state === "waiting" ? "spotlight" : state));
+    return;
+  }
+  const next = folderStates.indexOf("waiting");
+  if (next >= 0) {
+    folderStates = folderStates.map((state, at) => (at === next ? "asking" : state));
+  }
+};
+const markAnswer = (allowed: boolean) => {
+  folderStates = folderStates.map((state) =>
+    state === "asking" ? (allowed ? "allowed" : "declined") : state,
+  );
+  askNext();
+};
+window.answerPrompt = (allowed) => {
+  accessChoice = "chosen";
+  markAnswer(allowed);
+};
+let savedAnswer: boolean | undefined;
+window.saveAnswer = (allowed) => {
+  accessChoice = "chosen";
+  savedAnswer = allowed;
+};
+window.markAnswer = () => {
+  if (savedAnswer !== undefined) {
+    markAnswer(savedAnswer);
+    savedAnswer = undefined;
+  }
+};
 
 const now = Date.now() / 1000;
 const fixtureConversation = (
@@ -134,7 +207,11 @@ const CHATGPT_MODEL = "gpt-6-luna";
 const settingsFile = {
   hotkey: params.get("hotkey") ?? "⌥Space",
   clipboardHotkey: params.get("clipboardhotkey") ?? "⌃⌥V",
-  atLogin: { on: params.get("login") !== "off", canChange: true, note: null } as AtLogin,
+  atLogin: {
+    on: params.get("login") !== "off",
+    canChange: true,
+    note: null,
+  } as AtLogin,
 };
 window.editSettings = (edit) => {
   if (edit.hotkey) {
@@ -192,7 +269,12 @@ const replay = (id: string, followingUp: boolean, model: string) => {
 
 const accounts = (): Account[] => [
   { id: "claude", name: "Claude", through: "Claude Code", signedIn },
-  { id: "chatgpt", name: "ChatGPT", through: "Codex", signedIn: chatgptSignedIn },
+  {
+    id: "chatgpt",
+    name: "ChatGPT",
+    through: "Codex",
+    signedIn: chatgptSignedIn,
+  },
 ];
 
 const call: Call = async <T,>(command: string, args?: Record<string, unknown>) => {
@@ -234,21 +316,55 @@ const call: Call = async <T,>(command: string, args?: Record<string, unknown>) =
       })) as T;
     case "files": {
       const wanted = String(args?.["query"]);
-      if (params.get("fileswait") === "1" && wanted !== params.get("filesnowait")) {
+      const rest = args?.["rest"] === true;
+      const spotlight = params.get("spotlight");
+      const held = rest
+        ? spotlight === "wait"
+        : params.get("fileswait") === "1" && wanted !== params.get("filesnowait");
+      if (held) {
         await new Promise<void>((resolve) => {
           waitingFiles.push({ query: wanted, resolve });
         });
       }
       const words = wanted.toLowerCase().split(/\s+/).filter(Boolean);
-      const found = fixtureFiles.filter((file) =>
-        words.every((word) => file.name.toLowerCase().includes(word)),
-      );
+      const inDocuments = (file: { path: string }) => file.path.startsWith(`${HOME}/Documents/`);
+      const found = fixtureFiles
+        .filter((file) => words.every((word) => file.name.toLowerCase().includes(word)))
+        .filter((file) => spotlight === null || rest || !inDocuments(file))
+        .toSorted(
+          (a, b) =>
+            Number(spotlight !== null && inDocuments(b)) -
+            Number(spotlight !== null && inDocuments(a)),
+        );
       return {
         query: wanted,
         files: words.some((word) => word.length >= 3) ? found : [],
         indexOff: params.get("indexoff") === "1",
+        more: spotlight !== null && !rest,
       } as T;
     }
+    case "file_access":
+      return accessView() as T;
+    case "allow_file_access":
+      if (params.get("granted") === "1") {
+        accessChoice = "chosen";
+        folderStates = folderStates.map((state) => (state === "spotlight" ? "allowed" : state));
+        return accessView() as T;
+      }
+      folderStates = folderStates.map((state) => (state === "spotlight" ? "waiting" : state));
+      askNext();
+      return accessView() as T;
+    case "stop_file_access":
+      stopping = true;
+      return null as T;
+    case "decline_file_access":
+      if (accessChoice === "notAsked") {
+        accessChoice = "notNow";
+      }
+      return null as T;
+    case "count_file_offer":
+      offered++;
+      return null as T;
     case "typed_ahead":
       return (window.typedAhead?.shift() ?? null) as T;
     case "clipboard_thumb":
@@ -294,6 +410,7 @@ const call: Call = async <T,>(command: string, args?: Record<string, unknown>) =
         terminals: fixtureTerminals,
         file: "~/.config/raiden/raiden.toml",
         atLogin: settingsFile.atLogin,
+        fileAccess: accessView(),
       };
       return view as T;
     }
@@ -336,7 +453,10 @@ const call: Call = async <T,>(command: string, args?: Record<string, unknown>) =
       vimKeys = args?.["on"] === true;
       return vimKeys as T;
     case "set_open_at_login":
-      settingsFile.atLogin = { ...settingsFile.atLogin, on: args?.["on"] === true };
+      settingsFile.atLogin = {
+        ...settingsFile.atLogin,
+        on: args?.["on"] === true,
+      };
       return settingsFile.atLogin as T;
     case "choose_ai":
       if (params.get("choosefails") === "1") {
@@ -379,7 +499,10 @@ const call: Call = async <T,>(command: string, args?: Record<string, unknown>) =
         model: String(args?.["model"]),
         turns: [
           ...(before?.turns ?? []),
-          { question: String(args?.["question"]), answer: String(args?.["answer"]) },
+          {
+            question: String(args?.["question"]),
+            answer: String(args?.["answer"]),
+          },
         ],
       };
       answers.splice(0, answers.length, kept, ...answers.filter((other) => other.id !== id));

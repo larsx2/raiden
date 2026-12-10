@@ -40,7 +40,9 @@ pub fn watch(development: bool) {
             what: info.to_string(),
         });
         previous(info);
-        std::process::abort();
+        if !crate::names::on_index_thread() {
+            std::process::abort();
+        }
     }));
     std::thread::spawn(|| {
         std::thread::sleep(REPORTS_SETTLE);

@@ -1,5 +1,5 @@
 export type FileRow = { name: string; path: string; folder: string; icon: string };
-export type FileAnswer = { query: string; files: FileRow[]; indexOff: boolean };
+export type FileAnswer = { query: string; files: FileRow[]; indexOff: boolean; more: boolean };
 
 const SHORTEST = 3;
 
@@ -22,6 +22,11 @@ export function wordPositions(name: string, text: string): number[] {
     wanted.forEach((_, offset) => at >= 0 && marked.add(at + offset));
   }
   return [...marked].toSorted((a, b) => a - b);
+}
+
+export function withEarlier(first: FileRow[], earlier: FileRow[], text: string): FileRow[] {
+  const shown = new Set(first.map((file) => file.path));
+  return [...first, ...stillMatching(earlier, text).filter((file) => !shown.has(file.path))];
 }
 
 export function stillMatching(files: FileRow[], text: string): FileRow[] {

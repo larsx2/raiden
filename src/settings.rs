@@ -8,6 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use raiden_core::ai::{Effort, Provider};
 use raiden_core::login::AtLogin;
+use raiden_core::protected::Folder;
 use raiden_core::settings::{self, Hotkey, Settings};
 use raiden_core::terminals::Terminal;
 use tauri::{AppHandle, Emitter as _, Manager, State};
@@ -111,6 +112,7 @@ struct Live {
     pull_requests: Mutex<bool>,
     vim: Mutex<bool>,
     terminal: Mutex<Option<Terminal>>,
+    file_access: Mutex<Option<Vec<Folder>>>,
     seen: Mutex<Stamp>,
 }
 
@@ -125,6 +127,7 @@ impl Live {
             pull_requests: *self.pull_requests.lock().ok()?,
             vim: *self.vim.lock().ok()?,
             terminal: *self.terminal.lock().ok()?,
+            file_access: self.file_access.lock().ok()?.clone(),
         })
     }
 
@@ -254,6 +257,40 @@ pub async fn choose_terminal(app: AppHandle, id: String) -> Result<&'static str,
     Ok(wanted.id())
 }
 
+pub fn file_access(app: &AppHandle) -> Option<Vec<Folder>> {
+    let live = app.try_state::<Live>()?;
+    catch_up(app, &live);
+    live.file_access.lock().ok()?.clone()
+}
+
+pub fn set_file_access(app: &AppHandle, folders: &[Folder]) -> Result<(), String> {
+    let live = live(app)?;
+    let before = {
+        let mut chosen = live
+            .file_access
+            .lock()
+            .map_err(|_| "Raiden lost track of its settings")?;
+        live.files
+            .write(settings::FILE_ACCESS, settings::folder_list(folders))?;
+        chosen.replace(folders.to_vec())
+    };
+    crate::file_access::follow(app, before.as_deref(), Some(folders));
+    Ok(())
+}
+
+pub fn file_access_at_launch(development: bool) -> Option<Vec<Folder>> {
+    let files = Files::new(development);
+    let text = std::fs::read_to_string(&files.settings).ok()?;
+    settings::load(
+        Some(&text),
+        development,
+        None,
+        raiden_extensions::github::pulls::is_repo,
+    )
+    .settings
+    .file_access
+}
+
 pub fn pin_repo(app: &AppHandle, repo: &str, pin: bool) -> Result<Vec<String>, String> {
     let live = live(app)?;
     catch_up(app, &live);
@@ -280,6 +317,7 @@ pub struct View {
     terminals: Vec<crate::terminals::Listed>,
     file: String,
     at_login: AtLogin,
+    file_access: Option<crate::file_access::View>,
 }
 
 #[tauri::command]
@@ -308,6 +346,15 @@ pub async fn settings_view(
         terminals: crate::terminals::listed(),
         file: settings::shown_path(&live.files.settings, &home),
         at_login: crate::login::at_login(live.files.development),
+        file_access: app
+            .try_state::<crate::file_access::FileAccess>()
+            .map(|access| {
+                access.view(|| {
+                    live.file_access
+                        .lock()
+                        .map_or_else(|_| current.file_access.clone(), |chosen| chosen.clone())
+                })
+            }),
     })
 }
 
@@ -688,6 +735,7 @@ pub fn start(app: &AppHandle, development: bool) {
         pull_requests: Mutex::new(current.pull_requests),
         vim: Mutex::new(current.vim),
         terminal: Mutex::new(current.terminal),
+        file_access: Mutex::new(current.file_access.clone()),
         seen: Mutex::new(seen),
     });
     let app = app.clone();
@@ -738,6 +786,17 @@ fn catch_up(app: &AppHandle, live: &Live) {
     }
     if let Ok(mut terminal) = live.terminal.lock() {
         *terminal = wanted.terminal;
+    }
+    if wanted.file_access != current.file_access
+        && let Ok(mut chosen) = live.file_access.lock()
+    {
+        chosen.clone_from(&wanted.file_access);
+        drop(chosen);
+        crate::file_access::follow(
+            app,
+            current.file_access.as_deref(),
+            wanted.file_access.as_deref(),
+        );
     }
     let changes: Vec<Change> = [
         Change {

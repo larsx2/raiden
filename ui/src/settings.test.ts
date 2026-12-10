@@ -32,11 +32,12 @@ const account = (id: Account["id"], signedIn: boolean): Account => ({
 });
 
 describe("settings rows", () => {
-  it("are grouped General, Ask AI and File", () => {
+  it("are grouped General, File search, Ask AI and File", () => {
     expect(
       groupsOf(SETTING_ROWS).map(([group, rows]) => [group, rows.map((row) => row.id)]),
     ).toEqual([
       ["General", ["hotkey", "clipboard", "login", "terminal", "vim"]],
+      ["File search", ["folders"]],
       ["Ask AI", ["ai", "effort", "grammar"]],
       ["File", ["file"]],
     ]);
@@ -50,12 +51,14 @@ describe("settings rows", () => {
       "login",
       "terminal",
       "vim",
+      "folders",
       "ai",
       "effort",
       "grammar",
       "file",
     ]);
     expect(ids("clip")).toEqual(["clipboard"]);
+    expect(ids("icloud")).toEqual(["folders"]);
     expect(ids("hotkey")).toEqual(["hotkey", "clipboard"]);
     expect(ids("ai")).toEqual(["ai", "effort", "grammar"]);
     expect(ids("effort")).toEqual(["effort", "grammar"]);

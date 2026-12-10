@@ -140,6 +140,10 @@ header {
   caret-color: transparent;
 }
 
+#q.bare {
+  caret-color: transparent;
+}
+
 #q.dim::placeholder {
   color: color-mix(in srgb, var(--text-3) 60%, transparent);
 }
@@ -1192,6 +1196,123 @@ header.loading::after {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.set .value .allowed {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ok);
+}
+
+.done {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.access {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 0 80px;
+  text-align: center;
+}
+
+.access .big {
+  width: 40px;
+  height: 40px;
+  margin-bottom: 14px;
+}
+
+.access .lead {
+  margin-bottom: 12px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.access .tell {
+  max-width: 400px;
+  color: var(--text-2);
+  font-size: 12.5px;
+  line-height: 1.5;
+  text-wrap: balance;
+}
+
+.access .tell.next {
+  color: var(--text);
+}
+
+.access .tell.small {
+  max-width: 560px;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+.folders {
+  width: 400px;
+  margin: 14px 0 12px;
+  padding: 4px;
+  border-radius: 12px;
+  background: var(--kbd-bg);
+  box-shadow: inset 0 0 0 0.5px var(--pop-border);
+  text-align: left;
+}
+
+.folders .f {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 32px;
+  padding: 0 10px;
+  font-size: 13.5px;
+}
+
+.folders .f + .f {
+  border-top: 0.5px solid var(--sep);
+}
+
+.folders .f img,
+.folders .fico {
+  flex: none;
+  width: 22px;
+  height: 22px;
+}
+
+.folders .state {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+.folders .state.ok {
+  color: var(--ok);
+}
+
+.folders .state.warn {
+  color: var(--warn);
+}
+
+.folders .f.asking {
+  border-radius: 8px;
+  background: var(--selected);
+}
+
+.folders .f.asking + .f,
+.folders .f + .f.asking {
+  border-top-color: transparent;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -54,7 +54,7 @@ test("Enter opens the file, and ⌘K lists Open, Show in Finder, Copy path, Open
   await page.keyboard.press("Enter");
   await expect
     .poll(() => sent(page, "open_file"))
-    .toEqual([{ command: "open_file", args: { path: AGENTS } }]);
+    .toEqual([{ command: "open_file", args: { path: AGENTS, query: "agents", row: 0 } }]);
 });
 
 test("files come after apps, with the matched letters in bold", async ({ page }) => {
@@ -70,6 +70,28 @@ test("files come after apps, with the matched letters in bold", async ({ page })
   ]);
   await expect(page.locator(".row .title b").nth(2)).toHaveText("notes");
   await expect(page.locator(".row.selected .title")).toHaveText("Notes");
+});
+
+test("files in Desktop, Documents and Downloads get their icons from their kind, never their path", async ({
+  page,
+}) => {
+  await open(page);
+  await page.keyboard.type("invoice");
+  await expect(page.locator(".row .title")).toHaveText([
+    "Invoice-2026-11.pdf",
+    "Invoice template.pages",
+    "invoices",
+    "Q3 invoice totals.numbers",
+    "Ask AI",
+  ]);
+  await expect(page.locator(".row img.icon").first()).toHaveAttribute(
+    "src",
+    "/scenes/icons/file-pdf.png",
+  );
+  const asked = (await sent(page, "icon")).map((call) => String(call.args?.["path"]));
+  const guarded = ["/Users/me/Desktop/", "/Users/me/Documents/", "/Users/me/Downloads/"];
+  expect(asked).toContain("com.adobe.pdf");
+  expect(asked.filter((path) => guarded.some((folder) => path.startsWith(folder)))).toEqual([]);
 });
 
 test("one or two letters search no files", async ({ page }) => {
@@ -110,6 +132,55 @@ test("files arriving late keep the row you moved to, or else the top row", async
   await page.evaluate(() => window.finishFiles?.());
   await expect(page.locator(".row .title")).toHaveText(["Meeting notes", "Ask AI"]);
   await expect(page.locator(".row.selected .title")).toHaveText("Meeting notes");
+});
+
+test("files Spotlight finds join the index's at once, and the row you moved to stays picked", async ({
+  page,
+}) => {
+  await open(page, "&spotlight=wait");
+  await page.keyboard.type("notes");
+  await expect(page.locator(".row .title")).toHaveText(["Notes", "notes.md", "Ask AI"]);
+  await page.keyboard.press("ArrowDown");
+  await expect(page.locator(".row.selected .title")).toHaveText("notes.md");
+  const [quick, rest] = (await sent(page, "files")).slice(-2);
+  expect(quick).toEqual({ command: "files", args: { query: "notes", asked: expect.any(Number) } });
+  expect(rest).toEqual({
+    command: "files",
+    args: { query: "notes", asked: quick?.args?.["asked"], rest: true },
+  });
+  await page.evaluate(() => window.finishFiles?.());
+  await expect(page.locator(".row .title")).toHaveText([
+    "Notes",
+    "Release notes.txt",
+    "Meeting notes",
+    "notes.md",
+    "Ask AI",
+  ]);
+  await expect(page.locator(".row.selected .title")).toHaveText("notes.md");
+});
+
+test("rows Spotlight found stay while the next letter is searched", async ({ page }) => {
+  await open(page, "&spotlight=wait");
+  await page.keyboard.type("note");
+  await page.evaluate(() => window.finishFiles?.());
+  await expect(page.locator(".row .title")).toContainText(["Meeting notes"]);
+  await page.keyboard.type("s");
+  await expect
+    .poll(async () => (await sent(page, "files")).at(-1)?.args)
+    .toEqual({ query: "notes", asked: expect.any(Number), rest: true });
+  await expect(page.locator(".row .title")).toContainText(["Meeting notes"]);
+});
+
+test("no match is not claimed while Spotlight still searches", async ({ page }) => {
+  await open(page, "&spotlight=wait");
+  await page.keyboard.type("meeting");
+  await expect
+    .poll(async () => (await sent(page, "files")).at(-1)?.args)
+    .toEqual({ query: "meeting", asked: expect.any(Number), rest: true });
+  await expect(page.locator(".row .title")).toHaveText(["Ask AI"]);
+  await expect(page.locator(".list .none")).toHaveCount(0);
+  await page.evaluate(() => window.finishFiles?.());
+  await expect(page.locator(".row .title")).toHaveText(["Meeting notes", "Ask AI"]);
 });
 
 test("files that arrive while Clipboard history covers the list show on the way back", async ({

@@ -5,6 +5,7 @@ pub use toml_edit::Value;
 use toml_edit::{Array, DocumentMut, Item};
 
 use crate::ai::{Effort, Provider};
+use crate::protected::Folder;
 use crate::terminals::{self, Terminal};
 
 pub const FILE: &str = "raiden.toml";
@@ -16,13 +17,14 @@ pub const PINNED_REPOS: &str = "pinned_repos";
 pub const PULL_REQUESTS: &str = "pull_requests";
 pub const VIM: &str = "vim";
 pub const TERMINAL: &str = "terminal";
+pub const FILE_ACCESS: &str = "file_access";
 pub const VIEW_ID: &str = "raiden:settings";
 pub const VIEW_TITLE: &str = "Settings";
 pub const FILE_ID: &str = "raiden:settings-file";
 pub const FILE_TITLE: &str = "Open Settings File";
 pub const SPOTLIGHT_HOLDS: &str = "Spotlight holds ⌘Space. Turn off its shortcut in System Settings, Keyboard, Keyboard Shortcuts, Spotlight.";
 pub const ONLY_RAIDEN: &str = "⌘Space can open only Raiden, not Clipboard history";
-const KNOWN: [&str; 8] = [
+const KNOWN: [&str; 9] = [
     HOTKEY,
     CLIPBOARD_HOTKEY,
     AI,
@@ -31,6 +33,7 @@ const KNOWN: [&str; 8] = [
     PULL_REQUESTS,
     VIM,
     TERMINAL,
+    FILE_ACCESS,
 ];
 const MODIFIER_SYMBOLS: [char; 4] = ['⌃', '⌥', '⇧', '⌘'];
 
@@ -195,6 +198,7 @@ pub struct Settings {
     pub pull_requests: bool,
     pub vim: bool,
     pub terminal: Option<Terminal>,
+    pub file_access: Option<Vec<Folder>>,
 }
 
 impl Settings {
@@ -229,6 +233,7 @@ impl Settings {
             pull_requests: false,
             vim: false,
             terminal: None,
+            file_access: None,
         }
     }
 }
@@ -360,6 +365,10 @@ pub fn load(
             }
         },
     };
+    let file_access = match document.get(FILE_ACCESS) {
+        None => defaults.file_access,
+        Some(item) => folders(item, kept.file_access, &mut problems),
+    };
     problems.extend(
         document
             .iter()
@@ -378,9 +387,58 @@ pub fn load(
             pull_requests,
             vim,
             terminal,
+            file_access,
         },
         problems,
     }
+}
+
+fn folders(
+    item: &Item,
+    kept: Option<Vec<Folder>>,
+    problems: &mut Vec<String>,
+) -> Option<Vec<Folder>> {
+    let Some(entries) = item.as_array() else {
+        problems.push(format!(
+            "{FILE_ACCESS} must be a list such as [\"desktop\", \"documents\"]. Raiden keeps {}.",
+            kept.as_deref().map_or_else(
+                || "nothing".to_owned(),
+                |kept| folder_list(kept).to_string()
+            )
+        ));
+        return kept;
+    };
+    let mut chosen = Vec::new();
+    let mut refused = Vec::new();
+    for entry in entries {
+        match entry.as_str().and_then(Folder::from_id) {
+            Some(folder) if !chosen.contains(&folder) => chosen.push(folder),
+            Some(_) => {}
+            None => refused.push(entry.to_string().trim().to_owned()),
+        }
+    }
+    if !refused.is_empty() {
+        problems.push(format!(
+            "{FILE_ACCESS} holds {}, but only {} name folders, so Raiden leaves {} out.",
+            refused.join(", "),
+            Folder::ALL
+                .iter()
+                .map(|folder| format!("\"{}\"", folder.id()))
+                .collect::<Vec<_>>()
+                .join(", "),
+            if refused.len() == 1 { "it" } else { "them" }
+        ));
+    }
+    Some(chosen)
+}
+
+/// ```
+/// use raiden_core::protected::Folder;
+/// use raiden_core::settings::folder_list;
+/// assert_eq!(folder_list(&[Folder::Desktop, Folder::IcloudDrive]).to_string(), "[\"desktop\", \"icloud_drive\"]");
+/// ```
+pub fn folder_list(folders: &[Folder]) -> Value {
+    Value::Array(folders.iter().map(|folder| folder.id()).collect::<Array>())
 }
 
 fn pinned(
@@ -603,6 +661,11 @@ pub fn starter(development: bool) -> String {
          # Vim keys: Esc switches to Normal, where j and k move and letters stop typing.\n\
          # i, a or / goes back to typing.\n\
          # vim = false\n\
+         \n\
+         # The folders macOS guards that Raiden searches itself: \"desktop\", \"documents\", \"downloads\"\n\
+         # and \"icloud_drive\". Spotlight searches the others. File search offers to set this up, and\n\
+         # [] means Not now.\n\
+         # file_access = []\n\
          \n\
          # Repositories offered as quick filters in Pull Requests, such as [\"owner/repo\"].\n\
          # pinned_repos = []\n\
@@ -996,6 +1059,78 @@ mod tests {
             load(Some("pinned_repos = []\npull_requests = true"), false, None)
                 .problems
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn file_access_is_unasked_when_left_out_and_not_now_when_empty() {
+        assert_eq!(load(None, false, None).settings.file_access, None);
+        assert_eq!(
+            load(Some(&starter(false)), false, None)
+                .settings
+                .file_access,
+            None
+        );
+        let not_now = load(Some("file_access = []"), false, None);
+        assert_eq!(not_now.settings.file_access, Some(Vec::new()));
+        assert!(not_now.problems.is_empty());
+        let chosen = load(
+            Some("file_access = [\"desktop\", \"icloud_drive\", \"desktop\"]"),
+            false,
+            None,
+        );
+        assert_eq!(
+            chosen.settings.file_access,
+            Some(vec![Folder::Desktop, Folder::IcloudDrive])
+        );
+        assert!(chosen.problems.is_empty());
+    }
+
+    #[test]
+    fn unknown_folders_in_file_access_are_left_out_and_a_bad_value_keeps_the_one_in_use() {
+        let loaded = load(
+            Some("file_access = [\"documents\", \"Pictures\"]"),
+            false,
+            None,
+        );
+        assert_eq!(loaded.settings.file_access, Some(vec![Folder::Documents]));
+        assert_eq!(
+            loaded.problems,
+            [
+                "file_access holds \"Pictures\", but only \"desktop\", \"documents\", \"downloads\", \"icloud_drive\" name folders, so Raiden leaves it out."
+            ]
+        );
+        let previous = Settings {
+            file_access: Some(vec![Folder::Downloads]),
+            ..Settings::defaults(false)
+        };
+        let kept = load(Some("file_access = true"), false, Some(&previous));
+        assert_eq!(kept.settings.file_access, Some(vec![Folder::Downloads]));
+        assert_eq!(
+            kept.problems,
+            [
+                "file_access must be a list such as [\"desktop\", \"documents\"]. Raiden keeps [\"downloads\"]."
+            ]
+        );
+        let unasked = load(Some("file_access = \"all\""), false, None);
+        assert_eq!(unasked.settings.file_access, None);
+    }
+
+    #[test]
+    fn allowing_folders_writes_the_list_and_keeps_every_comment() {
+        let starter = starter(false);
+        let written =
+            set(&starter, FILE_ACCESS, folder_list(&[Folder::Desktop])).expect("valid TOML");
+        let written = set(
+            &written,
+            FILE_ACCESS,
+            folder_list(&[Folder::Desktop, Folder::Documents]),
+        )
+        .expect("valid TOML");
+        keeps_comments(&starter, &written);
+        assert_eq!(
+            load(Some(&written), false, None).settings.file_access,
+            Some(vec![Folder::Desktop, Folder::Documents])
         );
     }
 

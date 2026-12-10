@@ -38,11 +38,23 @@ fn name(pid: libc::pid_t) -> String {
         .unwrap_or_default()
 }
 
-fn footprint(pid: libc::pid_t) -> Option<u64> {
-    let mut info = MaybeUninit::<libc::rusage_info_v2>::zeroed();
+fn usage(pid: libc::pid_t) -> Option<libc::rusage_info_v4> {
+    let mut info = MaybeUninit::<libc::rusage_info_v4>::zeroed();
     let result =
-        unsafe { libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V2, info.as_mut_ptr().cast()) };
-    (result == 0).then(|| unsafe { info.assume_init() }.ri_phys_footprint)
+        unsafe { libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V4, info.as_mut_ptr().cast()) };
+    (result == 0).then(|| unsafe { info.assume_init() })
+}
+
+fn footprint(pid: libc::pid_t) -> Option<u64> {
+    usage(pid).map(|usage| usage.ri_phys_footprint)
+}
+
+pub fn own_footprint() -> Option<u64> {
+    footprint(unsafe { libc::getpid() })
+}
+
+pub fn own_peak() -> Option<u64> {
+    usage(unsafe { libc::getpid() }).map(|usage| usage.ri_lifetime_max_phys_footprint)
 }
 
 pub fn idle(app_name: &str) -> Option<Memory> {

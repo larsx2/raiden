@@ -44,7 +44,8 @@ leaving the keyboard.
 ## What it does
 
 - **Search.** Apps, settings, Raiden's own commands and, from 3 letters on, files in your home
-  folder through Spotlight's index. Results learn from what you pick.
+  folder. Raiden keeps its own index of file names, so a new file shows within a second, and asks
+  Spotlight about folders it can't read. Results learn from what you pick.
 - **Ask AI.** Press <kbd>Tab</kbd> to turn what you typed into a question. Raiden answers as a chat,
   with colored code blocks and follow-ups. Nothing from your screen goes with your question. Paste
   the answer straight back into the app you came from.
@@ -167,6 +168,7 @@ Keyboard → Keyboard Shortcuts → Spotlight**, then set `hotkey = "⌘Space"` 
 | <kbd>⌘,</kbd> | Settings |
 | <kbd>⌃⌥V</kbd> | Clipboard history |
 | <kbd>⌘⇧T</kbd> | Open the selected folder, or a file's folder, in your terminal |
+| <kbd>⌘⇧F</kbd> | Let Raiden search Desktop, Documents, Downloads and iCloud Drive |
 | <kbd>⌘⇧E</kbd> | Expand or shrink the window |
 | <kbd>↑</kbd> <kbd>↓</kbd>, <kbd>⌃N</kbd> <kbd>⌃P</kbd>, <kbd>⌃J</kbd> <kbd>⌃K</kbd> | Move through the list |
 | <kbd>Esc</kbd> | Clear what you typed, go back, then close |
@@ -226,7 +228,10 @@ it had.
   change something, and lists nothing until you press Continue.
 - **No images from the internet.** Raiden's screens load nothing remote. Your GitHub avatar is
   fetched once a week with `curl` and kept on your Mac.
-- **Your data stays local.** Clipboard history, answers and caches live in
+- **File names only, and only where you allow.** Raiden indexes file names, never what's inside.
+  It doesn't open Desktop, Documents, Downloads or iCloud Drive until you allow them with
+  <kbd>⌘⇧F</kbd>, so macOS never asks on its own.
+- **Your data stays local.** Clipboard history, the file index, answers and caches live in
   `~/Library/Application Support/raiden`, readable only by you.
 
 ## Update and uninstall
@@ -286,7 +291,9 @@ settings, answers), with no macOS code, so it tests anywhere. Search runs as Web
 `core/`. Optional features such as Pull Requests live in `extensions/`, one folder each.
 
 `raiden probe speed` reports how fast the installed Raiden opens, responds to keys and scrolls, and
-how much memory it uses at rest, against its limits.
+how much memory it uses at rest, against its limits. `raiden probe files` does the same for file
+search: how fast it answers, how soon a new file shows, how much it uses at rest, and whether the
+index matches the disk.
 
 ## Contributing
 

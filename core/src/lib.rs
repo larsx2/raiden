@@ -9,7 +9,11 @@ pub mod files;
 pub mod folders;
 pub mod login;
 pub mod moving;
+#[cfg(unix)]
+pub mod names;
 pub mod probe;
+pub mod protected;
+pub mod reads;
 pub mod search;
 pub mod settings;
 pub mod speed;

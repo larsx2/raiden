@@ -137,6 +137,8 @@ test.describe("the rows", () => {
       "Open at login",
       "Terminal",
       "Vim keys",
+      "File search",
+      "Desktop, Documents and Downloads",
       "Ask AI",
       "Answers come from",
       "Effort",
@@ -176,6 +178,11 @@ test.describe("the rows", () => {
     await page.keyboard.press("ArrowDown");
     await expect(footer).toContainText("Turn on Vim keys");
     await page.keyboard.press("ArrowDown");
+    await expect(page.locator(".set.selected .name")).toHaveText(
+      "Desktop, Documents and Downloads",
+    );
+    await expect(footer).toBeHidden();
+    await page.keyboard.press("ArrowDown");
     await expect(footer).toContainText("Use ChatGPT");
     await page.keyboard.press("ArrowDown");
     await expect(footer).toContainText("Change effort to Medium");
@@ -186,7 +193,7 @@ test.describe("the rows", () => {
     await expect(footer).toContainText("Open settings file");
     await page.keyboard.press("ArrowDown");
     await expect(page.locator(".set.selected .name")).toHaveText("Settings file");
-    for (const _ of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]) {
+    for (const _ of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]) {
       await page.keyboard.press("ArrowUp");
     }
     await expect(page.locator(".set.selected .name")).toHaveText("Hotkey");
@@ -234,7 +241,7 @@ test.describe("the rows", () => {
 
   test("⌘K lists the selected row's action first, and Enter runs it", async ({ page }) => {
     await openSettings(page);
-    for (let step = 0; step < 5; step++) {
+    for (let step = 0; step < 6; step++) {
       await page.keyboard.press("ArrowDown");
     }
     await page.keyboard.press("Meta+k");
