@@ -1812,7 +1812,7 @@ mod tests {
         assert!(!watch.due());
         assert!(!due(swept_at(&watch.saved_to), SystemTime::now(), 12));
         let (saved, _) = Names::read(BufReader::new(File::open(&watch.saved_to).unwrap())).unwrap();
-        assert!(saved.search("missed", 10, &[]).is_empty());
+        assert!(saved.search_readable("missed", 10, &[]).is_empty());
     }
 
     #[test]
@@ -2543,7 +2543,7 @@ mod tests {
         scratch.file("Documents/b.txt");
         write(&Names::build(&home), &stamp, &saved).unwrap();
         let (names, _) = read(&saved, &home, "A", u64::MAX).unwrap();
-        assert_eq!(names.search("b.txt", 10, &[]).len(), 1);
+        assert_eq!(names.search_readable("b.txt", 10, &[]).len(), 1);
         let left: Vec<_> = std::fs::read_dir(scratch.state())
             .unwrap()
             .filter_map(Result::ok)
