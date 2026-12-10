@@ -371,38 +371,30 @@ pub fn search<T>(
         Err(next) => return Outcome::Replaced(next),
     };
     let from_index = ask_spotlight.first().is_none_or(|first| first != home);
-    let shape = |path: &str| shapes.get(path).copied().unwrap_or(Shape::Folder);
-    if part == Part::First || ask_spotlight.is_empty() {
-        return Outcome::Done(Answer {
-            more: !dated || !ask_spotlight.is_empty(),
-            ..answer(files::ranked(found, text, home, lifts, shape), false)
-        });
-    }
+    let asks = part == Part::Whole && !ask_spotlight.is_empty();
     let values = unsafe { [kMDItemLastUsedDate, kMDItemContentType] };
-    let Some(query) = Query::new(&spotlight, &ask_spotlight, files::GATHERED, &values) else {
-        return Outcome::Done(answer(
-            files::ranked(found, text, home, lifts, shape),
-            false,
-        ));
-    };
-    if !query.start(0) {
-        let rows = files::ranked(found, text, home, lifts, shape);
-        let off = rows.is_empty() && !from_index && !index_on();
-        return Outcome::Done(answer(rows, off));
+    let mut asked = false;
+    if asks && let Some(query) = Query::new(&spotlight, &ask_spotlight, files::GATHERED, &values) {
+        asked = true;
+        if query.start(0) {
+            let mut replaced = None;
+            let finished = wait_for(&query, || {
+                replaced = newer();
+                replaced.as_ref().map(|_| ())
+            });
+            if let (false, Some(next)) = (finished, replaced) {
+                return Outcome::Replaced(next);
+            }
+            found.extend(query.found());
+        }
     }
-    let mut replaced = None;
-    let finished = wait_for(&query, || {
-        replaced = newer();
-        replaced.as_ref().map(|_| ())
-    });
-    if let (false, Some(next)) = (finished, replaced) {
-        return Outcome::Replaced(next);
-    }
-    found.extend(query.found());
-    drop(query);
+    let shape = |path: &str| shapes.get(path).copied().unwrap_or(Shape::Folder);
     let rows = files::ranked(found, text, home, lifts, shape);
-    let off = rows.is_empty() && !from_index && !index_on();
-    Outcome::Done(answer(rows, off))
+    let off = asked && rows.is_empty() && !from_index && !index_on();
+    Outcome::Done(Answer {
+        more: !asks && (!dated || !ask_spotlight.is_empty()),
+        ..answer(rows, off)
+    })
 }
 
 struct Request {
