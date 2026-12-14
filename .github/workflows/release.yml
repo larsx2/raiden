@@ -79,7 +79,7 @@ jobs:
           exit 1
 
   build:
-    needs: release-check
+    if: (github.event_name == 'push' && github.ref_type == 'tag') || github.ref == 'refs/heads/main'
     runs-on: macos-15
     timeout-minutes: 60
     steps:
@@ -110,7 +110,7 @@ jobs:
           retention-days: 7
 
   sign:
-    needs: build
+    needs: [release-check, build]
     runs-on: macos-15
     timeout-minutes: 150
     environment: release
