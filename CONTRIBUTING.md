@@ -32,9 +32,9 @@ mise run setup
   rename or move goes in its own pull request.
 - **Stay current.** Rebase on `main` instead of merging it in:
   `git fetch origin main && git rebase origin/main`.
-- **Check it.** `mise run lint` and `mise run test` must pass. The pre-push hook runs both, so a push
-  that fails them never leaves your Mac. `mise run test` includes the screens' behavior tests in
-  WebKit.
+- **Check it.** `mise run lint` and `mise run test` must pass. The pre-push hook runs both, so a
+  push that fails them never leaves your Mac. A push of tags alone skips the hook. `mise run test`
+  includes the screens' behavior tests in WebKit.
 - **Try it.** `mise run dev` runs a development copy beside the installed Raiden, on ⌥⇧Space.
 
 ## Write code
@@ -170,20 +170,20 @@ Leave out the scope for changes to the whole repository.
 ## Releases
 
 Pushing a version tag starts the `release` workflow. One job checks that CI passed on `main` for the
-tagged commit, waiting for it if it is still running, and another builds Raiden.app. Neither holds
-any secrets. A third job, which runs no build code, signs the app with the Developer ID certificate,
-has Apple notarize the app and its disk image, and publishes `Raiden-arm64.dmg` and its SHA-256
-checksum as a GitHub release. It publishes only a release it made itself, holding exactly the files
-it built, and only if GitHub locks the release once it is published. Otherwise it deletes the
-release and fails, and since a locked release's version can't be used again, a release caught this
-way needs a new version number. Turn on "Enable release immutability" in Settings, General, Releases
-before the first tag. Collaborators can still edit a release's notes. A last job, which runs even
-when an earlier one fails or is cancelled, deletes any release on the tag that the workflow didn't
-make and check. Only a force-cancelled run skips it, and a re-run only reports a release it didn't
-make, so check who published it. GitHub can't publish a release only if its files are unchanged, so
-a file a collaborator swaps into the draft in the moment before it is published stays up until the
-workflow deletes it, seconds later. The notes list the `feat` and `fix` commits since the previous
-release.
+tagged commit, waiting for it if it is still running, and another builds Raiden.app at the same
+time. Neither holds any secrets. A third job, which runs no build code and starts only once both
+pass, signs the app with the Developer ID certificate, has Apple notarize the app and its disk
+image, and publishes `Raiden-arm64.dmg` and its SHA-256 checksum as a GitHub release. It publishes
+only a release it made itself, holding exactly the files it built, and only if GitHub locks the
+release once it is published. Otherwise it deletes the release and fails, and since a locked
+release's version can't be used again, a release caught this way needs a new version number. Turn on
+"Enable release immutability" in Settings, General, Releases before the first tag. Collaborators can
+still edit a release's notes. A last job, which runs even when an earlier one fails or is cancelled,
+deletes any release on the tag that the workflow didn't make and check. Only a force-cancelled run
+skips it, and a re-run only reports a release it didn't make, so check who published it. GitHub
+can't publish a release only if its files are unchanged, so a file a collaborator swaps into the
+draft in the moment before it is published stays up until the workflow deletes it, seconds later.
+The notes list the `feat` and `fix` commits since the previous release.
 
 To release:
 
@@ -192,9 +192,10 @@ To release:
 3. Tag the merged commit and push the tag:
    `git fetch origin main && git tag -a v0.2.0 -m "Raiden 0.2.0" origin/main && git push origin v0.2.0`.
 
-A tag must be on `main` and match the version in `Cargo.toml`, or the workflow stops. A tag with a
-hyphen, such as `v0.2.0-beta.1`, makes a prerelease. Running the workflow by hand on `main` from
-the Actions tab builds, signs and notarizes without publishing, and keeps the download for 7 days.
+A tag must be on `main` and match the version in `Cargo.toml`, or nothing is signed or published. A
+tag with a hyphen, such as `v0.2.0-beta.1`, makes a prerelease. Running the workflow by hand on
+`main` from the Actions tab builds, signs and notarizes without publishing, and keeps the download
+for 7 days.
 
 ### Signing set-up
 
