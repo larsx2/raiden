@@ -8,6 +8,8 @@ use raiden_core::apps::App;
 use raiden_core::{search, usage};
 use tauri::{AppHandle, State};
 
+use crate::actions::Open;
+
 pub struct Usage(pub PathBuf);
 
 #[derive(serde::Serialize)]
@@ -90,7 +92,8 @@ pub async fn open(
             Some(NSURL::fileURLWithPath(&target))
         }
     };
-    if !crate::actions::open_url(&app, url)? {
+    let how = if setting { Open::Url } else { Open::App };
+    if !crate::actions::open_url(&app, how, url).await? {
         return Err(format!("macOS did not open {path}."));
     }
     record(

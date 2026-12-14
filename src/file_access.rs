@@ -314,7 +314,7 @@ pub fn count_file_offer(access: State<'_, FileAccess>) -> Result<(), String> {
 #[tauri::command]
 pub async fn open_files_and_folders(app: AppHandle) -> Result<(), String> {
     let settings = || NSURL::URLWithString(&NSString::from_str(protected::FILES_AND_FOLDERS));
-    if crate::actions::open_url(&app, settings)? {
+    if crate::actions::open_url(&app, crate::actions::Open::Url, settings).await? {
         Ok(())
     } else {
         Err("macOS did not open System Settings.".to_owned())

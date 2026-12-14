@@ -1,9 +1,13 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString, NSWorkspace};
-use objc2_foundation::{NSArray, NSString, NSURL};
+use objc2_app_kit::{
+    NSPasteboard, NSPasteboardTypeString, NSRunningApplication, NSWorkspace,
+    NSWorkspaceOpenConfiguration,
+};
+use objc2_foundation::{NSArray, NSError, NSString, NSURL};
 use tauri::{AppHandle, State};
 
 use crate::files::Files;
@@ -59,25 +63,61 @@ fn is_web(url: &NSURL) -> bool {
 pub async fn open_link(app: AppHandle, url: String) -> Result<(), String> {
     let link = web_link(&url)?.to_owned();
     let web = move || NSURL::URLWithString(&NSString::from_str(&link)).filter(|url| is_web(url));
-    if open_url(&app, web)? {
+    if open_url(&app, Open::Url, web).await? {
         Ok(())
     } else {
         Err(format!("macOS did not open {url}."))
     }
 }
 
-pub fn open_url(
+#[derive(Clone, Copy)]
+pub enum Open {
+    App,
+    Url,
+}
+
+fn start_opening(url: &NSURL, how: Open, done: impl FnOnce(bool) + Send + 'static) {
+    let done = std::sync::Mutex::new(Some(done));
+    let finished = RcBlock::new(move |_: *mut NSRunningApplication, error: *mut NSError| {
+        let done = done
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(done) = done {
+            done(error.is_null());
+        }
+    });
+    let workspace = NSWorkspace::sharedWorkspace();
+    let configuration = NSWorkspaceOpenConfiguration::configuration();
+    match how {
+        Open::App => workspace.openApplicationAtURL_configuration_completionHandler(
+            url,
+            &configuration,
+            Some(&finished),
+        ),
+        Open::Url => {
+            workspace.openURL_configuration_completionHandler(url, &configuration, Some(&finished));
+        }
+    }
+}
+
+pub async fn open_url(
     app: &AppHandle,
+    how: Open,
     url: impl FnOnce() -> Option<Retained<NSURL>> + Send + 'static,
 ) -> Result<bool, String> {
     crate::hide_panel(app);
-    let (sender, receiver) = std::sync::mpsc::channel();
-    app.run_on_main_thread(move || {
-        let opened = url().is_some_and(|url| NSWorkspace::sharedWorkspace().openURL(&url));
-        let _ = sender.send(opened);
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    app.run_on_main_thread(move || match url() {
+        Some(url) => start_opening(&url, how, move |opened| {
+            let _ = sender.send(opened);
+        }),
+        None => {
+            let _ = sender.send(false);
+        }
     })
     .map_err(|error| error.to_string())?;
-    Ok(receiver.recv_timeout(std::time::Duration::from_secs(5)) == Ok(true))
+    Ok(receiver.await == Ok(true))
 }
 
 fn is_app_folder(path: &str) -> bool {
@@ -115,21 +155,13 @@ pub async fn open_file(
             "Raiden opens only files that file search found, and {path} is not one."
         ));
     }
-    crate::hide_panel(&app);
     let target = path.clone();
-    let (sender, receiver) = tokio::sync::oneshot::channel();
-    app.run_on_main_thread(move || {
-        let url = NSURL::fileURLWithPath(&NSString::from_str(&target));
-        let _ = sender.send(NSWorkspace::sharedWorkspace().openURL(&url));
-    })
-    .map_err(|error| error.to_string())?;
-    match tokio::time::timeout(std::time::Duration::from_secs(5), receiver).await {
-        Ok(Ok(true)) => {
-            files.picked(&path, query, row);
-            Ok(())
-        }
-        _ => Err(format!("macOS did not open {path}.")),
+    let file = move || Some(NSURL::fileURLWithPath(&NSString::from_str(&target)));
+    if !open_url(&app, Open::Url, file).await? {
+        return Err(format!("macOS did not open {path}."));
     }
+    files.picked(&path, query, row);
+    Ok(())
 }
 
 #[tauri::command]
@@ -174,7 +206,79 @@ pub fn open_in_editor(file: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_app_folder, is_found_file, is_found_under, web_link};
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::path::{Path, PathBuf};
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    use objc2_foundation::{NSString, NSURL};
+
+    use crate::scratch::Scratch;
+
+    use super::{Open, is_app_folder, is_found_file, is_found_under, start_opening, web_link};
+
+    const STARTS_IN: Duration = Duration::from_secs(2);
+    const LSREGISTER: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
+
+    fn slow_app(folder: &Path) -> PathBuf {
+        let bundle = folder.join("Slow.app");
+        let contents = bundle.join("Contents");
+        std::fs::create_dir_all(contents.join("MacOS")).unwrap();
+        std::fs::write(
+            contents.join("Info.plist"),
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>Slow</string>
+<key>CFBundleIdentifier</key><string>test.raiden.slow</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>LSUIElement</key><true/>
+</dict></plist>"#,
+        )
+        .unwrap();
+        let program = contents.join("MacOS/Slow");
+        std::fs::write(
+            &program,
+            format!("#!/bin/sh\nsleep {}\n", STARTS_IN.as_secs()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        bundle
+    }
+
+    struct Registered(PathBuf);
+
+    impl Drop for Registered {
+        fn drop(&mut self) {
+            let _ = std::process::Command::new(LSREGISTER)
+                .arg("-u")
+                .arg(&self.0)
+                .status();
+        }
+    }
+
+    fn open(path: &Path, how: Open) -> (Duration, bool) {
+        let url = NSURL::fileURLWithPath(&NSString::from_str(path.to_str().unwrap()));
+        let (sender, receiver) = mpsc::channel();
+        let asked = Instant::now();
+        start_opening(&url, how, move |opened| sender.send(opened).unwrap());
+        let returned = asked.elapsed();
+        (returned, receiver.recv_timeout(STARTS_IN * 5).unwrap())
+    }
+
+    #[test]
+    fn opening_never_waits_for_the_app_to_start() {
+        let scratch = Scratch::new("slow-app");
+        let app = Registered(slow_app(&scratch.0));
+        let opened = [Open::App, Open::Url].map(|how| open(&app.0, how));
+        let missing = [Open::App, Open::Url].map(|how| open(&scratch.0.join("Missing.app"), how));
+        for (returned, worked) in opened {
+            assert!(worked);
+            assert!(returned < STARTS_IN / 4, "waited {returned:?} for the app");
+        }
+        for (_, worked) in missing {
+            assert!(!worked);
+        }
+    }
 
     #[test]
     fn opens_only_web_links() {
