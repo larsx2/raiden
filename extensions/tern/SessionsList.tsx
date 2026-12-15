@@ -1,5 +1,6 @@
 import { For, Index, Match, Show, Switch, createEffect, type JSX } from "solid-js";
-import { extraOf, markOf, programOf, titleOf, type Line, type Sessions } from "./sessions";
+import { AgentMark } from "./AgentMark";
+import { extraOf, programOf, titleOf, type Line, type Sessions } from "./sessions";
 import { TernMark } from "./TernMark";
 
 function Running(props: { line: Line }): JSX.Element {
@@ -141,9 +142,7 @@ export function SessionsList(props: {
                           onMouseDown={(event) => event.preventDefault()}
                           onClick={() => props.onPick(at)}
                         >
-                          <span class={`tn-mark ${line().tab.agent}`} title={programOf(line().tab)}>
-                            {markOf(line().tab)}
-                          </span>
+                          <AgentMark tab={line().tab} />
                           <span class="tn-name">{titleOf(line().tab)}</span>
                           <Show when={extra()}>
                             <span class="tn-extra">{extra()}</span>

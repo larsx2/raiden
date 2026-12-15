@@ -67,20 +67,15 @@
   color: var(--text-2);
 }
 
-.tn-mark.claude {
-  background: #d97757;
-  color: #fff;
+.tn-mark.brand {
+  background: var(--bg);
+  box-shadow: inset 0 0 0 0.5px var(--pop-border);
 }
 
-.tn-mark.omp {
-  background: #2f6fde;
-  color: #fff;
-}
-
-.tn-mark.codex,
-.tn-mark.opencode {
-  background: #3a3a3c;
-  color: #fff;
+.tn-mark.brand svg {
+  width: 62%;
+  height: 62%;
+  fill: var(--fg);
 }
 
 .tn-name {

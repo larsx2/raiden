@@ -53,7 +53,8 @@ test("lists each tab under its Tern session, with the chosen tab's last screen",
     "notes.md",
     "Polish the beacon landing page",
   ]);
-  await expect(page.locator(".tn-row .tn-mark")).toHaveText(["✳", "π", "$", "◎", "n", "◇"]);
+  await expect(page.locator(".tn-row .tn-mark")).toHaveText(["", "π", "$", "", "n", "◇"]);
+  await expect(page.locator(".tn-row .tn-mark.brand svg")).toHaveCount(2);
   await expect(page.locator(".tn-row .tn-extra")).toHaveText(["lighthouse", "Notes"]);
   await expect(page.locator(".tn-row.selected .tn-name")).toHaveText("Explain the tide tables");
   await expect(page.locator(".tn-title")).toHaveText("Explain the tide tables");
