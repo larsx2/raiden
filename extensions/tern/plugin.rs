@@ -232,7 +232,7 @@ fn show_herdr(program: &Path, session: &str, pane: &str) -> Result<(), String> {
             return go_rex(&rex, &tab.window, &tab.id);
         }
     }
-    if let Some(app) = herdr_host(program) {
+    if let Some(app) = herdr_host(program, session) {
         return run(Path::new(OPEN), &owned(&["-a", &app]), OPEN_LIMIT)
             .map(drop)
             .map_err(|_| "Raiden could not bring Herdr's terminal forward.".to_owned());
@@ -240,7 +240,7 @@ fn show_herdr(program: &Path, session: &str, pane: &str) -> Result<(), String> {
     open_herdr_in_tern(program, session, pane)
 }
 
-fn herdr_host(program: &Path) -> Option<String> {
+fn herdr_host(program: &Path, session: &str) -> Option<String> {
     let processes = run(
         Path::new(PS),
         &owned(&["-axo", "pid=,ppid=,uid=,args="]),
@@ -248,15 +248,20 @@ fn herdr_host(program: &Path) -> Option<String> {
     )
     .ok()?;
     let uid = unsafe { libc::getuid() };
-    let applications = [PathBuf::from("/Applications"), home().join("Applications")];
+    let applications = [
+        PathBuf::from("/Applications"),
+        PathBuf::from("/System/Applications"),
+        home().join("Applications"),
+    ];
     let installed = |bundle: &str| {
         let bundle = Path::new(bundle);
         bundle.is_dir()
             && bundle
-                .parent()
-                .is_some_and(|folder| applications.iter().any(|allowed| allowed == folder))
+                .components()
+                .all(|part| matches!(part, std::path::Component::RootDir | std::path::Component::Normal(_)))
+            && applications.iter().any(|allowed| bundle.starts_with(allowed))
     };
-    herdr::host_app(&processes, program, uid, installed)
+    herdr::host_app(&processes, program, session, uid, installed)
 }
 
 fn open_herdr_in_tern(program: &Path, session: &str, pane: &str) -> Result<(), String> {
@@ -453,11 +458,16 @@ fn new_tab_arguments(group: &Group, tab: &Tab) -> Vec<String> {
 }
 
 
-fn bring_forward(tern: &App) -> Result<(), String> {
-    let app = tern.app.to_string_lossy();
+fn bring_forward(found: &App) -> Result<(), String> {
+    let app = found.app.to_string_lossy();
+    let name = found
+        .app
+        .file_stem()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
     run(Path::new(OPEN), &owned(&["-a", &app]), OPEN_LIMIT)
         .map(drop)
-        .map_err(|_| "Raiden could not bring Tern forward.".to_owned())
+        .map_err(|_| format!("Raiden could not bring {name} forward."))
 }
 
 fn read_all(known: &Known) -> Result<SessionsView, String> {

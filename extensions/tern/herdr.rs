@@ -332,38 +332,49 @@ pub fn open_tab(
 pub fn host_app(
     processes: &str,
     server: &Path,
+    session: &str,
     uid: u32,
     installed: impl Fn(&str) -> bool,
 ) -> Option<String> {
-    let table: Vec<(u32, u32, u32, Vec<&str>)> = processes
-        .lines()
-        .filter_map(|line| {
-            let mut parts = line.split_whitespace();
-            let pid = parts.next()?.parse().ok()?;
-            let parent = parts.next()?.parse().ok()?;
-            let owner = parts.next()?.parse().ok()?;
-            Some((pid, parent, owner, parts.collect()))
-        })
-        .collect();
+    let table: Vec<(u32, u32, u32, &str)> = processes.lines().filter_map(process_row).collect();
     let program = server.to_string_lossy();
-    let client = table.iter().find(|(_, _, owner, words)| {
-        *owner == uid
-            && words
-                .first()
-                .is_some_and(|first| *first == program || *first == "herdr")
-            && words.get(1) != Some(&"server")
-    })?;
-    let mut parent = client.1;
-    for _ in 0..16 {
-        let (_, next, _, words) = table.iter().find(|(pid, _, _, _)| *pid == parent)?;
-        let first = words.first().copied().unwrap_or_default();
-        if let Some(at) = first.find(".app/Contents/MacOS/") {
-            let bundle = &first[..at + 4];
-            return (bundle.starts_with('/') && installed(bundle)).then(|| bundle.to_owned());
-        }
-        parent = *next;
-    }
-    None
+    let attached = |args: &str| {
+        let words: Vec<&str> = args.split_whitespace().collect();
+        let rest = match words.split_first() {
+            Some((first, rest)) if *first == program || *first == "herdr" => rest,
+            _ => return false,
+        };
+        rest == ["--session", session] || (rest.is_empty() && session == "default")
+    };
+    table
+        .iter()
+        .filter(|(_, _, owner, args)| *owner == uid && attached(args))
+        .find_map(|client| {
+            let mut parent = client.1;
+            for _ in 0..16 {
+                let (_, next, _, args) = table.iter().find(|(pid, _, _, _)| *pid == parent)?;
+                if let Some(at) = args.find(".app/Contents/MacOS/") {
+                    let bundle = &args[..at + 4];
+                    if bundle.starts_with('/') && installed(bundle) {
+                        return Some(bundle.to_owned());
+                    }
+                }
+                parent = *next;
+            }
+            None
+        })
+}
+
+fn process_row(line: &str) -> Option<(u32, u32, u32, &str)> {
+    let (pid, rest) = next_field(line);
+    let (parent, rest) = next_field(rest);
+    let (owner, rest) = next_field(rest);
+    Some((pid.parse().ok()?, parent.parse().ok()?, owner.parse().ok()?, rest.trim()))
+}
+
+fn next_field(text: &str) -> (&str, &str) {
+    let text = text.trim_start();
+    text.split_at(text.find(char::is_whitespace).unwrap_or(text.len()))
 }
 
 pub fn attach_command(program: &Path, session: &str) -> Vec<String> {

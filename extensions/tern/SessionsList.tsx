@@ -74,7 +74,7 @@ export function SessionsList(props: {
   };
   const closedText = () =>
     sessions().scope() === "herdr"
-      ? "Start herdr in a terminal and its sessions show up here."
+      ? "Start Herdr in a terminal and its sessions show up here."
       : "Press Enter to open it. Your sessions come back as you left them.";
   let pointer: string | undefined;
 
@@ -130,6 +130,11 @@ export function SessionsList(props: {
             <kbd>{sessions().scopes().length}</kbd>
           </span>
         </div>
+      </Show>
+      <Show when={sessions().scope() === "all"}>
+        <For each={(sessions().views() ?? []).filter((view) => view.problem)}>
+          {(view) => <div class="tn-warn">{view.problem}</div>}
+        </For>
       </Show>
       <Switch>
         <Match when={sessions().view()?.problem}>

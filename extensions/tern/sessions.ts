@@ -201,9 +201,10 @@ export function createSessions(options: Pick<Frame, "call" | "copyText">) {
     const before = selectedLine();
     const was = at();
     batch(() => {
-      const merged = (views() ?? []).map(
-        (old) => next.find((found) => found.terminal === old.terminal) ?? old,
-      );
+      const merged = (views() ?? []).map((old) => {
+        const found = next.find((view) => view.terminal === old.terminal);
+        return !found || (found.problem && !old.problem) ? old : found;
+      });
       const all = views() ? merged : next;
       setViews(all);
       const shown = scope() ?? firstShown(all, wanted);

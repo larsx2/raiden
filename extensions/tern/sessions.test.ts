@@ -303,6 +303,39 @@ describe("the screen", () => {
     sessions.hide();
   });
 
+  it("keeps a terminal's list when a later read of it fails", async () => {
+    let views = 0;
+    const sessions = createRoot(() =>
+      createSessions({
+        call: (async (command: string) => {
+          if (command !== "view") {
+            return [];
+          }
+          views++;
+          return views === 1
+            ? asViews({ state: "open", groups: GROUPS })
+            : [
+                {
+                  terminal: "tern",
+                  state: "closed",
+                  groups: [],
+                  problem: "Tern did not answer. Raiden will try again.",
+                },
+              ];
+        }) as never,
+        copyText: async () => {},
+      }),
+    );
+    await sessions.show();
+    sessions.move(1);
+    vi.advanceTimersByTime(REFRESH_MS);
+    await settle();
+    expect(views).toBe(2);
+    expect(sessions.view()?.problem).toBeNull();
+    expect(sessions.selectedLine()?.tab.id).toBe("112");
+    sessions.hide();
+  });
+
   it("ignores a read that answers after Sessions was left", async () => {
     let answer: ((view: TerminalView[]) => void) | undefined;
     const sessions = createRoot(() =>

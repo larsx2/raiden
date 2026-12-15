@@ -392,23 +392,34 @@ fn finds_the_app_a_herdr_window_of_yours_runs_in() {
     let installed = |bundle: &str| bundle.starts_with("/Applications/");
     let processes = "  101     1   501 /opt/homebrew/bin/herdr server\n  200     1   501 /Applications/Ghostling.app/Contents/MacOS/ghostling\n  201   200     0 /usr/bin/login -flp robin\n  202   201   501 -zsh\n  203   202   501 /opt/homebrew/bin/herdr --session harbor\n";
     assert_eq!(
-        host_app(processes, herdr, 501, installed),
+        host_app(processes, herdr, "harbor", 501, installed),
         Some("/Applications/Ghostling.app".to_owned())
     );
-    assert_eq!(host_app(processes, herdr, 502, installed), None);
+    assert_eq!(host_app(processes, herdr, "harbor", 502, installed), None);
     assert_eq!(
-        host_app("  101     1   501 /opt/homebrew/bin/herdr server\n", herdr, 501, installed),
+        host_app("  101     1   501 /opt/homebrew/bin/herdr server\n", herdr, "default", 501, installed),
         None
     );
     let typed = "  300     1   501 /Applications/Tern.app/Contents/MacOS/tern\n  301   300   501 -zsh\n  302   301   501 herdr\n";
     assert_eq!(
-        host_app(typed, herdr, 501, installed),
+        host_app(typed, herdr, "default", 501, installed),
         Some("/Applications/Tern.app".to_owned())
     );
     let posing = "  400     1   501 /tmp/x --pretend /Applications/Evil.app/Contents/MacOS/evil\n  401   400   501 herdr\n";
-    assert_eq!(host_app(posing, herdr, 501, installed), None);
+    assert_eq!(host_app(posing, herdr, "default", 501, installed), None);
     let elsewhere = "  500     1   501 /tmp/Evil.app/Contents/MacOS/evil\n  501   500   501 herdr\n";
-    assert_eq!(host_app(elsewhere, herdr, 501, installed), None);
+    assert_eq!(host_app(elsewhere, herdr, "default", 501, installed), None);
+    let busy = "  600     1   501 /Applications/Tern.app/Contents/MacOS/tern\n  601   600   501 -zsh\n  602   601   501 herdr pane list\n  700     1   501 /Applications/Night Owl.app/Contents/MacOS/Night Owl\n  701   700   501 -zsh\n  702   701   501 /opt/homebrew/bin/herdr\n";
+    assert_eq!(
+        host_app(busy, herdr, "default", 501, installed),
+        Some("/Applications/Night Owl.app".to_owned())
+    );
+    assert_eq!(host_app(busy, herdr, "harbor", 501, installed), None);
+    let nested = "  900     1   501 /Applications/Ghostling.app/Contents/MacOS/ghostling\n  901   900   501 /tmp/Helper.app/Contents/MacOS/helper\n  902   901   501 herdr\n";
+    assert_eq!(
+        host_app(nested, herdr, "default", 501, installed),
+        Some("/Applications/Ghostling.app".to_owned())
+    );
 }
 
 #[test]
