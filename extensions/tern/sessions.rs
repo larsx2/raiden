@@ -8,7 +8,7 @@ pub const VIEW_TITLE: &str = "Sessions";
 pub const UNDER: &str = "Tern";
 pub const SCREEN_LINES: usize = 40;
 const FAR_RIGHT: usize = 24;
-const SHELLS: [&str; 7] = ["zsh", "bash", "fish", "sh", "dash", "nu", "login"];
+pub(super) const SHELLS: [&str; 7] = ["zsh", "bash", "fish", "sh", "dash", "nu", "login"];
 
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -222,14 +222,14 @@ pub fn agent_of(process: &str) -> (Agent, String) {
     (agent, program)
 }
 
-fn base_name(path: &str) -> String {
+pub(super) fn base_name(path: &str) -> String {
     Path::new(path)
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default()
 }
 
-fn agent_named(name: &str) -> Option<Agent> {
+pub(super) fn agent_named(name: &str) -> Option<Agent> {
     match name {
         "claude" => Some(Agent::Claude),
         "omp" => Some(Agent::Omp),
@@ -239,7 +239,7 @@ fn agent_named(name: &str) -> Option<Agent> {
     }
 }
 
-fn agent_in_script(script: &str) -> Option<Agent> {
+pub(super) fn agent_in_script(script: &str) -> Option<Agent> {
     let script = script.to_lowercase();
     let stem = base_name(&script);
     let stem = stem.split('.').next().unwrap_or_default();
