@@ -352,6 +352,20 @@ async fn apps(
         under,
         accessory,
     });
+    if let Some(raiden_extensions::tern::Row {
+        name,
+        path,
+        under,
+        accessory,
+    }) = raiden_extensions::tern::row(&app)
+    {
+        apps.push(raiden_core::apps::App {
+            name,
+            path,
+            under,
+            accessory,
+        });
+    }
     Ok(picks::listing(apps, &usage.0))
 }
 
@@ -472,6 +486,13 @@ fn launch(rows: Option<usize>, development: bool) {
                 settings: settings::pull_requests,
                 allow: settings::allow_pull_requests,
                 pin: settings::pin_repo,
+                note: |app, id, query, row| {
+                    picks::note(&app.state::<picks::Usage>().0, id, query, row);
+                },
+            },
+        ))
+        .plugin(raiden_extensions::tern::init(
+            raiden_extensions::tern::Needs {
                 note: |app, id, query, row| {
                     picks::note(&app.state::<picks::Usage>().0, id, query, row);
                 },
