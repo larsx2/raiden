@@ -179,7 +179,7 @@ fn names_programs_the_way_rex_labels_them() {
 }
 
 #[test]
-fn reads_the_ids_rex_returns_for_new_tabs_and_sessions() {
+fn reads_the_ids_rex_returns_for_new_tabs() {
     let tab = serde_json::json!({ "window_id": TIDES_TAB, "block_ids": [TIDES] }).to_string();
     assert_eq!(created_block(&tab), Some(TIDES.to_owned()));
     let session = serde_json::json!({
@@ -187,10 +187,8 @@ fn reads_the_ids_rex_returns_for_new_tabs_and_sessions() {
         "initial_windows": [{ "window_id": DUNES_TAB, "block_ids": [DUNES_SHELL] }]
     })
     .to_string();
-    assert_eq!(created_session(&session), Some(DUNES.to_owned()));
     assert_eq!(created_block(&session), Some(DUNES_SHELL.to_owned()));
     assert_eq!(created_block(r#"{"block_ids": ["-e"]}"#), None);
-    assert_eq!(created_session(r#"{"session_id": "session:--help"}"#), None);
 }
 
 #[test]
@@ -205,10 +203,6 @@ fn builds_each_value_as_its_own_argument_and_never_starts_the_server() {
         (
             new_tab_arguments(HARBOR, "/Users/robin/My Code"),
             owned(&["window", "new", "-s", HARBOR, "--cwd", "/Users/robin/My Code", "--json"]),
-        ),
-        (
-            new_session_arguments("/Users/robin/My Code"),
-            owned(&["new", "--cwd", "/Users/robin/My Code", "--json"]),
         ),
     ];
     for (built, mut wanted) in cases {
@@ -273,9 +267,6 @@ fn never_runs_anything_for_a_hostile_value() {
         open_tab(recording(&calls, Some("")), recording(&calls, Some("shown")), HARBOR, "Code")
             .is_err()
     );
-    assert!(
-        open_session(recording(&calls, Some("")), recording(&calls, Some("shown")), "-c").is_err()
-    );
     assert!(calls.borrow().is_empty());
     assert!(!SHOW.contains("do shell script"));
 }
@@ -312,7 +303,7 @@ fn explains_why_rex_could_not_show_a_session() {
 }
 
 #[test]
-fn opens_a_tab_or_a_session_in_a_folder_and_shows_it() {
+fn opens_a_tab_in_a_folder_and_shows_it() {
     let rex = RefCell::new(Vec::new());
     let apple = RefCell::new(Vec::new());
     let tab = serde_json::json!({ "window_id": TIDES_TAB, "block_ids": [TIDES] }).to_string();
@@ -325,25 +316,9 @@ fn opens_a_tab_or_a_session_in_a_folder_and_shows_it() {
         ),
         Ok(TIDES.to_owned())
     );
-    let session = serde_json::json!({ "session_id": DUNES }).to_string();
-    assert_eq!(
-        open_session(
-            recording(&rex, Some(&session)),
-            recording(&apple, Some("shown")),
-            "/Users/robin/Code/dunes"
-        ),
-        Ok(DUNES.to_owned())
-    );
     assert_eq!(
         *rex.borrow(),
-        [
-            new_tab_arguments(HARBOR, "/Users/robin/Code/harbor"),
-            new_session_arguments("/Users/robin/Code/dunes")
-        ]
+        [new_tab_arguments(HARBOR, "/Users/robin/Code/harbor")]
     );
-    assert_eq!(*apple.borrow(), [show_arguments(HARBOR), show_arguments(DUNES)]);
-    assert_eq!(
-        open_session(recording(&rex, Some("{}")), recording(&apple, Some("shown")), "/tmp"),
-        Err("Rex could not open a new session.".to_owned())
-    );
+    assert_eq!(*apple.borrow(), [show_arguments(HARBOR)]);
 }

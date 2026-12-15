@@ -61,7 +61,7 @@ pub fn row<R: Runtime>(_app: &AppHandle<R>) -> Option<Row> {
     })
 }
 
-struct Tern {
+struct App {
     app: PathBuf,
     program: PathBuf,
 }
@@ -80,11 +80,11 @@ fn home() -> PathBuf {
         .unwrap_or_default()
 }
 
-fn tern() -> Option<Tern> {
+fn tern() -> Option<App> {
     found(APP, PROGRAM)
 }
 
-fn rex_app() -> Option<Tern> {
+fn rex_app() -> Option<App> {
     found(rex::APP, rex::PROGRAM)
 }
 
@@ -94,12 +94,12 @@ fn herdr_program() -> Option<PathBuf> {
         .find(|program| program.is_file())
 }
 
-fn found(name: &str, program: &str) -> Option<Tern> {
+fn found(name: &str, program: &str) -> Option<App> {
     [PathBuf::from("/Applications"), home().join("Applications")]
         .into_iter()
         .map(|folder| folder.join(name))
         .find(|app| app.join(program).is_file())
-        .map(|app| Tern {
+        .map(|app| App {
             program: app.join(program),
             app,
         })
@@ -195,7 +195,7 @@ async fn focus(terminal: Terminal, id: String, window: String) -> Result<(), Str
     .await?
 }
 
-fn go_rex(rex: &Tern, session: &str, block: &str) -> Result<(), String> {
+fn go_rex(rex: &App, session: &str, block: &str) -> Result<(), String> {
     let shown = rex::go(
         runner(rex.program.clone(), TERN_LIMIT),
         runner(PathBuf::from(rex::OSASCRIPT), SCRIPT_LIMIT),
@@ -232,12 +232,21 @@ fn show_herdr(program: &Path, session: &str, pane: &str) -> Result<(), String> {
             return go_rex(&rex, &tab.window, &tab.id);
         }
     }
+    if let Some(app) = herdr_host(program) {
+        return run(Path::new(OPEN), &owned(&["-a", &app]), OPEN_LIMIT)
+            .map(drop)
+            .map_err(|_| "Raiden could not bring Herdr's terminal forward.".to_owned());
+    }
+    open_herdr_in_tern(program, session, pane)
+}
+
+fn herdr_host(program: &Path) -> Option<String> {
     let processes = run(
         Path::new(PS),
         &owned(&["-axo", "pid=,ppid=,uid=,args="]),
         TERN_LIMIT,
     )
-    .unwrap_or_default();
+    .ok()?;
     let uid = unsafe { libc::getuid() };
     let applications = [PathBuf::from("/Applications"), home().join("Applications")];
     let installed = |bundle: &str| {
@@ -247,11 +256,10 @@ fn show_herdr(program: &Path, session: &str, pane: &str) -> Result<(), String> {
                 .parent()
                 .is_some_and(|folder| applications.iter().any(|allowed| allowed == folder))
     };
-    if let Some(app) = herdr::host_app(&processes, program, uid, installed) {
-        return run(Path::new(OPEN), &owned(&["-a", &app]), OPEN_LIMIT)
-            .map(drop)
-            .map_err(|_| "Raiden could not bring Herdr's terminal forward.".to_owned());
-    }
+    herdr::host_app(&processes, program, uid, installed)
+}
+
+fn open_herdr_in_tern(program: &Path, session: &str, pane: &str) -> Result<(), String> {
     let tern = tern().ok_or_else(|| HERDR_CLOSED.to_owned())?;
     let folder = folder_of(Terminal::Herdr, pane, session).unwrap_or_else(|_| {
         home().to_string_lossy().into_owned()
@@ -264,7 +272,7 @@ fn show_herdr(program: &Path, session: &str, pane: &str) -> Result<(), String> {
     bring_forward(&tern)
 }
 
-fn tern_window(tern: &Tern) -> Option<String> {
+fn tern_window(tern: &App) -> Option<String> {
     run(&tern.program, &owned(&["inspect", "--json"]), TERN_LIMIT)
         .ok()
         .and_then(|found| sessions::windows(&found).into_iter().find(|key| sessions::is_window(key)))
@@ -445,7 +453,7 @@ fn new_tab_arguments(group: &Group, tab: &Tab) -> Vec<String> {
 }
 
 
-fn bring_forward(tern: &Tern) -> Result<(), String> {
+fn bring_forward(tern: &App) -> Result<(), String> {
     let app = tern.app.to_string_lossy();
     run(Path::new(OPEN), &owned(&["-a", &app]), OPEN_LIMIT)
         .map(drop)
@@ -475,7 +483,7 @@ fn read_all(known: &Known) -> Result<SessionsView, String> {
     })
 }
 
-fn name_programs(tern: &Tern, known: &Known, groups: &mut [Group]) {
+fn name_programs(tern: &App, known: &Known, groups: &mut [Group]) {
     let mut before = known.0.lock().unwrap_or_else(PoisonError::into_inner);
     let mut named = HashMap::new();
     let mut tabs: Vec<&mut Tab> = groups
@@ -512,7 +520,7 @@ fn name_programs(tern: &Tern, known: &Known, groups: &mut [Group]) {
     *before = named;
 }
 
-fn listed(tern: &Tern, window: &str) -> Option<Vec<Group>> {
+fn listed(tern: &App, window: &str) -> Option<Vec<Group>> {
     let home = home();
     run(
         &tern.program,
@@ -523,7 +531,7 @@ fn listed(tern: &Tern, window: &str) -> Option<Vec<Group>> {
     .and_then(|listing| sessions::groups(&listing, window, &home, real_folder).ok())
 }
 
-fn find(tern: &Tern, id: &str, window: &str) -> Result<(Group, Tab), String> {
+fn find(tern: &App, id: &str, window: &str) -> Result<(Group, Tab), String> {
     let groups = listed(tern, window).ok_or_else(|| NO_ANSWER.to_owned())?;
     let (group, tab) = groups
         .into_iter()
@@ -595,14 +603,13 @@ fn run_with(
 fn capped(stream: Option<std::process::ChildStdout>, tail: bool) -> JoinHandle<Vec<u8>> {
     std::thread::spawn(move || {
         let mut bytes = Vec::new();
-        let Some(stream) = stream else {
+        let Some(mut stream) = stream else {
             return bytes;
         };
         if !tail {
             let _ = stream.take(MAX_BYTES + 1).read_to_end(&mut bytes);
             return bytes;
         }
-        let mut stream = stream;
         let mut chunk = [0u8; 64 * 1024];
         while let Ok(read) = stream.read(&mut chunk) {
             if read == 0 {

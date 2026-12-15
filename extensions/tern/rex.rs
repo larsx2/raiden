@@ -10,7 +10,6 @@ use super::sessions::{
 pub const APP: &str = "Rex.app";
 pub const PROGRAM: &str = "Contents/Helpers/Rex Server.rex/Contents/MacOS/rex";
 pub const OSASCRIPT: &str = "/usr/bin/osascript";
-pub const UNDER: &str = "Rex";
 pub const NO_ANSWER: &str = "Rex did not answer. Raiden will try again.";
 pub const NOT_ALLOWED: &str = "Raiden needs your permission to control Rex. Turn it on in System Settings, under Privacy & Security, Automation.";
 const NO_AUTOSTART: &str = "--autostart=false";
@@ -67,10 +66,6 @@ pub fn new_tab_arguments(session: &str, folder: &str) -> Vec<String> {
         "--json",
         NO_AUTOSTART,
     ])
-}
-
-pub fn new_session_arguments(folder: &str) -> Vec<String> {
-    owned(&["new", "--cwd", folder, "--json", NO_AUTOSTART])
 }
 
 pub fn show_arguments(session: &str) -> Vec<String> {
@@ -262,13 +257,6 @@ pub fn created_block(answer: &str) -> Option<String> {
     .map(str::to_owned)
 }
 
-pub fn created_session(answer: &str) -> Option<String> {
-    let found: Value = serde_json::from_str(answer).ok()?;
-    Some(text(&found, "session_id"))
-        .filter(|id| is_session_id(id))
-        .map(str::to_owned)
-}
-
 pub fn show(osascript: impl Fn(&[String]) -> Option<String>, session: &str) -> Result<(), String> {
     if !is_session_id(session) {
         return Err("That is not a Rex session.".to_owned());
@@ -315,21 +303,6 @@ pub fn open_tab(
         .ok_or_else(|| "Rex could not open a new tab.".to_owned())?;
     show(osascript, session)?;
     Ok(block)
-}
-
-pub fn open_session(
-    rex: impl Fn(&[String]) -> Option<String>,
-    osascript: impl Fn(&[String]) -> Option<String>,
-    folder: &str,
-) -> Result<String, String> {
-    if !is_folder(folder) {
-        return Err("Rex needs a full path to open a session in.".to_owned());
-    }
-    let session = rex(&new_session_arguments(folder))
-        .and_then(|answer| created_session(&answer))
-        .ok_or_else(|| "Rex could not open a new session.".to_owned())?;
-    show(osascript, &session)?;
-    Ok(session)
 }
 
 #[cfg(test)]

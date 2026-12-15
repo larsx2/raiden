@@ -235,7 +235,7 @@ fn keeps_only_safe_ids_and_session_names() {
 fn keeps_the_last_screen_as_tern_does() {
     let read = "Explain the tide tables\n\nHigh water at noon.\n\n\n";
     assert_eq!(
-        screen_lines(read),
+        screen(|_| Some(read.to_owned()), "default", "w1:p1"),
         ["Explain the tide tables", "", "High water at noon."]
     );
 }

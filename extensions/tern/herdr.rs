@@ -92,20 +92,13 @@ fn title_of(tab: &Value, pane: &Value) -> String {
 
 pub fn agent_named(label: Option<&str>) -> (Agent, String) {
     let label = label.map(str::trim).unwrap_or_default();
-    let agent = match label {
-        "" => Agent::Shell,
-        "claude" => Agent::Claude,
-        "omp" => Agent::Omp,
-        "codex" => Agent::Codex,
-        "opencode" => Agent::Opencode,
-        _ => Agent::Other,
-    };
-    let program = if agent == Agent::Other {
-        label.to_owned()
-    } else {
-        String::new()
-    };
-    (agent, program)
+    if label.is_empty() {
+        return (Agent::Shell, String::new());
+    }
+    match sessions::agent_named(label) {
+        Some(agent) => (agent, String::new()),
+        None => (Agent::Other, label.to_owned()),
+    }
 }
 
 pub fn program_of(info: &str) -> (Agent, String) {
@@ -195,24 +188,20 @@ pub fn place(answer: &str, pane_id: &str) -> Option<Place> {
     })
 }
 
-pub fn screen_lines(read: &str) -> Vec<String> {
-    sessions::screen_lines(read)
-}
-
 pub fn is_id(text: &str) -> bool {
-    text.len() <= MAX_ID
-        && text.bytes().next().is_some_and(|byte| byte.is_ascii_alphanumeric())
-        && text
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'-'))
+    is_name(text, b':')
 }
 
 pub fn is_session(text: &str) -> bool {
+    is_name(text, b'.')
+}
+
+fn is_name(text: &str, also: u8) -> bool {
     text.len() <= MAX_ID
         && text.bytes().next().is_some_and(|byte| byte.is_ascii_alphanumeric())
         && text
             .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-') || byte == also)
 }
 
 fn owned(words: &[&str]) -> Vec<String> {
@@ -300,7 +289,7 @@ pub fn screen(run: impl Fn(&[String]) -> Option<String>, session: &str, pane: &s
         return Vec::new();
     }
     run(&screen_arguments(session, pane))
-        .map(|read| screen_lines(&read))
+        .map(|read| sessions::screen_lines(&read))
         .unwrap_or_default()
 }
 

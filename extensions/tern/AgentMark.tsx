@@ -26,14 +26,14 @@ const BRANDS: Partial<Record<Tab["agent"], { path: string; background: string; c
 
 export function AgentMark(props: { tab: Tab; terminal: Terminal }): JSX.Element {
   const brand = () => BRANDS[props.tab.agent];
+  const image = () =>
+    props.tab.agent === "shell" ? TERMINAL_ICONS[props.terminal] : IMAGES[props.tab.agent];
   return (
     <Show
       when={brand()}
       fallback={
         <Show
-          when={
-            props.tab.agent === "shell" ? TERMINAL_ICONS[props.terminal] : IMAGES[props.tab.agent]
-          }
+          when={image()}
           fallback={
             <span class={`tn-mark ${props.tab.agent}`} title={programOf(props.tab)}>
               {markOf(props.tab)}
