@@ -65,11 +65,11 @@
   box-shadow: inset 0 0 0 0.5px var(--pop-border);
 }
 
-.tn-mark.omp {
+.tn-mark.image {
   background: none;
 }
 
-.tn-mark.omp img {
+.tn-mark.image img {
   width: 100%;
   height: 100%;
 }
