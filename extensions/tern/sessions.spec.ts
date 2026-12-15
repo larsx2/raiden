@@ -6,7 +6,8 @@ const sent = (page: Page, command: string) =>
 
 const openSessions = async (page: Page, params = "") => {
   await page.clock.setFixedTime(new Date(SCENE_TIME));
-  await page.goto(`/scene.html?fixture=tern${params}`);
+  const only = params.includes("terminals=") ? "" : "&terminals=tern";
+  await page.goto(`/scene.html?fixture=tern${only}${params}`);
   await page.waitForLoadState("load");
   await expect(page.locator("#chip")).toHaveText("Sessions");
 };
@@ -164,7 +165,7 @@ test("leaves out a terminal that is not installed, and says so when one has no t
   page,
 }) => {
   await openSessions(page, "&terminals=rex,herdr");
-  await expect(page.locator(".tn-sc")).toHaveText(["Rex2", "Herdr"]);
+  await expect(page.locator(".tn-sc")).toHaveText(["All2", "Rex2", "Herdr"]);
   await expect(rows(page)).toHaveText(["Prune the release notes", "orchard"]);
   await openSessions(page, "&tabs=none&terminals=tern");
   await expect(page.locator(".tn-scopes")).toBeHidden();
@@ -176,12 +177,26 @@ test("says why when Tern cannot be read", async ({ page }) => {
   await expect(page.locator(".tn-full .none")).toHaveText("Raiden could not reach Tern.");
 });
 
-test("Tab and Shift-Tab move between terminals, and ⌘ numbers jump to one", async ({ page }) => {
-  await openSessions(page);
-  await expect(page.locator(".tn-sc")).toHaveText(["Tern6", "Rex2", "Herdr"]);
-  await expect(page.locator(".tn-sc.on")).toHaveText("Tern6");
+test("All searches every terminal, and Tab, Shift-Tab and ⌘ numbers move between them", async ({
+  page,
+}) => {
+  await openSessions(page, "&terminals=tern,rex,herdr");
+  await expect(page.locator(".tn-sc")).toHaveText(["All8", "Tern6", "Rex2", "Herdr"]);
+  await expect(page.locator(".tn-sc.on")).toHaveText("All8");
+  await expect(page.locator(".tn-sec .tn-on")).toHaveText([
+    "Tern, on screen",
+    "Tern",
+    "Tern",
+    "Rex",
+  ]);
+  await page.keyboard.type("prune");
+  await expect(rows(page)).toHaveText(["Prune the release notes"]);
+  await page.keyboard.press("Escape");
   await page.keyboard.press("Shift+Tab");
+  await expect(page.locator(".tn-sc.on")).toHaveText("All8");
+  await page.keyboard.press("Tab");
   await expect(page.locator(".tn-sc.on")).toHaveText("Tern6");
+  await expect(page.locator(".tn-sec .tn-on")).toHaveText(["on screen"]);
   await page.keyboard.press("Tab");
   await expect(page.locator(".tn-sc.on")).toHaveText("Rex2");
   await expect(rows(page)).toHaveText(["Prune the release notes", "orchard"]);
@@ -189,12 +204,12 @@ test("Tab and Shift-Tab move between terminals, and ⌘ numbers jump to one", as
   await expect(page.locator(".tn-screen div").last()).toHaveText(
     "Trimmed three duplicate entries from the 2.4 notes.",
   );
-  await page.keyboard.press("Meta+3");
+  await page.keyboard.press("Meta+4");
   await expect(page.locator(".tn-sc.on")).toHaveText("Herdr");
   await expect(page.locator(".tn-et")).toHaveText("Herdr is closed");
   await expect(page.locator("#primary")).toBeHidden();
   await page.keyboard.press("Tab");
   await expect(page.locator(".tn-sc.on")).toHaveText("Herdr");
   await page.keyboard.press("Meta+1");
-  await expect(page.locator(".tn-sc.on")).toHaveText("Tern6");
+  await expect(page.locator(".tn-sc.on")).toHaveText("All8");
 });

@@ -4,9 +4,11 @@ import {
   TERMINAL_NAMES,
   extraOf,
   programOf,
+  scopeName,
   tabCount,
   titleOf,
   type Line,
+  type Scope,
   type Sessions,
 } from "./sessions";
 import { TernMark } from "./TernMark";
@@ -59,9 +61,19 @@ export function SessionsList(props: {
   onPick: (at: number) => void;
 }): JSX.Element {
   const sessions = () => props.sessions;
-  const name = () => TERMINAL_NAMES[sessions().terminal() ?? "tern"];
+  const name = () => {
+    const scope = sessions().scope() ?? "all";
+    return scope === "all" ? "your terminals" : TERMINAL_NAMES[scope];
+  };
+  const countOf = (scope: Scope): number | null => {
+    const counted = (sessions().views() ?? []).filter(
+      (view) =>
+        (scope === "all" || view.terminal === scope) && view.state === "open" && !view.problem,
+    );
+    return counted.length > 0 ? counted.reduce((sum, view) => sum + tabCount(view), 0) : null;
+  };
   const closedText = () =>
-    sessions().terminal() === "herdr"
+    sessions().scope() === "herdr"
       ? "Start herdr in a terminal and its sessions show up here."
       : "Press Enter to open it. Your sessions come back as you left them.";
   let pointer: string | undefined;
@@ -92,29 +104,27 @@ export function SessionsList(props: {
         </Show>
       }
     >
-      <Show when={(sessions().views() ?? []).length > 1}>
+      <Show when={sessions().scopes().length > 1}>
         <div class="tn-scopes" role="tablist" aria-label="Terminals">
-          <For each={sessions().views() ?? []}>
-            {(view) => (
+          <For each={sessions().scopes()}>
+            {(scope) => (
               <span
                 class="tn-sc"
-                classList={{ on: sessions().terminal() === view.terminal }}
+                classList={{ on: sessions().scope() === scope }}
                 role="tab"
-                aria-selected={sessions().terminal() === view.terminal}
+                aria-selected={sessions().scope() === scope}
                 onMouseDown={(event) => event.preventDefault()}
-                onClick={() => sessions().switchTo(view.terminal)}
+                onClick={() => sessions().switchTo(scope)}
               >
-                {TERMINAL_NAMES[view.terminal]}
-                <Show when={view.state === "open" && !view.problem}>
-                  <span class="n">{tabCount(view)}</span>
-                </Show>
+                {scopeName(scope)}
+                <Show when={countOf(scope)}>{(count) => <span class="n">{count()}</span>}</Show>
               </span>
             )}
           </For>
           <span class="tn-sk">
             <kbd>⌘</kbd>
             <kbd>1</kbd>…<kbd>⌘</kbd>
-            <kbd>{(sessions().views() ?? []).length}</kbd>
+            <kbd>{sessions().scopes().length}</kbd>
           </span>
         </div>
       </Show>
@@ -151,15 +161,27 @@ export function SessionsList(props: {
                 <Index each={sessions().lines()}>
                   {(line, at) => {
                     const picked = () => sessions().selected() === at;
-                    const first = () => sessions().lines()[at - 1]?.group.id !== line().group.id;
+                    const first = () => {
+                      const before = sessions().lines()[at - 1];
+                      return (
+                        before?.terminal !== line().terminal || before.group.id !== line().group.id
+                      );
+                    };
+                    const note = () =>
+                      [
+                        sessions().scope() === "all" ? TERMINAL_NAMES[line().terminal] : "",
+                        line().group.onScreen ? "on screen" : "",
+                      ]
+                        .filter(Boolean)
+                        .join(", ");
                     const extra = () => extraOf(line().tab, line().group);
                     return (
                       <>
                         <Show when={first()}>
                           <div class="tn-sec" role="presentation">
                             <span>{line().group.name}</span>
-                            <Show when={line().group.onScreen}>
-                              <span class="tn-on">on screen</span>
+                            <Show when={note()}>
+                              <span class="tn-on">{note()}</span>
                             </Show>
                           </div>
                         </Show>

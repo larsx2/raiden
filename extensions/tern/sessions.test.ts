@@ -27,7 +27,7 @@ type SessionsView = { state: State; groups: Group[] };
 const asViews = (view: SessionsView): TerminalView[] => [
   { terminal: "tern", ...view, problem: null },
 ];
-const asView = (groups: Group[]) => asViews({ state: "open", groups })[0];
+const asView = (groups: Group[]) => asViews({ state: "open", groups });
 
 describe("what a line shows", () => {
   it("uses the tab's title, else the folder for a shell and the program for anything else", () => {
@@ -346,26 +346,49 @@ describe("the screen", () => {
       }),
     );
     await sessions.show();
-    expect(sessions.terminal()).toBe("tern");
-    sessions.tab(-1);
-    expect(sessions.terminal()).toBe("tern");
-    sessions.tab(1);
-    expect(sessions.terminal()).toBe("rex");
+    expect(sessions.scopes()).toEqual(["all", "tern", "rex", "herdr"]);
+    expect(sessions.scope()).toBe("all");
+    expect(sessions.lines().map((line) => line.terminal)).toEqual([
+      "tern",
+      "tern",
+      "tern",
+      "tern",
+      "tern",
+      "tern",
+      "rex",
+      "rex",
+    ]);
+    sessions.filter("dune");
     expect(sessions.lines().map((line) => [line.terminal, line.tab.id])).toEqual([
       ["rex", "211"],
       ["rex", "212"],
     ]);
-    expect(sessions.shortcut("⌘ 3")).toBe(true);
-    expect(sessions.terminal()).toBe("herdr");
+    sessions.filter("");
+    sessions.tab(-1);
+    expect(sessions.scope()).toBe("all");
+    sessions.tab(1);
+    expect(sessions.scope()).toBe("tern");
+    sessions.tab(1);
+    expect(sessions.scope()).toBe("rex");
+    expect(sessions.lines().map((line) => [line.terminal, line.tab.id])).toEqual([
+      ["rex", "211"],
+      ["rex", "212"],
+    ]);
+    expect(sessions.shortcut("⌘ 4")).toBe(true);
+    expect(sessions.scope()).toBe("herdr");
     expect(sessions.state()).toBe("closed");
     expect(sessions.primary()).toBeUndefined();
     sessions.tab(1);
-    expect(sessions.terminal()).toBe("herdr");
-    sessions.shortcut("⌘ 2");
+    expect(sessions.scope()).toBe("herdr");
+    sessions.shortcut("⌘ 3");
     vi.advanceTimersByTime(REFRESH_MS);
     await settle();
     expect(sent.filter((one) => one.command === "view").at(-1)?.args?.["only"]).toBe("rex");
     expect(sessions.lines()).toHaveLength(2);
+    sessions.shortcut("⌘ 1");
+    vi.advanceTimersByTime(REFRESH_MS);
+    await settle();
+    expect(sent.filter((one) => one.command === "view").at(-1)?.args?.["only"]).toBeNull();
     sessions.hide();
   });
 
@@ -383,7 +406,7 @@ describe("the screen", () => {
       }),
     );
     await sessions.show({ tab: "rex" });
-    expect(sessions.terminal()).toBe("rex");
+    expect(sessions.scope()).toBe("rex");
     sessions.hide();
   });
 

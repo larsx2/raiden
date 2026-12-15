@@ -28,6 +28,7 @@ export type TerminalView = {
   problem: string | null;
 };
 export type Line = { tab: Tab; group: Group; terminal: Terminal };
+export type Scope = Terminal | "all";
 
 export const SESSIONS_TITLE = "Sessions";
 export const SESSIONS_PLACEHOLDER = "Search sessions";
@@ -46,21 +47,21 @@ export const TERMINAL_NAMES: Record<Terminal, string> = {
 export const tabCount = (view: TerminalView) =>
   view.groups.reduce((count, group) => count + group.tabs.length, 0);
 
-export function firstShown(views: TerminalView[], wanted?: string): Terminal | null {
-  const asked = views.find((view) => view.terminal === wanted);
-  if (asked) {
-    return asked.terminal;
-  }
-  return (views.find((view) => tabCount(view) > 0) ?? views[0])?.terminal ?? null;
+export const scopesOf = (views: TerminalView[]): Scope[] => {
+  const terminals = views.map((view) => view.terminal);
+  return terminals.length > 1 ? ["all", ...terminals] : terminals;
+};
+
+export const scopeName = (scope: Scope) => (scope === "all" ? "All" : TERMINAL_NAMES[scope]);
+
+export function firstShown(views: TerminalView[], wanted?: string): Scope | null {
+  const scopes = scopesOf(views);
+  return scopes.find((scope) => scope === wanted) ?? scopes[0] ?? null;
 }
 
-export function terminalAfter(
-  views: TerminalView[],
-  current: Terminal | null,
-  step: 1 | -1,
-): Terminal | null {
-  const at = views.findIndex((view) => view.terminal === current);
-  return views[clamp(at + step, views.length)]?.terminal ?? current;
+export function scopeAfter(scopes: Scope[], current: Scope | null, step: 1 | -1): Scope | null {
+  const at = scopes.findIndex((scope) => scope === current);
+  return scopes[clamp(at + step, scopes.length)] ?? current;
 }
 
 export const AGENT_NAMES: Record<Agent, string> = {
@@ -123,14 +124,18 @@ export function matches(line: Line, query: string): boolean {
   return words.every((word) => text.includes(word));
 }
 
-export function linesOf(view: TerminalView | undefined, query: string): Line[] {
-  if (!view) {
-    return [];
-  }
-  return view.groups
-    .flatMap((group) => group.tabs.map((tab) => ({ tab, group, terminal: view.terminal })))
+export function linesOf(views: TerminalView[], query: string): Line[] {
+  return views
+    .flatMap((view) =>
+      view.groups.flatMap((group) =>
+        group.tabs.map((tab) => ({ tab, group, terminal: view.terminal })),
+      ),
+    )
     .filter((line) => matches(line, query));
 }
+
+const inScope = (views: TerminalView[], scope: Scope | null) =>
+  scope === "all" ? views : views.filter((view) => view.terminal === scope);
 
 export function keptSelection(before: Line | undefined, at: number, after: Line[]): number {
   if (after.length === 0) {
@@ -148,7 +153,7 @@ export function createSessions(options: Pick<Frame, "call" | "copyText">) {
   const { call, copyText } = options;
   const [open, setOpen] = createSignal(false);
   const [views, setViews] = createSignal<TerminalView[] | null>(null);
-  const [terminal, setTerminal] = createSignal<Terminal | null>(null);
+  const [scope, setScope] = createSignal<Scope | null>(null);
   const [query, setQuery] = createSignal("");
   const [selected, setSelected] = createSignal(0);
   const [notice, setNotice] = createSignal("");
@@ -162,11 +167,12 @@ export function createSessions(options: Pick<Frame, "call" | "copyText">) {
   let reading = false;
   let ticker: ReturnType<typeof setInterval> | undefined;
 
-  const view = () => views()?.find((found) => found.terminal === terminal());
-  const lines = createMemo(() => linesOf(view(), query()));
+  const view = () => views()?.find((found) => found.terminal === scope());
+  const scopes = () => scopesOf(views() ?? []);
+  const lines = createMemo(() => linesOf(inScope(views() ?? [], scope()), query()));
   const at = () => clamp(selected(), lines().length);
   const selectedLine = (): Line | undefined => lines()[at()];
-  const state = () => view()?.state ?? null;
+  const state = () => (scope() === "all" ? "open" : (view()?.state ?? null));
   const screenLines = () => {
     const line = selectedLine();
     const shown = screen();
@@ -200,10 +206,9 @@ export function createSessions(options: Pick<Frame, "call" | "copyText">) {
       );
       const all = views() ? merged : next;
       setViews(all);
-      const shown = terminal() ?? firstShown(all, wanted);
-      setTerminal(shown);
-      const now = all.find((found) => found.terminal === shown);
-      setSelected(keptSelection(before, was, linesOf(now, query())));
+      const shown = scope() ?? firstShown(all, wanted);
+      setScope(shown);
+      setSelected(keptSelection(before, was, linesOf(inScope(all, shown), query())));
     });
     void loadScreen();
   };
@@ -211,7 +216,7 @@ export function createSessions(options: Pick<Frame, "call" | "copyText">) {
   const read = async (picked?: Picked, wanted?: string) => {
     const mine = ++reads;
     reading = true;
-    const only = views() ? terminal() : null;
+    const only = views() && scope() !== "all" ? scope() : null;
     const found = await call<TerminalView[]>("view", { ...picked, only }).catch(
       (error: unknown) => {
         if (mine === reads && !views()) {
@@ -243,7 +248,7 @@ export function createSessions(options: Pick<Frame, "call" | "copyText">) {
     batch(() => {
       setOpen(true);
       setViews(null);
-      setTerminal(null);
+      setScope(null);
       setQuery(start?.query ?? "");
       setSelected(0);
       setNotice("");
@@ -263,7 +268,7 @@ export function createSessions(options: Pick<Frame, "call" | "copyText">) {
     batch(() => {
       setOpen(false);
       setViews(null);
-      setTerminal(null);
+      setScope(null);
       setNotice("");
       setUnread(null);
       setScreen(null);
@@ -310,16 +315,16 @@ export function createSessions(options: Pick<Frame, "call" | "copyText">) {
     copyText(line.tab.folder).then(() => setNotice("Copied the path"), failed);
   };
   const launch = () => {
-    call("launch", { terminal: terminal() }).catch(failed);
+    call("launch", { terminal: scope() }).catch(failed);
   };
 
-  const switchTo = (next: Terminal | null) => {
-    if (!next || next === terminal()) {
+  const switchTo = (next: Scope | null) => {
+    if (!next || next === scope()) {
       return;
     }
     screens++;
     batch(() => {
-      setTerminal(next);
+      setScope(next);
       setSelected(0);
       setNotice("");
       setScreen(null);
@@ -327,11 +332,11 @@ export function createSessions(options: Pick<Frame, "call" | "copyText">) {
     void loadScreen();
   };
 
-  const tab = (step: 1 | -1) => switchTo(terminalAfter(views() ?? [], terminal(), step));
+  const tab = (step: 1 | -1) => switchTo(scopeAfter(scopes(), scope(), step));
 
   const primary = (): Action | undefined => {
-    const shown = terminal();
-    if (state() === "closed" && shown && shown !== "herdr") {
+    const shown = scope();
+    if (state() === "closed" && shown && shown !== "all" && shown !== "herdr") {
       return { title: `Open ${TERMINAL_NAMES[shown]}`, keys: GO_KEYS, hides: true, run: launch };
     }
     const line = selectedLine();
@@ -369,9 +374,9 @@ export function createSessions(options: Pick<Frame, "call" | "copyText">) {
   };
 
   const shortcut = (keys: string): boolean => {
-    const numbered = (views() ?? []).find((_, index) => keys === `⌘ ${index + 1}`);
+    const numbered = scopes().find((_, index) => keys === `⌘ ${index + 1}`);
     if (numbered) {
-      switchTo(numbered.terminal);
+      switchTo(numbered);
       return true;
     }
     const line = selectedLine();
@@ -397,7 +402,8 @@ export function createSessions(options: Pick<Frame, "call" | "copyText">) {
     open,
     view,
     views,
-    terminal,
+    scope,
+    scopes,
     tab,
     switchTo,
     state,
