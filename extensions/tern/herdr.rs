@@ -340,31 +340,37 @@ pub fn open_tab(
         .ok_or_else(|| "Herdr could not open a new tab.".to_owned())
 }
 
-pub fn host_app(processes: &str, server: &Path) -> Option<String> {
-    let table: Vec<(u32, u32, &str)> = processes
+pub fn host_app(
+    processes: &str,
+    server: &Path,
+    uid: u32,
+    installed: impl Fn(&str) -> bool,
+) -> Option<String> {
+    let table: Vec<(u32, u32, u32, Vec<&str>)> = processes
         .lines()
         .filter_map(|line| {
             let mut parts = line.split_whitespace();
             let pid = parts.next()?.parse().ok()?;
             let parent = parts.next()?.parse().ok()?;
-            let start = line.find(parts.next()?)?;
-            Some((pid, parent, &line[start..]))
+            let owner = parts.next()?.parse().ok()?;
+            Some((pid, parent, owner, parts.collect()))
         })
         .collect();
     let program = server.to_string_lossy();
-    let client = table.iter().find(|(_, _, command)| {
-        let mut words = command.split_whitespace();
-        words
-            .next()
-            .is_some_and(|first| first == program || first == "herdr")
-            && words.next() != Some("server")
+    let client = table.iter().find(|(_, _, owner, words)| {
+        *owner == uid
+            && words
+                .first()
+                .is_some_and(|first| *first == program || *first == "herdr")
+            && words.get(1) != Some(&"server")
     })?;
     let mut parent = client.1;
     for _ in 0..16 {
-        let (_, next, command) = table.iter().find(|(pid, _, _)| *pid == parent)?;
-        if let Some(at) = command.find(".app/Contents/MacOS/") {
-            let bundle = &command[..at + 4];
-            return bundle.starts_with('/').then(|| bundle.to_owned());
+        let (_, next, _, words) = table.iter().find(|(pid, _, _, _)| *pid == parent)?;
+        let first = words.first().copied().unwrap_or_default();
+        if let Some(at) = first.find(".app/Contents/MacOS/") {
+            let bundle = &first[..at + 4];
+            return (bundle.starts_with('/') && installed(bundle)).then(|| bundle.to_owned());
         }
         parent = *next;
     }

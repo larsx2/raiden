@@ -206,9 +206,22 @@ async fn focus(terminal: Terminal, id: String, window: String) -> Result<(), Str
 }
 
 fn show_herdr(program: &Path, session: &str, pane: &str) -> Result<(), String> {
-    let processes = run(Path::new(PS), &owned(&["-axo", "pid=,ppid=,args="]), TERN_LIMIT)
-        .unwrap_or_default();
-    if let Some(app) = herdr::host_app(&processes, program) {
+    let processes = run(
+        Path::new(PS),
+        &owned(&["-axo", "pid=,ppid=,uid=,args="]),
+        TERN_LIMIT,
+    )
+    .unwrap_or_default();
+    let uid = unsafe { libc::getuid() };
+    let applications = [PathBuf::from("/Applications"), home().join("Applications")];
+    let installed = |bundle: &str| {
+        let bundle = Path::new(bundle);
+        bundle.is_dir()
+            && bundle
+                .parent()
+                .is_some_and(|folder| applications.iter().any(|allowed| allowed == folder))
+    };
+    if let Some(app) = herdr::host_app(&processes, program, uid, installed) {
         return run(Path::new(OPEN), &owned(&["-a", &app]), OPEN_LIMIT)
             .map(drop)
             .map_err(|_| "Raiden could not bring Herdr's terminal forward.".to_owned());

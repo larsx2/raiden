@@ -387,17 +387,28 @@ fn opens_a_new_tab_in_the_pane_folder_and_workspace() {
 }
 
 #[test]
-fn finds_the_app_a_herdr_window_runs_in() {
+fn finds_the_app_a_herdr_window_of_yours_runs_in() {
     let herdr = Path::new("/opt/homebrew/bin/herdr");
-    let processes = "  101     1 /opt/homebrew/bin/herdr server\n  200     1 /Applications/Ghostling.app/Contents/MacOS/ghostling\n  201   200 /usr/bin/login -flp robin\n  202   201 -zsh\n  203   202 /opt/homebrew/bin/herdr --session harbor\n";
+    let installed = |bundle: &str| bundle.starts_with("/Applications/");
+    let processes = "  101     1   501 /opt/homebrew/bin/herdr server\n  200     1   501 /Applications/Ghostling.app/Contents/MacOS/ghostling\n  201   200     0 /usr/bin/login -flp robin\n  202   201   501 -zsh\n  203   202   501 /opt/homebrew/bin/herdr --session harbor\n";
     assert_eq!(
-        host_app(processes, herdr),
+        host_app(processes, herdr, 501, installed),
         Some("/Applications/Ghostling.app".to_owned())
     );
-    assert_eq!(host_app("  101     1 /opt/homebrew/bin/herdr server\n", herdr), None);
-    let typed = "  300     1 /Applications/Tern.app/Contents/MacOS/tern\n  301   300 -zsh\n  302   301 herdr\n";
-    assert_eq!(host_app(typed, herdr), Some("/Applications/Tern.app".to_owned()));
-    assert_eq!(host_app("  203     1 /opt/homebrew/bin/herdr\n", herdr), None);
+    assert_eq!(host_app(processes, herdr, 502, installed), None);
+    assert_eq!(
+        host_app("  101     1   501 /opt/homebrew/bin/herdr server\n", herdr, 501, installed),
+        None
+    );
+    let typed = "  300     1   501 /Applications/Tern.app/Contents/MacOS/tern\n  301   300   501 -zsh\n  302   301   501 herdr\n";
+    assert_eq!(
+        host_app(typed, herdr, 501, installed),
+        Some("/Applications/Tern.app".to_owned())
+    );
+    let posing = "  400     1   501 /tmp/x --pretend /Applications/Evil.app/Contents/MacOS/evil\n  401   400   501 herdr\n";
+    assert_eq!(host_app(posing, herdr, 501, installed), None);
+    let elsewhere = "  500     1   501 /tmp/Evil.app/Contents/MacOS/evil\n  501   500   501 herdr\n";
+    assert_eq!(host_app(elsewhere, herdr, 501, installed), None);
 }
 
 #[test]
