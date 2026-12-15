@@ -15,6 +15,7 @@ pub const COMMANDS: &[&str] = commands!(names);
 pub mod herdr;
 #[cfg(feature = "tauri")]
 mod plugin;
+pub mod rex;
 pub mod sessions;
 
 #[cfg(feature = "tauri")]
