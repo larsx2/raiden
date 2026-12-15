@@ -337,23 +337,16 @@ pub fn host_app(
     installed: impl Fn(&str) -> bool,
 ) -> Option<String> {
     let table: Vec<(u32, u32, u32, &str)> = processes.lines().filter_map(process_row).collect();
-    let program = server.to_string_lossy();
-    let attached = |args: &str| {
-        let words: Vec<&str> = args.split_whitespace().collect();
-        let rest = match words.split_first() {
-            Some((first, rest)) if *first == program || *first == "herdr" => rest,
-            _ => return false,
-        };
-        rest == ["--session", session] || (rest.is_empty() && session == "default")
-    };
     table
         .iter()
-        .filter(|(_, _, owner, args)| *owner == uid && attached(args))
+        .filter(|(_, _, owner, args)| {
+            *owner == uid && attached_session(args, server) == Some(session)
+        })
         .find_map(|client| {
             let mut parent = client.1;
             for _ in 0..16 {
                 let (_, next, _, args) = table.iter().find(|(pid, _, _, _)| *pid == parent)?;
-                if let Some(at) = args.find(".app/Contents/MacOS/") {
+                if let Some(at) = args.find(".app/").filter(|_| args.contains(".app/Contents/MacOS/")) {
                     let bundle = &args[..at + 4];
                     if bundle.starts_with('/') && installed(bundle) {
                         return Some(bundle.to_owned());
@@ -363,6 +356,27 @@ pub fn host_app(
             }
             None
         })
+}
+
+pub fn attached_session<'a>(args: &'a str, server: &Path) -> Option<&'a str> {
+    let words: Vec<&str> = args.split_whitespace().collect();
+    let (first, rest) = words.split_first()?;
+    if *first != server.to_string_lossy() && *first != "herdr" {
+        return None;
+    }
+    match rest {
+        [] => Some("default"),
+        ["--session", session] => Some(session),
+        _ => None,
+    }
+}
+
+pub fn arguments_of(processes: &str, wanted: u32) -> Option<&str> {
+    processes
+        .lines()
+        .filter_map(process_row)
+        .find(|(pid, _, _, _)| *pid == wanted)
+        .map(|(_, _, _, args)| args)
 }
 
 fn process_row(line: &str) -> Option<(u32, u32, u32, &str)> {

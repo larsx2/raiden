@@ -209,17 +209,36 @@ fn go_rex(rex: &App, session: &str, block: &str) -> Result<(), String> {
     shown
 }
 
-fn running_herdr(view: &SessionsView) -> Option<&Tab> {
+fn herdr_tab<'a>(
+    view: &'a SessionsView,
+    program: &Path,
+    session: &str,
+    arguments_of: impl Fn(&Tab) -> Option<String>,
+) -> Option<&'a Tab> {
     view.groups
         .iter()
         .flat_map(|group| group.tabs.iter())
-        .find(|tab| tab.agent == Agent::Other && tab.program == "herdr")
+        .filter(|tab| tab.agent == Agent::Other && tab.program == "herdr")
+        .find(|tab| {
+            arguments_of(tab)
+                .is_some_and(|args| herdr::attached_session(&args, program) == Some(session))
+        })
 }
 
 fn show_herdr(program: &Path, session: &str, pane: &str) -> Result<(), String> {
+    let processes = run(
+        Path::new(PS),
+        &owned(&["-axo", "pid=,ppid=,uid=,args="]),
+        TERN_LIMIT,
+    )
+    .unwrap_or_default();
     if let Some(tern) = tern() {
         let view = read_all(&Known::default()).unwrap_or_else(|_| SessionsView::empty(State::Closed));
-        if let Some(tab) = running_herdr(&view) {
+        let arguments_of = |tab: &Tab| {
+            let found = run(&tern.program, &process_arguments(tab), TERN_LIMIT).ok()?;
+            sessions::foreground_arguments(&found)
+        };
+        if let Some(tab) = herdr_tab(&view, program, session, arguments_of) {
             run(&tern.program, &focus_arguments(&tab.id, &tab.window), TERN_LIMIT)
                 .map_err(|_| "Tern could not show Herdr's tab.".to_owned())?;
             return bring_forward(&tern);
@@ -228,11 +247,16 @@ fn show_herdr(program: &Path, session: &str, pane: &str) -> Result<(), String> {
     if let Some(rex) = rex_app() {
         let view = rex::read(runner(rex.program.clone(), TERN_LIMIT), &home())
             .unwrap_or_else(|_| SessionsView::empty(State::Closed));
-        if let Some(tab) = running_herdr(&view) {
+        let arguments_of = |tab: &Tab| {
+            let found = run(&rex.program, &rex::process_arguments(&tab.id), TERN_LIMIT).ok()?;
+            let pid = rex::foreground_pid(&found)?;
+            herdr::arguments_of(&processes, pid).map(str::to_owned)
+        };
+        if let Some(tab) = herdr_tab(&view, program, session, arguments_of) {
             return go_rex(&rex, &tab.window, &tab.id);
         }
     }
-    if let Some(app) = herdr_host(program, session) {
+    if let Some(app) = herdr_host(&processes, program, session) {
         return run(Path::new(OPEN), &owned(&["-a", &app]), OPEN_LIMIT)
             .map(drop)
             .map_err(|_| "Raiden could not bring Herdr's terminal forward.".to_owned());
@@ -240,13 +264,7 @@ fn show_herdr(program: &Path, session: &str, pane: &str) -> Result<(), String> {
     open_herdr_in_tern(program, session, pane)
 }
 
-fn herdr_host(program: &Path, session: &str) -> Option<String> {
-    let processes = run(
-        Path::new(PS),
-        &owned(&["-axo", "pid=,ppid=,uid=,args="]),
-        TERN_LIMIT,
-    )
-    .ok()?;
+fn herdr_host(processes: &str, program: &Path, session: &str) -> Option<String> {
     let uid = unsafe { libc::getuid() };
     let applications = [
         PathBuf::from("/Applications"),
@@ -261,7 +279,7 @@ fn herdr_host(program: &Path, session: &str) -> Option<String> {
                 .all(|part| matches!(part, std::path::Component::RootDir | std::path::Component::Normal(_)))
             && applications.iter().any(|allowed| bundle.starts_with(allowed))
     };
-    herdr::host_app(&processes, program, session, uid, installed)
+    herdr::host_app(processes, program, session, uid, installed)
 }
 
 fn open_herdr_in_tern(program: &Path, session: &str, pane: &str) -> Result<(), String> {

@@ -67,11 +67,17 @@ export function SessionsList(props: {
   };
   const countOf = (scope: Scope): number | null => {
     const counted = (sessions().views() ?? []).filter(
-      (view) =>
-        (scope === "all" || view.terminal === scope) && view.state === "open" && !view.problem,
+      (view) => (scope === "all" || view.terminal === scope) && view.state === "open",
     );
     return counted.length > 0 ? counted.reduce((sum, view) => sum + tabCount(view), 0) : null;
   };
+  const warnings = () =>
+    (sessions().views() ?? []).filter(
+      (view) =>
+        view.problem &&
+        (sessions().scope() === "all" ||
+          (view.terminal === sessions().scope() && view.groups.length > 0)),
+    );
   const closedText = () =>
     sessions().scope() === "herdr"
       ? "Start Herdr in a terminal and its sessions show up here."
@@ -131,13 +137,9 @@ export function SessionsList(props: {
           </span>
         </div>
       </Show>
-      <Show when={sessions().scope() === "all"}>
-        <For each={(sessions().views() ?? []).filter((view) => view.problem)}>
-          {(view) => <div class="tn-warn">{view.problem}</div>}
-        </For>
-      </Show>
+      <For each={warnings()}>{(view) => <div class="tn-warn">{view.problem}</div>}</For>
       <Switch>
-        <Match when={sessions().view()?.problem}>
+        <Match when={sessions().view()?.groups.length === 0 && sessions().view()?.problem}>
           {(text) => (
             <div class="tn-full">
               <div class="none">{text()}</div>

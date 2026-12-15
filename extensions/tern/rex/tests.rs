@@ -322,3 +322,10 @@ fn opens_a_tab_in_a_folder_and_shows_it() {
     );
     assert_eq!(*apple.borrow(), [show_arguments(HARBOR)]);
 }
+
+#[test]
+fn reads_the_process_id_of_a_tab_s_program() {
+    assert_eq!(foreground_pid(&process("herdr", "herdr", None, "/")), Some(7));
+    assert_eq!(foreground_pid(r#"{"foreground": {"pid": -1}}"#), None);
+    assert_eq!(foreground_pid("not json"), None);
+}

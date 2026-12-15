@@ -203,7 +203,10 @@ export function createSessions(options: Pick<Frame, "call" | "copyText">) {
     batch(() => {
       const merged = (views() ?? []).map((old) => {
         const found = next.find((view) => view.terminal === old.terminal);
-        return !found || (found.problem && !old.problem) ? old : found;
+        if (!found) {
+          return old;
+        }
+        return found.problem && old.groups.length > 0 ? { ...old, problem: found.problem } : found;
       });
       const all = views() ? merged : next;
       setViews(all);

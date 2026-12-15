@@ -231,6 +231,16 @@ pub fn shown_folder(folder: &str, home: &Path) -> String {
     }
 }
 
+pub fn foreground_arguments(process: &str) -> Option<String> {
+    let found: Value = serde_json::from_str(process).ok()?;
+    let words: Vec<&str> = found["foreground"]["argv"]
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    (!words.is_empty()).then(|| words.join(" "))
+}
+
 pub fn agent_of(process: &str) -> (Agent, String) {
     let Ok(found) = serde_json::from_str::<Value>(process) else {
         return (Agent::Shell, String::new());

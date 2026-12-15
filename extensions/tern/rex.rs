@@ -200,6 +200,11 @@ pub fn program_of(process: &str) -> Option<(Agent, String, String)> {
     Some((agent, program, folder))
 }
 
+pub fn foreground_pid(process: &str) -> Option<u32> {
+    let found: Value = serde_json::from_str(process).ok()?;
+    found["foreground"]["pid"].as_u64()?.try_into().ok()
+}
+
 pub fn title_of(answer: &str) -> String {
     serde_json::from_str::<Value>(answer)
         .map(|found| clean_title(text(&found, "title")))

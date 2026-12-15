@@ -331,7 +331,8 @@ describe("the screen", () => {
     vi.advanceTimersByTime(REFRESH_MS);
     await settle();
     expect(views).toBe(2);
-    expect(sessions.view()?.problem).toBeNull();
+    expect(sessions.view()?.problem).toBe("Tern did not answer. Raiden will try again.");
+    expect(sessions.lines()).toHaveLength(6);
     expect(sessions.selectedLine()?.tab.id).toBe("112");
     sessions.hide();
   });

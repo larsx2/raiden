@@ -415,11 +415,29 @@ fn finds_the_app_a_herdr_window_of_yours_runs_in() {
         Some("/Applications/Night Owl.app".to_owned())
     );
     assert_eq!(host_app(busy, herdr, "harbor", 501, installed), None);
+    let helper = "  950     1   501 /Applications/Ghostling.app/Contents/Frameworks/Ghostling Helper.app/Contents/MacOS/Ghostling Helper --type=pty\n  951   950   501 -zsh\n  952   951   501 herdr\n";
+    assert_eq!(
+        host_app(helper, herdr, "default", 501, installed),
+        Some("/Applications/Ghostling.app".to_owned())
+    );
     let nested = "  900     1   501 /Applications/Ghostling.app/Contents/MacOS/ghostling\n  901   900   501 /tmp/Helper.app/Contents/MacOS/helper\n  902   901   501 herdr\n";
     assert_eq!(
         host_app(nested, herdr, "default", 501, installed),
         Some("/Applications/Ghostling.app".to_owned())
     );
+}
+
+#[test]
+fn reads_which_session_a_herdr_window_shows() {
+    let herdr = Path::new("/opt/homebrew/bin/herdr");
+    assert_eq!(attached_session("/opt/homebrew/bin/herdr", herdr), Some("default"));
+    assert_eq!(attached_session("herdr --session harbor", herdr), Some("harbor"));
+    assert_eq!(attached_session("herdr pane list", herdr), None);
+    assert_eq!(attached_session("/opt/homebrew/bin/herdr server", herdr), None);
+    assert_eq!(attached_session("/tmp/herdr", herdr), None);
+    let processes = "  10     1   501 -zsh\n  11    10   501 herdr --session harbor\n";
+    assert_eq!(arguments_of(processes, 11), Some("herdr --session harbor"));
+    assert_eq!(arguments_of(processes, 12), None);
 }
 
 #[test]
