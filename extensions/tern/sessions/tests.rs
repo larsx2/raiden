@@ -196,3 +196,14 @@ fn reads_the_new_tab_tern_opened() {
     assert_eq!(new_block(r#"{"block": "52; x"}"#), None);
     assert_eq!(new_block("opened"), None);
 }
+
+#[test]
+fn reads_the_command_a_tab_runs() {
+    let process = r#"{"foreground": {"argv": ["/opt/homebrew/bin/herdr", "--session", "harbor"]}}"#;
+    assert_eq!(
+        foreground_arguments(process),
+        Some("/opt/homebrew/bin/herdr --session harbor".to_owned())
+    );
+    assert_eq!(foreground_arguments(r#"{"foreground": {"argv": []}}"#), None);
+    assert_eq!(foreground_arguments("not json"), None);
+}

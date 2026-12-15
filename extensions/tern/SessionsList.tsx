@@ -1,5 +1,16 @@
 import { For, Index, Match, Show, Switch, createEffect, type JSX } from "solid-js";
-import { extraOf, markOf, programOf, titleOf, type Line, type Sessions } from "./sessions";
+import { AgentMark, TERMINAL_ICONS } from "./AgentMark";
+import {
+  TERMINAL_NAMES,
+  extraOf,
+  programOf,
+  scopeName,
+  tabCount,
+  titleOf,
+  type Line,
+  type Scope,
+  type Sessions,
+} from "./sessions";
 import { TernMark } from "./TernMark";
 
 function Running(props: { line: Line }): JSX.Element {
@@ -50,6 +61,27 @@ export function SessionsList(props: {
   onPick: (at: number) => void;
 }): JSX.Element {
   const sessions = () => props.sessions;
+  const name = () => {
+    const scope = sessions().scope() ?? "all";
+    return scope === "all" ? "your terminals" : TERMINAL_NAMES[scope];
+  };
+  const countOf = (scope: Scope): number | null => {
+    const counted = (sessions().views() ?? []).filter(
+      (view) => (scope === "all" || view.terminal === scope) && view.state === "open",
+    );
+    return counted.length > 0 ? counted.reduce((sum, view) => sum + tabCount(view), 0) : null;
+  };
+  const warnings = () =>
+    (sessions().views() ?? []).filter(
+      (view) =>
+        view.problem &&
+        (sessions().scope() === "all" ||
+          (view.terminal === sessions().scope() && view.groups.length > 0)),
+    );
+  const closedText = () =>
+    sessions().scope() === "herdr"
+      ? "Start Herdr in a terminal and its sessions show up here."
+      : "Press Enter to open it. Your sessions come back as you left them.";
   let pointer: string | undefined;
 
   const hover = (event: MouseEvent, at: number) => {
@@ -78,24 +110,50 @@ export function SessionsList(props: {
         </Show>
       }
     >
+      <Show when={sessions().scopes().length > 1}>
+        <div class="tn-scopes" role="tablist" aria-label="Terminals">
+          <For each={sessions().scopes()}>
+            {(scope) => (
+              <span
+                class="tn-sc"
+                classList={{ on: sessions().scope() === scope }}
+                role="tab"
+                aria-selected={sessions().scope() === scope}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => sessions().switchTo(scope)}
+              >
+                <Show when={scope !== "all" && scope}>
+                  {(terminal) => <img class="tn-sci" src={TERMINAL_ICONS[terminal()]} alt="" />}
+                </Show>
+                {scopeName(scope)}
+                <Show when={countOf(scope)}>{(count) => <span class="n">{count()}</span>}</Show>
+              </span>
+            )}
+          </For>
+          <span class="tn-sk">
+            <kbd>⌘</kbd>
+            <kbd>1</kbd>…<kbd>⌘</kbd>
+            <kbd>{sessions().scopes().length}</kbd>
+          </span>
+        </div>
+      </Show>
+      <For each={warnings()}>{(view) => <div class="tn-warn">{view.problem}</div>}</For>
       <Switch>
-        <Match when={sessions().state() === "missing"}>
-          <Empty
-            title="Tern is not installed"
-            text="Sessions lists the tabs open in Tern, the terminal app."
-          />
+        <Match when={sessions().view()?.groups.length === 0 && sessions().view()?.problem}>
+          {(text) => (
+            <div class="tn-full">
+              <div class="none">{text()}</div>
+            </div>
+          )}
         </Match>
         <Match when={sessions().state() === "closed"}>
-          <Empty
-            title="Tern is closed"
-            text="Press Enter to open it. Your sessions come back as you left them."
-          />
+          <Empty title={`${name()} is closed`} text={closedText()} />
         </Match>
         <Match when={sessions().lines().length === 0}>
           <div class="tn-full">
             <Show
               when={sessions().query().trim()}
-              fallback={<div class="none">No tabs are open in Tern.</div>}
+              fallback={<div class="none">{`No tabs are open in ${name()}.`}</div>}
             >
               {(typed) => (
                 <div class="none">
@@ -113,15 +171,27 @@ export function SessionsList(props: {
                 <Index each={sessions().lines()}>
                   {(line, at) => {
                     const picked = () => sessions().selected() === at;
-                    const first = () => sessions().lines()[at - 1]?.group.id !== line().group.id;
+                    const first = () => {
+                      const before = sessions().lines()[at - 1];
+                      return (
+                        before?.terminal !== line().terminal || before.group.id !== line().group.id
+                      );
+                    };
+                    const note = () =>
+                      [
+                        sessions().scope() === "all" ? TERMINAL_NAMES[line().terminal] : "",
+                        line().group.onScreen ? "on screen" : "",
+                      ]
+                        .filter(Boolean)
+                        .join(", ");
                     const extra = () => extraOf(line().tab, line().group);
                     return (
                       <>
                         <Show when={first()}>
                           <div class="tn-sec" role="presentation">
                             <span>{line().group.name}</span>
-                            <Show when={line().group.onScreen}>
-                              <span class="tn-on">on screen</span>
+                            <Show when={note()}>
+                              <span class="tn-on">{note()}</span>
                             </Show>
                           </div>
                         </Show>
@@ -141,9 +211,7 @@ export function SessionsList(props: {
                           onMouseDown={(event) => event.preventDefault()}
                           onClick={() => props.onPick(at)}
                         >
-                          <span class={`tn-mark ${line().tab.agent}`} title={programOf(line().tab)}>
-                            {markOf(line().tab)}
-                          </span>
+                          <AgentMark tab={line().tab} terminal={line().terminal} />
                           <span class="tn-name">{titleOf(line().tab)}</span>
                           <Show when={extra()}>
                             <span class="tn-extra">{extra()}</span>

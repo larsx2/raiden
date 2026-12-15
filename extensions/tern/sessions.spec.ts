@@ -6,29 +6,30 @@ const sent = (page: Page, command: string) =>
 
 const openSessions = async (page: Page, params = "") => {
   await page.clock.setFixedTime(new Date(SCENE_TIME));
-  await page.goto(`/scene.html?fixture=tern${params}`);
+  const only = params.includes("terminals=") ? "" : "&terminals=tern";
+  await page.goto(`/scene.html?fixture=tern${only}${params}`);
   await page.waitForLoadState("load");
   await expect(page.locator("#chip")).toHaveText("Sessions");
 };
 
 const rows = (page: Page) => page.locator(".tn-row .tn-name");
-const HARBOR = { id: "111", window: "2" };
+const HARBOR = { terminal: "tern", id: "111", window: "2" };
 
-test("typing finds Sessions under Tern, and Enter opens it", async ({ page }) => {
+test("typing finds Sessions under Terminals, and Enter opens it", async ({ page }) => {
   await page.clock.setFixedTime(new Date(SCENE_TIME));
   await page.goto("/scene.html?fixture=apps&commands=1");
   await page.waitForLoadState("load");
   await page.locator(".row.selected").waitFor();
   await page.keyboard.type("sessi");
   await expect(page.locator(".row.selected .title")).toHaveText("Sessions");
-  await expect(page.locator(".row.selected .sub")).toHaveText("Tern");
+  await expect(page.locator(".row.selected .sub")).toHaveText("Terminals");
   await expect(page.locator(".row.selected .ico.tern")).toBeVisible();
   await page.keyboard.press("Enter");
   await expect(page.locator("#chip")).toHaveText("Sessions");
   await expect(page.locator("#chip .ico.tern")).toBeVisible();
   await expect(page.locator("#q")).toHaveAttribute("placeholder", "Search sessions");
   expect(await sent(page, "plugin:tern|view")).toEqual([
-    { command: "plugin:tern|view", args: { query: "sessi", row: 0 } },
+    { command: "plugin:tern|view", args: { query: "sessi", row: 0, only: null } },
   ]);
   await page.keyboard.press("Escape");
   await expect(page.locator("#chip")).toBeHidden();
@@ -53,7 +54,9 @@ test("lists each tab under its Tern session, with the chosen tab's last screen",
     "notes.md",
     "Polish the beacon landing page",
   ]);
-  await expect(page.locator(".tn-row .tn-mark")).toHaveText(["✳", "π", "$", "◎", "n", "◇"]);
+  await expect(page.locator(".tn-row .tn-mark")).toHaveText(["", "", "", "", "n", "◇"]);
+  await expect(page.locator(".tn-row .tn-mark.brand svg")).toHaveCount(1);
+  await expect(page.locator(".tn-row .tn-mark.image img")).toHaveCount(3);
   await expect(page.locator(".tn-row .tn-extra")).toHaveText(["lighthouse", "Notes"]);
   await expect(page.locator(".tn-row.selected .tn-name")).toHaveText("Explain the tide tables");
   await expect(page.locator(".tn-title")).toHaveText("Explain the tide tables");
@@ -113,7 +116,9 @@ test("clicking a tab goes to it", async ({ page }) => {
   await rows(page).nth(3).click();
   await expect
     .poll(() => sent(page, "plugin:tern|focus"))
-    .toEqual([{ command: "plugin:tern|focus", args: { id: "211", window: "2" } }]);
+    .toEqual([
+      { command: "plugin:tern|focus", args: { terminal: "tern", id: "211", window: "2" } },
+    ]);
 });
 
 test("the actions open a tab beside it, copy its folder and show it in Finder", async ({
@@ -146,25 +151,65 @@ test("the actions open a tab beside it, copy its folder and show it in Finder", 
 });
 
 test("when Tern is closed, Enter opens it", async ({ page }) => {
-  await openSessions(page, "&tern=closed");
+  await openSessions(page, "&tern=closed&terminals=tern");
   await expect(page.locator(".tn-et")).toHaveText("Tern is closed");
   await expect(page.locator("#primary")).toContainText("Open Tern");
   await page.keyboard.press("Enter");
   await expect
     .poll(() => sent(page, "plugin:tern|launch"))
-    .toEqual([{ command: "plugin:tern|launch" }]);
+    .toEqual([{ command: "plugin:tern|launch", args: { terminal: "tern" } }]);
   expect(await sent(page, "plugin:tern|screen")).toEqual([]);
 });
 
-test("says so when Tern is not installed or has no tabs", async ({ page }) => {
-  await openSessions(page, "&tern=missing");
-  await expect(page.locator(".tn-et")).toHaveText("Tern is not installed");
-  await expect(page.locator("#primary")).toBeHidden();
-  await openSessions(page, "&tabs=none");
+test("leaves out a terminal that is not installed, and says so when one has no tabs", async ({
+  page,
+}) => {
+  await openSessions(page, "&terminals=rex,herdr");
+  await expect(page.locator(".tn-sc")).toHaveText(["All2", "Rex2", "Herdr"]);
+  await expect(rows(page)).toHaveText(["Prune the release notes", "orchard"]);
+  await openSessions(page, "&tabs=none&terminals=tern");
+  await expect(page.locator(".tn-scopes")).toBeHidden();
   await expect(page.locator(".tn-full .none")).toHaveText("No tabs are open in Tern.");
 });
 
 test("says why when Tern cannot be read", async ({ page }) => {
   await openSessions(page, "&readfails=1");
   await expect(page.locator(".tn-full .none")).toHaveText("Raiden could not reach Tern.");
+});
+
+test("All searches every terminal, and Tab, Shift-Tab and ⌘ numbers move between them", async ({
+  page,
+}) => {
+  await openSessions(page, "&terminals=tern,rex,herdr");
+  await expect(page.locator(".tn-sc")).toHaveText(["All8", "Tern6", "Rex2", "Herdr"]);
+  await expect(page.locator(".tn-sc.on")).toHaveText("All8");
+  await expect(page.locator(".tn-sec .tn-on")).toHaveText([
+    "Tern, on screen",
+    "Tern",
+    "Tern",
+    "Rex",
+  ]);
+  await page.keyboard.type("prune");
+  await expect(rows(page)).toHaveText(["Prune the release notes"]);
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Shift+Tab");
+  await expect(page.locator(".tn-sc.on")).toHaveText("All8");
+  await page.keyboard.press("Tab");
+  await expect(page.locator(".tn-sc.on")).toHaveText("Tern6");
+  await expect(page.locator(".tn-sec .tn-on")).toHaveText(["on screen"]);
+  await page.keyboard.press("Tab");
+  await expect(page.locator(".tn-sc.on")).toHaveText("Rex2");
+  await expect(rows(page)).toHaveText(["Prune the release notes", "orchard"]);
+  await expect(page.locator(".tn-meta").first()).toHaveText("Codex in ~/Code/orchard");
+  await expect(page.locator(".tn-screen div").last()).toHaveText(
+    "Trimmed three duplicate entries from the 2.4 notes.",
+  );
+  await page.keyboard.press("Meta+4");
+  await expect(page.locator(".tn-sc.on")).toHaveText("Herdr");
+  await expect(page.locator(".tn-et")).toHaveText("Herdr is closed");
+  await expect(page.locator("#primary")).toBeHidden();
+  await page.keyboard.press("Tab");
+  await expect(page.locator(".tn-sc.on")).toHaveText("Herdr");
+  await page.keyboard.press("Meta+1");
+  await expect(page.locator(".tn-sc.on")).toHaveText("All8");
 });

@@ -1,14 +1,50 @@
 use std::path::Path;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub const VIEW_ID: &str = "raiden:tern-sessions";
 pub const VIEW_TITLE: &str = "Sessions";
-pub const UNDER: &str = "Tern";
+pub const UNDER: &str = "Terminals";
 pub const SCREEN_LINES: usize = 40;
 const FAR_RIGHT: usize = 24;
-const SHELLS: [&str; 7] = ["zsh", "bash", "fish", "sh", "dash", "nu", "login"];
+pub(super) const SHELLS: [&str; 7] = ["zsh", "bash", "fish", "sh", "dash", "nu", "login"];
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Terminal {
+    Tern,
+    Rex,
+    Herdr,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalView {
+    pub terminal: Terminal,
+    pub state: State,
+    pub groups: Vec<Group>,
+    pub problem: Option<String>,
+}
+
+impl TerminalView {
+    pub fn of(terminal: Terminal, read: Result<SessionsView, String>) -> Self {
+        match read {
+            Ok(view) => Self {
+                terminal,
+                state: view.state,
+                groups: view.groups,
+                problem: None,
+            },
+            Err(problem) => Self {
+                terminal,
+                state: State::Open,
+                groups: Vec::new(),
+                problem: Some(problem),
+            },
+        }
+    }
+}
 
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -195,6 +231,16 @@ pub fn shown_folder(folder: &str, home: &Path) -> String {
     }
 }
 
+pub fn foreground_arguments(process: &str) -> Option<String> {
+    let found: Value = serde_json::from_str(process).ok()?;
+    let words: Vec<&str> = found["foreground"]["argv"]
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    (!words.is_empty()).then(|| words.join(" "))
+}
+
 pub fn agent_of(process: &str) -> (Agent, String) {
     let Ok(found) = serde_json::from_str::<Value>(process) else {
         return (Agent::Shell, String::new());
@@ -222,14 +268,14 @@ pub fn agent_of(process: &str) -> (Agent, String) {
     (agent, program)
 }
 
-fn base_name(path: &str) -> String {
+pub(super) fn base_name(path: &str) -> String {
     Path::new(path)
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default()
 }
 
-fn agent_named(name: &str) -> Option<Agent> {
+pub(super) fn agent_named(name: &str) -> Option<Agent> {
     match name {
         "claude" => Some(Agent::Claude),
         "omp" => Some(Agent::Omp),
@@ -239,7 +285,7 @@ fn agent_named(name: &str) -> Option<Agent> {
     }
 }
 
-fn agent_in_script(script: &str) -> Option<Agent> {
+pub(super) fn agent_in_script(script: &str) -> Option<Agent> {
     let script = script.to_lowercase();
     let stem = base_name(&script);
     let stem = stem.split('.').next().unwrap_or_default();

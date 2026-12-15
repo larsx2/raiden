@@ -2,10 +2,11 @@ import type { JSX } from "solid-js";
 
 export function TernMark(): JSX.Element {
   return (
-    <span class="ico tern">
+    <span class="ico tint tern">
       <svg viewBox="0 0 24 24" aria-hidden="true">
-        <rect x="2.75" y="4.25" width="18.5" height="15.5" rx="3.5" />
-        <path d="M2.75 8.75h18.5M7.25 12.5l2.5 2.25-2.5 2.25M12 17h4.5" />
+        <path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z" />
+        <path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65" />
+        <path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65" />
       </svg>
     </span>
   );
