@@ -10,14 +10,16 @@ test.beforeEach(async ({ page }) => {
 });
 
 test("the commands sit under Commands on the empty window", async ({ page }) => {
+  await page.locator(".list").evaluate((list) => list.scrollTo(0, list.scrollHeight));
   await expect(page.locator(".sec").last()).toHaveText("Commands");
-  await expect(page.locator(".row").nth(-5)).toContainText("Fix grammarSelected textAI");
-  await expect(page.locator(".row").nth(-4)).toContainText("Clipboard HistoryRaidenCommand");
-  await expect(page.locator(".row").nth(-3)).toContainText(
+  const commands = page.locator(".sec:text-is('Commands') ~ .row");
+  await expect(commands.nth(0)).toContainText("Fix grammarSelected textAI");
+  await expect(commands.nth(1)).toContainText("Clipboard HistoryRaidenCommand");
+  await expect(commands.filter({ hasText: "Pull Requests" })).toContainText(
     "Pull RequestsGitHub1 needs your review",
   );
-  await expect(page.locator(".row").nth(-2)).toContainText("SettingsRaiden⌘ ,");
-  await expect(page.locator(".row").last()).toContainText("Open Settings Fileraiden.tomlCommand");
+  await expect(commands.nth(-2)).toContainText("SettingsRaiden⌘ ,");
+  await expect(commands.last()).toContainText("Open Settings Fileraiden.tomlCommand");
 });
 
 test("typing fix and Enter runs Fix grammar with its query and row", async ({ page }) => {

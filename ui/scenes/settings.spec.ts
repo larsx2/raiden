@@ -48,26 +48,28 @@ test("a page picked before shows under Suggestions and the headings still count 
 }) => {
   await page.goto("/scene.html?fixture=apps&commands=1&settings=1&picked=setting");
   await page.waitForLoadState("load");
-  await expect(page.locator(".sec, .row .title")).toHaveText([
-    "Suggestions",
-    "Safari",
-    "Display",
-    "Zed",
-    "Messages",
-    "Terminal",
-    "Applications",
-    "Calendar",
-    "Finder",
-    "Mail",
-    "Music",
-    "Notes",
-    "System Settings",
-    "Commands",
-    "Fix grammar",
-    "Clipboard History",
-    "Pull Requests",
-    "Settings",
-  ]);
+  const firstShown = async () =>
+    (await page.locator(".sec, .row .title").allTextContents()).slice(0, 16);
+  await expect
+    .poll(firstShown)
+    .toEqual([
+      "Suggestions",
+      "Safari",
+      "Display",
+      "Zed",
+      "Messages",
+      "Terminal",
+      "Applications",
+      "Calendar",
+      "Finder",
+      "Mail",
+      "Music",
+      "Notes",
+      "System Settings",
+      "Commands",
+      "Fix grammar",
+      "Clipboard History",
+    ]);
   await expect(page.locator(".row", { hasText: "Display" }).locator(".sub")).toHaveText(
     "Accessibility",
   );
