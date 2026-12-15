@@ -184,17 +184,7 @@ async fn focus(terminal: Terminal, id: String, window: String) -> Result<(), Str
         }
         Terminal::Rex => {
             let rex = rex_app().ok_or_else(missing)?;
-            let shown = rex::go(
-                runner(rex.program.clone(), TERN_LIMIT),
-                runner(PathBuf::from(rex::OSASCRIPT), SCRIPT_LIMIT),
-                &window,
-                &id,
-            );
-            if shown.is_ok() {
-                return Ok(());
-            }
-            bring_forward(&rex)?;
-            shown
+            go_rex(&rex, &window, &id)
         }
         Terminal::Herdr => {
             let program = herdr_program().ok_or_else(missing)?;
@@ -205,7 +195,43 @@ async fn focus(terminal: Terminal, id: String, window: String) -> Result<(), Str
     .await?
 }
 
+fn go_rex(rex: &Tern, session: &str, block: &str) -> Result<(), String> {
+    let shown = rex::go(
+        runner(rex.program.clone(), TERN_LIMIT),
+        runner(PathBuf::from(rex::OSASCRIPT), SCRIPT_LIMIT),
+        session,
+        block,
+    );
+    if shown.is_ok() {
+        return Ok(());
+    }
+    bring_forward(rex)?;
+    shown
+}
+
+fn running_herdr(view: &SessionsView) -> Option<&Tab> {
+    view.groups
+        .iter()
+        .flat_map(|group| group.tabs.iter())
+        .find(|tab| tab.agent == Agent::Other && tab.program == "herdr")
+}
+
 fn show_herdr(program: &Path, session: &str, pane: &str) -> Result<(), String> {
+    if let Some(tern) = tern() {
+        let view = read_all(&Known::default()).unwrap_or_else(|_| SessionsView::empty(State::Closed));
+        if let Some(tab) = running_herdr(&view) {
+            run(&tern.program, &focus_arguments(&tab.id, &tab.window), TERN_LIMIT)
+                .map_err(|_| "Tern could not show Herdr's tab.".to_owned())?;
+            return bring_forward(&tern);
+        }
+    }
+    if let Some(rex) = rex_app() {
+        let view = rex::read(runner(rex.program.clone(), TERN_LIMIT), &home())
+            .unwrap_or_else(|_| SessionsView::empty(State::Closed));
+        if let Some(tab) = running_herdr(&view) {
+            return go_rex(&rex, &tab.window, &tab.id);
+        }
+    }
     let processes = run(
         Path::new(PS),
         &owned(&["-axo", "pid=,ppid=,uid=,args="]),

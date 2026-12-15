@@ -1,5 +1,5 @@
 import { For, Index, Match, Show, Switch, createEffect, type JSX } from "solid-js";
-import { AgentMark } from "./AgentMark";
+import { AgentMark, TERMINAL_ICONS } from "./AgentMark";
 import {
   TERMINAL_NAMES,
   extraOf,
@@ -116,6 +116,9 @@ export function SessionsList(props: {
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => sessions().switchTo(scope)}
               >
+                <Show when={scope !== "all" && scope}>
+                  {(terminal) => <img class="tn-sci" src={TERMINAL_ICONS[terminal()]} alt="" />}
+                </Show>
                 {scopeName(scope)}
                 <Show when={countOf(scope)}>{(count) => <span class="n">{count()}</span>}</Show>
               </span>
@@ -201,7 +204,7 @@ export function SessionsList(props: {
                           onMouseDown={(event) => event.preventDefault()}
                           onClick={() => props.onPick(at)}
                         >
-                          <AgentMark tab={line().tab} />
+                          <AgentMark tab={line().tab} terminal={line().terminal} />
                           <span class="tn-name">{titleOf(line().tab)}</span>
                           <Show when={extra()}>
                             <span class="tn-extra">{extra()}</span>
