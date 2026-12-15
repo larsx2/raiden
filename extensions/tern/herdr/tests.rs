@@ -385,3 +385,27 @@ fn opens_a_new_tab_in_the_pane_folder_and_workspace() {
         ]
     );
 }
+
+#[test]
+fn finds_the_app_a_herdr_window_runs_in() {
+    let herdr = Path::new("/opt/homebrew/bin/herdr");
+    let processes = "  101     1 /opt/homebrew/bin/herdr server\n  200     1 /Applications/Ghostling.app/Contents/MacOS/ghostling\n  201   200 /usr/bin/login -flp robin\n  202   201 -zsh\n  203   202 /opt/homebrew/bin/herdr --session harbor\n";
+    assert_eq!(
+        host_app(processes, herdr),
+        Some("/Applications/Ghostling.app".to_owned())
+    );
+    assert_eq!(host_app("  101     1 /opt/homebrew/bin/herdr server\n", herdr), None);
+    let typed = "  300     1 /Applications/Tern.app/Contents/MacOS/tern\n  301   300 -zsh\n  302   301 herdr\n";
+    assert_eq!(host_app(typed, herdr), Some("/Applications/Tern.app".to_owned()));
+    assert_eq!(host_app("  203     1 /opt/homebrew/bin/herdr\n", herdr), None);
+}
+
+#[test]
+fn attaches_to_the_session_it_was_asked_for() {
+    let herdr = Path::new("/opt/homebrew/bin/herdr");
+    assert_eq!(attach_command(herdr, "default"), vec!["/opt/homebrew/bin/herdr"]);
+    assert_eq!(
+        attach_command(herdr, "harbor"),
+        vec!["/opt/homebrew/bin/herdr", "--session", "harbor"]
+    );
+}

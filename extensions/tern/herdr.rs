@@ -340,5 +340,45 @@ pub fn open_tab(
         .ok_or_else(|| "Herdr could not open a new tab.".to_owned())
 }
 
+pub fn host_app(processes: &str, server: &Path) -> Option<String> {
+    let table: Vec<(u32, u32, &str)> = processes
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.split_whitespace();
+            let pid = parts.next()?.parse().ok()?;
+            let parent = parts.next()?.parse().ok()?;
+            let start = line.find(parts.next()?)?;
+            Some((pid, parent, &line[start..]))
+        })
+        .collect();
+    let program = server.to_string_lossy();
+    let client = table.iter().find(|(_, _, command)| {
+        let mut words = command.split_whitespace();
+        words
+            .next()
+            .is_some_and(|first| first == program || first == "herdr")
+            && words.next() != Some("server")
+    })?;
+    let mut parent = client.1;
+    for _ in 0..16 {
+        let (_, next, command) = table.iter().find(|(pid, _, _)| *pid == parent)?;
+        if let Some(at) = command.find(".app/Contents/MacOS/") {
+            let bundle = &command[..at + 4];
+            return bundle.starts_with('/').then(|| bundle.to_owned());
+        }
+        parent = *next;
+    }
+    None
+}
+
+pub fn attach_command(program: &Path, session: &str) -> Vec<String> {
+    let program = program.to_string_lossy().into_owned();
+    if session == "default" {
+        vec![program]
+    } else {
+        vec![program, "--session".to_owned(), session.to_owned()]
+    }
+}
+
 #[cfg(test)]
 mod tests;

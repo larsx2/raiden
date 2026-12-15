@@ -22,6 +22,7 @@ const POLL: Duration = Duration::from_millis(10);
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
 const AT_ONCE: usize = 8;
 const OPEN: &str = "/usr/bin/open";
+const PS: &str = "/bin/ps";
 const APP: &str = "Tern.app";
 const PROGRAM: &str = "Contents/MacOS/tern";
 const NO_ANSWER: &str = "Tern did not answer. Raiden will try again.";
@@ -183,19 +184,51 @@ async fn focus(terminal: Terminal, id: String, window: String) -> Result<(), Str
         }
         Terminal::Rex => {
             let rex = rex_app().ok_or_else(missing)?;
-            rex::go(
-                runner(rex.program, TERN_LIMIT),
+            let shown = rex::go(
+                runner(rex.program.clone(), TERN_LIMIT),
                 runner(PathBuf::from(rex::OSASCRIPT), SCRIPT_LIMIT),
                 &window,
                 &id,
-            )
+            );
+            if shown.is_ok() {
+                return Ok(());
+            }
+            bring_forward(&rex)?;
+            shown
         }
         Terminal::Herdr => {
             let program = herdr_program().ok_or_else(missing)?;
-            herdr::focus(runner(program, TERN_LIMIT), &window, &id)
+            herdr::focus(runner(program.clone(), TERN_LIMIT), &window, &id)?;
+            show_herdr(&program, &window, &id)
         }
     })
     .await?
+}
+
+fn show_herdr(program: &Path, session: &str, pane: &str) -> Result<(), String> {
+    let processes = run(Path::new(PS), &owned(&["-axo", "pid=,ppid=,args="]), TERN_LIMIT)
+        .unwrap_or_default();
+    if let Some(app) = herdr::host_app(&processes, program) {
+        return run(Path::new(OPEN), &owned(&["-a", &app]), OPEN_LIMIT)
+            .map(drop)
+            .map_err(|_| "Raiden could not bring Herdr's terminal forward.".to_owned());
+    }
+    let tern = tern().ok_or_else(|| HERDR_CLOSED.to_owned())?;
+    let folder = folder_of(Terminal::Herdr, pane, session).unwrap_or_else(|_| {
+        home().to_string_lossy().into_owned()
+    });
+    let window = tern_window(&tern).ok_or_else(|| HERDR_CLOSED.to_owned())?;
+    let mut arguments = owned(&["new", "tab", "--window", &window, "--cwd", &folder, "--"]);
+    arguments.extend(herdr::attach_command(program, session));
+    run(&tern.program, &arguments, TERN_LIMIT)
+        .map_err(|_| "Tern could not open Herdr.".to_owned())?;
+    bring_forward(&tern)
+}
+
+fn tern_window(tern: &Tern) -> Option<String> {
+    run(&tern.program, &owned(&["inspect", "--json"]), TERN_LIMIT)
+        .ok()
+        .and_then(|found| sessions::windows(&found).into_iter().find(|key| sessions::is_window(key)))
 }
 
 #[tauri::command]
