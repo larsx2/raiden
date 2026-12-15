@@ -6,7 +6,7 @@ macro_rules! extensions {
     };
 }
 
-extensions!(github);
+extensions!(github, tern);
 
 #[cfg(test)]
 mod tests;

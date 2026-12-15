@@ -1,0 +1,164 @@
+import { For, Index, Match, Show, Switch, createEffect, type JSX } from "solid-js";
+import { extraOf, markOf, programOf, titleOf, type Line, type Sessions } from "./sessions";
+import { TernMark } from "./TernMark";
+
+function Running(props: { line: Line }): JSX.Element {
+  const tab = () => props.line.tab;
+  return (
+    <div class="tn-meta">
+      <Switch
+        fallback={
+          <>
+            <b>{programOf(tab())}</b> in {tab().shown}
+          </>
+        }
+      >
+        <Match when={tab().agent === "shell"}>
+          A shell in <b>{tab().shown}</b>
+        </Match>
+      </Switch>
+    </div>
+  );
+}
+
+function Detail(props: { line: Line; screen: string[] }): JSX.Element {
+  return (
+    <div class="tn-det">
+      <div class="tn-title">{titleOf(props.line.tab)}</div>
+      <Running line={props.line} />
+      <div class="tn-meta">{`Tab ${props.line.tab.number} of the ${props.line.group.name} session`}</div>
+      <div class="tn-screen" aria-label="The tab's last screen">
+        <For each={props.screen}>{(text) => <div>{text || " "}</div>}</For>
+      </div>
+    </div>
+  );
+}
+
+function Empty(props: { title: string; text: string }): JSX.Element {
+  return (
+    <div class="tn-empty">
+      <TernMark />
+      <div class="tn-et">{props.title}</div>
+      <div class="tn-ep">{props.text}</div>
+    </div>
+  );
+}
+
+export function SessionsList(props: {
+  sessions: Sessions;
+  menuOpen: boolean;
+  onPick: (at: number) => void;
+}): JSX.Element {
+  const sessions = () => props.sessions;
+  let pointer: string | undefined;
+
+  const hover = (event: MouseEvent, at: number) => {
+    const where = `${event.screenX},${event.screenY}`;
+    if (
+      pointer !== undefined &&
+      pointer !== where &&
+      !props.menuOpen &&
+      at !== sessions().selected()
+    ) {
+      sessions().select(at);
+    }
+    pointer = where;
+  };
+
+  return (
+    <Show
+      when={sessions().loaded()}
+      fallback={
+        <Show when={sessions().unread()}>
+          {(text) => (
+            <div class="tn-full">
+              <div class="none">{text()}</div>
+            </div>
+          )}
+        </Show>
+      }
+    >
+      <Switch>
+        <Match when={sessions().state() === "missing"}>
+          <Empty
+            title="Tern is not installed"
+            text="Sessions lists the tabs open in Tern, the terminal app."
+          />
+        </Match>
+        <Match when={sessions().state() === "closed"}>
+          <Empty
+            title="Tern is closed"
+            text="Press Enter to open it. Your sessions come back as you left them."
+          />
+        </Match>
+        <Match when={sessions().lines().length === 0}>
+          <div class="tn-full">
+            <Show
+              when={sessions().query().trim()}
+              fallback={<div class="none">No tabs are open in Tern.</div>}
+            >
+              {(typed) => (
+                <div class="none">
+                  {`No session matches “${typed()}”.`}
+                  <span>Press Esc to clear the search.</span>
+                </div>
+              )}
+            </Show>
+          </div>
+        </Match>
+        <Match when={sessions().selectedLine()}>
+          {(chosen) => (
+            <div class="tn-split">
+              <div class="tn-list" role="listbox" aria-label="Sessions">
+                <Index each={sessions().lines()}>
+                  {(line, at) => {
+                    const picked = () => sessions().selected() === at;
+                    const first = () => sessions().lines()[at - 1]?.group.id !== line().group.id;
+                    const extra = () => extraOf(line().tab, line().group);
+                    return (
+                      <>
+                        <Show when={first()}>
+                          <div class="tn-sec" role="presentation">
+                            <span>{line().group.name}</span>
+                            <Show when={line().group.onScreen}>
+                              <span class="tn-on">on screen</span>
+                            </Show>
+                          </div>
+                        </Show>
+                        <div
+                          ref={(element) =>
+                            createEffect(() => {
+                              if (picked()) {
+                                element.scrollIntoView({ block: "nearest" });
+                              }
+                            })
+                          }
+                          class="tn-row"
+                          classList={{ selected: picked() }}
+                          role="option"
+                          aria-selected={picked()}
+                          onMouseMove={(event) => hover(event, at)}
+                          onMouseDown={(event) => event.preventDefault()}
+                          onClick={() => props.onPick(at)}
+                        >
+                          <span class={`tn-mark ${line().tab.agent}`} title={programOf(line().tab)}>
+                            {markOf(line().tab)}
+                          </span>
+                          <span class="tn-name">{titleOf(line().tab)}</span>
+                          <Show when={extra()}>
+                            <span class="tn-extra">{extra()}</span>
+                          </Show>
+                        </div>
+                      </>
+                    );
+                  }}
+                </Index>
+              </div>
+              <Detail line={chosen()} screen={sessions().screenLines()} />
+            </div>
+          )}
+        </Match>
+      </Switch>
+    </Show>
+  );
+}

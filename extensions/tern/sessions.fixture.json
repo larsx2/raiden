@@ -1,0 +1,97 @@
+{
+  "groups": [
+    {
+      "id": "101",
+      "name": "harbor",
+      "onScreen": true,
+      "tabs": [
+        {
+          "id": "111",
+          "window": "2",
+          "title": "Explain the tide tables",
+          "folder": "/Users/robin/Code/harbor",
+          "shown": "~/Code/harbor",
+          "number": 1,
+          "agent": "claude",
+          "program": ""
+        },
+        {
+          "id": "112",
+          "window": "2",
+          "title": "LAMP: Lighthouse rollout plan",
+          "folder": "/Users/robin/Code/harbor/.worktrees/lighthouse",
+          "shown": "~/Code/harbor/.worktrees/lighthouse",
+          "number": 2,
+          "agent": "omp",
+          "program": ""
+        },
+        {
+          "id": "113",
+          "title": "",
+          "window": "2",
+          "folder": "/Users/robin/Code/harbor",
+          "shown": "~/Code/harbor",
+          "number": 3,
+          "agent": "shell",
+          "program": ""
+        }
+      ]
+    },
+    {
+      "id": "201",
+      "name": "ledger",
+      "onScreen": false,
+      "tabs": [
+        {
+          "id": "211",
+          "window": "2",
+          "title": "Reconcile the March invoices",
+          "folder": "/Users/robin/Code/ledger",
+          "shown": "~/Code/ledger",
+          "number": 1,
+          "agent": "codex",
+          "program": ""
+        },
+        {
+          "id": "212",
+          "window": "2",
+          "title": "notes.md",
+          "folder": "/Users/robin/Notes",
+          "shown": "~/Notes",
+          "number": 2,
+          "agent": "other",
+          "program": "nvim"
+        }
+      ]
+    },
+    {
+      "id": "301",
+      "name": "beacon.site",
+      "onScreen": false,
+      "tabs": [
+        {
+          "id": "311",
+          "window": "2",
+          "title": "Polish the beacon landing page",
+          "folder": "/Users/robin/Code/beacon.site",
+          "shown": "~/Code/beacon.site",
+          "number": 1,
+          "agent": "opencode",
+          "program": ""
+        }
+      ]
+    }
+  ],
+  "screens": {
+    "111": [
+      "❯ which tide table is wrong?",
+      "",
+      "⏺ The March table uses last year's offsets. I fixed it and the",
+      "  harbor tests pass again.",
+      "",
+      "✻ Done in 41s"
+    ],
+    "112": ["Rollout plan written: three steps, one per pier.", "› "],
+    "113": ["~/Code/harbor main ❯ ls", "docs  src  tests", "~/Code/harbor main ❯"]
+  }
+}

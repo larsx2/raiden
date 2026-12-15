@@ -1,5 +1,5 @@
 {
   "identifier": "extensions",
   "windows": ["main"],
-  "permissions": ["github:default"]
+  "permissions": ["github:default", "tern:default"]
 }
