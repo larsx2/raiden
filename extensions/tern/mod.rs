@@ -12,6 +12,7 @@ macro_rules! names {
 
 pub const COMMANDS: &[&str] = commands!(names);
 
+pub mod herdr;
 #[cfg(feature = "tauri")]
 mod plugin;
 pub mod sessions;
