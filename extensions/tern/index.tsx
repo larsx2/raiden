@@ -45,7 +45,7 @@ function sessionsScreen(frame: Frame): Screen {
     move: sessions.move,
     page: (direction) => sessions.page(direction * frame.rowsPerPage(ROWS_PER_PAGE, ROW_HEIGHT)),
     edge: (last) => sessions.page(last ? count() : -count()),
-    tab: () => undefined,
+    tab: (step) => sessions.tab(step),
   };
 }
 

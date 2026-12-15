@@ -1,19 +1,27 @@
 import type { Scene } from "../scenes";
 import { mode } from ".";
 import fixture from "./sessions.fixture.json";
-import type { SessionsView, State } from "./sessions";
+import type { Group, State, Terminal, TerminalView } from "./sessions";
 
 const params = new URLSearchParams(location.search);
 const state = (params.get("tern") ?? "open") as State;
 const screens: Record<string, string[]> = fixture.screens;
+const shown = (params.get("terminals") ?? "tern,rex,herdr").split(",") as Terminal[];
 
-const sessionsView = (): SessionsView => ({
-  state,
-  groups:
-    state === "open" && params.get("tabs") !== "none"
-      ? (fixture.groups as SessionsView["groups"])
-      : [],
-});
+const terminalView = (terminal: Terminal): TerminalView => {
+  if (terminal === "herdr") {
+    return { terminal, state: "closed", groups: [], problem: null };
+  }
+  if (terminal === "rex") {
+    return { terminal, state: "open", groups: fixture.rex as Group[], problem: null };
+  }
+  return {
+    terminal,
+    state,
+    groups: state === "open" && params.get("tabs") !== "none" ? (fixture.groups as Group[]) : [],
+    problem: null,
+  };
+};
 
 const sessionsCall = async (command: string, args?: Record<string, unknown>) => {
   switch (command) {
@@ -21,7 +29,9 @@ const sessionsCall = async (command: string, args?: Record<string, unknown>) => 
       if (params.get("readfails") === "1") {
         throw "Raiden could not reach Tern.";
       }
-      return sessionsView();
+      return shown
+        .filter((terminal) => !args?.["only"] || args["only"] === terminal)
+        .map(terminalView);
     case "plugin:tern|screen":
       return screens[String(args?.["id"])] ?? [];
     case "plugin:tern|focus":
@@ -34,7 +44,7 @@ const sessionsCall = async (command: string, args?: Record<string, unknown>) => 
 
 export const scene: Scene = {
   fixture: "tern",
-  row: { name: "Sessions", path: mode.id, under: "Tern" },
+  row: { name: "Sessions", path: mode.id, under: "Terminals" },
   commands: "plugin:tern|",
   start: (query) => ({ query, menu: params.get("actions") === "1" }),
   call: sessionsCall,

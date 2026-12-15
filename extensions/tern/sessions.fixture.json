@@ -92,6 +92,40 @@
       "✻ Done in 41s"
     ],
     "112": ["Rollout plan written: three steps, one per pier.", "› "],
-    "113": ["~/Code/harbor main ❯ ls", "docs  src  tests", "~/Code/harbor main ❯"]
-  }
+    "113": ["~/Code/harbor main ❯ ls", "docs  src  tests", "~/Code/harbor main ❯"],
+    "block:0000b1": [
+      "› Prune the release notes",
+      "",
+      "Trimmed three duplicate entries from the 2.4 notes."
+    ]
+  },
+  "rex": [
+    {
+      "id": "session:0000a1",
+      "name": "orchard",
+      "onScreen": false,
+      "tabs": [
+        {
+          "id": "block:0000b1",
+          "window": "session:0000a1",
+          "title": "Prune the release notes",
+          "folder": "/Users/robin/Code/orchard",
+          "shown": "~/Code/orchard",
+          "number": 1,
+          "agent": "codex",
+          "program": ""
+        },
+        {
+          "id": "block:0000b2",
+          "window": "session:0000a1",
+          "title": "",
+          "folder": "/Users/robin/Code/orchard",
+          "shown": "~/Code/orchard",
+          "number": 2,
+          "agent": "shell",
+          "program": ""
+        }
+      ]
+    }
+  ]
 }

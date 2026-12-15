@@ -1,14 +1,50 @@
 use std::path::Path;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub const VIEW_ID: &str = "raiden:tern-sessions";
 pub const VIEW_TITLE: &str = "Sessions";
-pub const UNDER: &str = "Tern";
+pub const UNDER: &str = "Terminals";
 pub const SCREEN_LINES: usize = 40;
 const FAR_RIGHT: usize = 24;
 pub(super) const SHELLS: [&str; 7] = ["zsh", "bash", "fish", "sh", "dash", "nu", "login"];
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Terminal {
+    Tern,
+    Rex,
+    Herdr,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalView {
+    pub terminal: Terminal,
+    pub state: State,
+    pub groups: Vec<Group>,
+    pub problem: Option<String>,
+}
+
+impl TerminalView {
+    pub fn of(terminal: Terminal, read: Result<SessionsView, String>) -> Self {
+        match read {
+            Ok(view) => Self {
+                terminal,
+                state: view.state,
+                groups: view.groups,
+                problem: None,
+            },
+            Err(problem) => Self {
+                terminal,
+                state: State::Open,
+                groups: Vec::new(),
+                problem: Some(problem),
+            },
+        }
+    }
+}
 
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]

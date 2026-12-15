@@ -185,3 +185,53 @@
   color: var(--text-2);
   line-height: 1.5;
 }
+
+.tn-scopes {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 12px 6px;
+  border-bottom: 0.5px solid var(--sep);
+}
+
+.tn-sc {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 7px;
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.tn-sc.on {
+  background: var(--kbd-bg);
+  color: var(--text);
+}
+
+.tn-sc .n {
+  color: var(--text-3);
+  font-weight: 400;
+}
+
+.tn-sc.on .n {
+  color: var(--text-2);
+}
+
+.tn-sk {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--text-3);
+  font-size: 11px;
+}
+
+.tn-sk kbd {
+  height: 16px;
+  min-width: 16px;
+  font-size: 10.5px;
+  color: var(--text-2);
+}

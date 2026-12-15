@@ -20,8 +20,14 @@ export type Group = {
   tabs: Tab[];
 };
 export type State = "open" | "closed" | "missing";
-export type SessionsView = { state: State; groups: Group[] };
-export type Line = { tab: Tab; group: Group };
+export type Terminal = "tern" | "rex" | "herdr";
+export type TerminalView = {
+  terminal: Terminal;
+  state: State;
+  groups: Group[];
+  problem: string | null;
+};
+export type Line = { tab: Tab; group: Group; terminal: Terminal };
 
 export const SESSIONS_TITLE = "Sessions";
 export const SESSIONS_PLACEHOLDER = "Search sessions";
@@ -30,6 +36,32 @@ export const NEW_TAB_KEYS = "⌘ N";
 export const COPY_PATH_KEYS = "⌘ ⇧ C";
 export const REVEAL_KEYS = "⌘ ↵";
 export const REFRESH_MS = 2000;
+
+export const TERMINAL_NAMES: Record<Terminal, string> = {
+  tern: "Tern",
+  rex: "Rex",
+  herdr: "Herdr",
+};
+
+export const tabCount = (view: TerminalView) =>
+  view.groups.reduce((count, group) => count + group.tabs.length, 0);
+
+export function firstShown(views: TerminalView[], wanted?: string): Terminal | null {
+  const asked = views.find((view) => view.terminal === wanted);
+  if (asked) {
+    return asked.terminal;
+  }
+  return (views.find((view) => tabCount(view) > 0) ?? views[0])?.terminal ?? null;
+}
+
+export function terminalAfter(
+  views: TerminalView[],
+  current: Terminal | null,
+  step: 1 | -1,
+): Terminal | null {
+  const at = views.findIndex((view) => view.terminal === current);
+  return views[clamp(at + step, views.length)]?.terminal ?? current;
+}
 
 export const AGENT_NAMES: Record<Agent, string> = {
   claude: "Claude Code",
@@ -75,7 +107,7 @@ export function extraOf(tab: Tab, group: Group): string {
   return folder.toLowerCase().startsWith(stem) || tab.shown === "~" ? "" : folder;
 }
 
-export const keyOf = (line: Line) => `${line.tab.window}/${line.tab.id}`;
+export const keyOf = (line: Line) => `${line.terminal}/${line.tab.window}/${line.tab.id}`;
 
 export function matches(line: Line, query: string): boolean {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
@@ -91,9 +123,12 @@ export function matches(line: Line, query: string): boolean {
   return words.every((word) => text.includes(word));
 }
 
-export function linesOf(groups: Group[], query: string): Line[] {
-  return groups
-    .flatMap((group) => group.tabs.map((tab) => ({ tab, group })))
+export function linesOf(view: TerminalView | undefined, query: string): Line[] {
+  if (!view) {
+    return [];
+  }
+  return view.groups
+    .flatMap((group) => group.tabs.map((tab) => ({ tab, group, terminal: view.terminal })))
     .filter((line) => matches(line, query));
 }
 
@@ -112,7 +147,8 @@ const problemOf = (error: unknown) =>
 export function createSessions(options: Pick<Frame, "call" | "copyText">) {
   const { call, copyText } = options;
   const [open, setOpen] = createSignal(false);
-  const [view, setView] = createSignal<SessionsView | null>(null);
+  const [views, setViews] = createSignal<TerminalView[] | null>(null);
+  const [terminal, setTerminal] = createSignal<Terminal | null>(null);
   const [query, setQuery] = createSignal("");
   const [selected, setSelected] = createSignal(0);
   const [notice, setNotice] = createSignal("");
@@ -126,7 +162,8 @@ export function createSessions(options: Pick<Frame, "call" | "copyText">) {
   let reading = false;
   let ticker: ReturnType<typeof setInterval> | undefined;
 
-  const lines = createMemo(() => linesOf(view()?.groups ?? [], query()));
+  const view = () => views()?.find((found) => found.terminal === terminal());
+  const lines = createMemo(() => linesOf(view(), query()));
   const at = () => clamp(selected(), lines().length);
   const selectedLine = (): Line | undefined => lines()[at()];
   const state = () => view()?.state ?? null;
@@ -144,6 +181,7 @@ export function createSessions(options: Pick<Frame, "call" | "copyText">) {
     const mine = ++screens;
     const key = keyOf(line);
     const found = await call<string[]>("screen", {
+      terminal: line.terminal,
       id: line.tab.id,
       window: line.tab.window,
     }).catch(() => null);
@@ -153,32 +191,42 @@ export function createSessions(options: Pick<Frame, "call" | "copyText">) {
     }
   };
 
-  const take = (next: SessionsView) => {
+  const take = (next: TerminalView[], wanted?: string) => {
     const before = selectedLine();
     const was = at();
     batch(() => {
-      setView(next);
-      setSelected(keptSelection(before, was, linesOf(next.groups, query())));
+      const merged = (views() ?? []).map(
+        (old) => next.find((found) => found.terminal === old.terminal) ?? old,
+      );
+      const all = views() ? merged : next;
+      setViews(all);
+      const shown = terminal() ?? firstShown(all, wanted);
+      setTerminal(shown);
+      const now = all.find((found) => found.terminal === shown);
+      setSelected(keptSelection(before, was, linesOf(now, query())));
     });
     void loadScreen();
   };
 
-  const read = async (picked?: Picked) => {
+  const read = async (picked?: Picked, wanted?: string) => {
     const mine = ++reads;
     reading = true;
-    const found = await call<SessionsView>("view", picked).catch((error: unknown) => {
-      if (mine === reads && !view()) {
-        setUnread(problemOf(error));
-      }
-      return null;
-    });
+    const only = views() ? terminal() : null;
+    const found = await call<TerminalView[]>("view", { ...picked, only }).catch(
+      (error: unknown) => {
+        if (mine === reads && !views()) {
+          setUnread(problemOf(error));
+        }
+        return null;
+      },
+    );
     if (mine !== reads) {
       return;
     }
     reading = false;
     if (found) {
       setUnread(null);
-      take(found);
+      take(found, wanted);
     }
   };
 
@@ -194,7 +242,8 @@ export function createSessions(options: Pick<Frame, "call" | "copyText">) {
     reading = false;
     batch(() => {
       setOpen(true);
-      setView(null);
+      setViews(null);
+      setTerminal(null);
       setQuery(start?.query ?? "");
       setSelected(0);
       setNotice("");
@@ -203,7 +252,7 @@ export function createSessions(options: Pick<Frame, "call" | "copyText">) {
     });
     clearInterval(ticker);
     ticker = setInterval(tick, REFRESH_MS);
-    await read(picked);
+    await read(picked, start?.tab);
   };
 
   const hide = () => {
@@ -213,7 +262,8 @@ export function createSessions(options: Pick<Frame, "call" | "copyText">) {
     clearInterval(ticker);
     batch(() => {
       setOpen(false);
-      setView(null);
+      setViews(null);
+      setTerminal(null);
       setNotice("");
       setUnread(null);
       setScreen(null);
@@ -242,25 +292,47 @@ export function createSessions(options: Pick<Frame, "call" | "copyText">) {
 
   const failed = (error: unknown) => setNotice(problemOf(error));
 
+  const where = (line: Line) => ({
+    terminal: line.terminal,
+    id: line.tab.id,
+    window: line.tab.window,
+  });
   const go = (line: Line) => {
-    call("focus", { id: line.tab.id, window: line.tab.window }).catch(failed);
+    call("focus", where(line)).catch(failed);
   };
   const newTab = (line: Line) => {
-    call("open_tab", { id: line.tab.id, window: line.tab.window }).catch(failed);
+    call("open_tab", where(line)).catch(failed);
   };
   const reveal = (line: Line) => {
-    call("reveal", { id: line.tab.id, window: line.tab.window }).catch(failed);
+    call("reveal", where(line)).catch(failed);
   };
   const copyPath = (line: Line) => {
     copyText(line.tab.folder).then(() => setNotice("Copied the path"), failed);
   };
   const launch = () => {
-    call("launch").catch(failed);
+    call("launch", { terminal: terminal() }).catch(failed);
   };
 
+  const switchTo = (next: Terminal | null) => {
+    if (!next || next === terminal()) {
+      return;
+    }
+    screens++;
+    batch(() => {
+      setTerminal(next);
+      setSelected(0);
+      setNotice("");
+      setScreen(null);
+    });
+    void loadScreen();
+  };
+
+  const tab = (step: 1 | -1) => switchTo(terminalAfter(views() ?? [], terminal(), step));
+
   const primary = (): Action | undefined => {
-    if (state() === "closed") {
-      return { title: "Open Tern", keys: GO_KEYS, hides: true, run: launch };
+    const shown = terminal();
+    if (state() === "closed" && shown && shown !== "herdr") {
+      return { title: `Open ${TERMINAL_NAMES[shown]}`, keys: GO_KEYS, hides: true, run: launch };
     }
     const line = selectedLine();
     return line && state() === "open"
@@ -297,6 +369,11 @@ export function createSessions(options: Pick<Frame, "call" | "copyText">) {
   };
 
   const shortcut = (keys: string): boolean => {
+    const numbered = (views() ?? []).find((_, index) => keys === `⌘ ${index + 1}`);
+    if (numbered) {
+      switchTo(numbered.terminal);
+      return true;
+    }
     const line = selectedLine();
     if (!line || state() !== "open") {
       return false;
@@ -319,9 +396,13 @@ export function createSessions(options: Pick<Frame, "call" | "copyText">) {
   return {
     open,
     view,
+    views,
+    terminal,
+    tab,
+    switchTo,
     state,
     unread,
-    loaded: () => view() !== null,
+    loaded: () => views() !== null,
     query,
     lines,
     selected: at,

@@ -1,6 +1,14 @@
 import { For, Index, Match, Show, Switch, createEffect, type JSX } from "solid-js";
 import { AgentMark } from "./AgentMark";
-import { extraOf, programOf, titleOf, type Line, type Sessions } from "./sessions";
+import {
+  TERMINAL_NAMES,
+  extraOf,
+  programOf,
+  tabCount,
+  titleOf,
+  type Line,
+  type Sessions,
+} from "./sessions";
 import { TernMark } from "./TernMark";
 
 function Running(props: { line: Line }): JSX.Element {
@@ -51,6 +59,11 @@ export function SessionsList(props: {
   onPick: (at: number) => void;
 }): JSX.Element {
   const sessions = () => props.sessions;
+  const name = () => TERMINAL_NAMES[sessions().terminal() ?? "tern"];
+  const closedText = () =>
+    sessions().terminal() === "herdr"
+      ? "Start herdr in a terminal and its sessions show up here."
+      : "Press Enter to open it. Your sessions come back as you left them.";
   let pointer: string | undefined;
 
   const hover = (event: MouseEvent, at: number) => {
@@ -79,24 +92,48 @@ export function SessionsList(props: {
         </Show>
       }
     >
+      <Show when={(sessions().views() ?? []).length > 1}>
+        <div class="tn-scopes" role="tablist" aria-label="Terminals">
+          <For each={sessions().views() ?? []}>
+            {(view) => (
+              <span
+                class="tn-sc"
+                classList={{ on: sessions().terminal() === view.terminal }}
+                role="tab"
+                aria-selected={sessions().terminal() === view.terminal}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => sessions().switchTo(view.terminal)}
+              >
+                {TERMINAL_NAMES[view.terminal]}
+                <Show when={view.state === "open" && !view.problem}>
+                  <span class="n">{tabCount(view)}</span>
+                </Show>
+              </span>
+            )}
+          </For>
+          <span class="tn-sk">
+            <kbd>⌘</kbd>
+            <kbd>1</kbd>…<kbd>⌘</kbd>
+            <kbd>{(sessions().views() ?? []).length}</kbd>
+          </span>
+        </div>
+      </Show>
       <Switch>
-        <Match when={sessions().state() === "missing"}>
-          <Empty
-            title="Tern is not installed"
-            text="Sessions lists the tabs open in Tern, the terminal app."
-          />
+        <Match when={sessions().view()?.problem}>
+          {(text) => (
+            <div class="tn-full">
+              <div class="none">{text()}</div>
+            </div>
+          )}
         </Match>
         <Match when={sessions().state() === "closed"}>
-          <Empty
-            title="Tern is closed"
-            text="Press Enter to open it. Your sessions come back as you left them."
-          />
+          <Empty title={`${name()} is closed`} text={closedText()} />
         </Match>
         <Match when={sessions().lines().length === 0}>
           <div class="tn-full">
             <Show
               when={sessions().query().trim()}
-              fallback={<div class="none">No tabs are open in Tern.</div>}
+              fallback={<div class="none">{`No tabs are open in ${name()}.`}</div>}
             >
               {(typed) => (
                 <div class="none">

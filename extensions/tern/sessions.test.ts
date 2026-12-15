@@ -12,13 +12,22 @@ import {
   programOf,
   titleOf,
   type Group,
-  type SessionsView,
+  type TerminalView,
   type State,
 } from "./sessions";
 
 const GROUPS = fixture.groups as Group[];
 const [harbor, ledger, beacon] = GROUPS as [Group, Group, Group];
-const lineOf = (group: Group, at: number) => ({ group, tab: group.tabs[at]! });
+const lineOf = (group: Group, at: number) => ({
+  group,
+  tab: group.tabs[at]!,
+  terminal: "tern" as const,
+});
+type SessionsView = { state: State; groups: Group[] };
+const asViews = (view: SessionsView): TerminalView[] => [
+  { terminal: "tern", ...view, problem: null },
+];
+const asView = (groups: Group[]) => asViews({ state: "open", groups })[0];
 
 describe("what a line shows", () => {
   it("uses the tab's title, else the folder for a shell and the program for anything else", () => {
@@ -57,7 +66,7 @@ describe("searching", () => {
   });
 
   it("keeps the sessions' order and their tabs' order", () => {
-    expect(linesOf(GROUPS, "").map((line) => line.tab.id)).toEqual([
+    expect(linesOf(asView(GROUPS), "").map((line) => line.tab.id)).toEqual([
       "111",
       "112",
       "113",
@@ -65,11 +74,15 @@ describe("searching", () => {
       "212",
       "311",
     ]);
-    expect(linesOf(GROUPS, "harbor").map((line) => line.tab.id)).toEqual(["111", "112", "113"]);
+    expect(linesOf(asView(GROUPS), "harbor").map((line) => line.tab.id)).toEqual([
+      "111",
+      "112",
+      "113",
+    ]);
   });
 
   it("keeps the same tab selected when the list changes, else the same place", () => {
-    const all = linesOf(GROUPS, "");
+    const all = linesOf(asView(GROUPS), "");
     const fewer = all.filter((line) => line.tab.id !== "111");
     expect(keptSelection(all[2], 2, fewer)).toBe(1);
     expect(keptSelection(all[0], 5, fewer)).toBe(4);
@@ -88,7 +101,7 @@ function harness(state: State = "open", groups: Group[] = GROUPS) {
   const call = vi.fn(async (command: string, args?: Record<string, unknown>) => {
     sent.push(args === undefined ? { command } : { command, args });
     if (command === "view") {
-      return view;
+      return asViews(view);
     }
     if (command === "screen") {
       return new Promise<string[]>((resolve) => {
@@ -128,12 +141,12 @@ describe("the screen", () => {
     await sessions.show({ query: "" }, { query: "sess", row: 0 });
     expect(sent[0]).toEqual({
       command: "view",
-      args: { query: "sess", row: 0 },
+      args: { query: "sess", row: 0, only: null },
     });
     expect(sessions.selectedLine()?.tab.id).toBe("111");
     expect(sent).toContainEqual({
       command: "screen",
-      args: { id: "111", window: "2" },
+      args: { terminal: "tern", id: "111", window: "2" },
     });
     expect(sessions.screenLines()).toEqual([]);
     screens["111"]?.(["⏺ Done"]);
@@ -188,7 +201,7 @@ describe("the screen", () => {
   it("goes to the tab with Enter, and its actions reach the tab they were shown for", async () => {
     const { sessions, sent, copied, dispose } = harness();
     await sessions.show();
-    const tab = { id: "111", window: "2" };
+    const tab = { terminal: "tern", id: "111", window: "2" };
     expect(sessions.primary()).toMatchObject({
       title: "Go to Tab",
       keys: "↵",
@@ -224,11 +237,11 @@ describe("the screen", () => {
     expect(sessions.shortcut("⌘ R")).toBe(false);
     expect(sent).toContainEqual({
       command: "open_tab",
-      args: { id: "211", window: "2" },
+      args: { terminal: "tern", id: "211", window: "2" },
     });
     expect(sent).toContainEqual({
       command: "reveal",
-      args: { id: "211", window: "2" },
+      args: { terminal: "tern", id: "211", window: "2" },
     });
     dispose();
   });
@@ -241,7 +254,7 @@ describe("the screen", () => {
       hides: true,
     });
     closed.sessions.primary()?.run();
-    expect(closed.sent).toContainEqual({ command: "launch" });
+    expect(closed.sent).toContainEqual({ command: "launch", args: { terminal: "tern" } });
     expect(closed.sessions.actions()).toEqual([]);
     expect(closed.sent.some((one) => one.command === "screen")).toBe(false);
     closed.dispose();
@@ -253,7 +266,7 @@ describe("the screen", () => {
 
   it("starts no read while one is still running, and a failed read keeps the list", async () => {
     let views = 0;
-    let answer: ((view: SessionsView) => void) | undefined;
+    let answer: ((view: TerminalView[]) => void) | undefined;
     let fail: ((reason: string) => void) | undefined;
     const sessions = createRoot(() =>
       createSessions({
@@ -263,9 +276,9 @@ describe("the screen", () => {
           }
           views++;
           if (views === 1) {
-            return { state: "open", groups: GROUPS };
+            return asViews({ state: "open", groups: GROUPS });
           }
-          return new Promise<SessionsView>((resolve, reject) => {
+          return new Promise<TerminalView[]>((resolve, reject) => {
             answer = resolve;
             fail = reject;
           });
@@ -284,19 +297,19 @@ describe("the screen", () => {
     expect(sessions.state()).toBe("open");
     vi.advanceTimersByTime(REFRESH_MS);
     expect(views).toBe(3);
-    answer?.({ state: "open", groups: [ledger] });
+    answer?.(asViews({ state: "open", groups: [ledger] }));
     await settle();
     expect(sessions.lines().map((line) => line.tab.id)).toEqual(["211", "212"]);
     sessions.hide();
   });
 
   it("ignores a read that answers after Sessions was left", async () => {
-    let answer: ((view: SessionsView) => void) | undefined;
+    let answer: ((view: TerminalView[]) => void) | undefined;
     const sessions = createRoot(() =>
       createSessions({
         call: (async (command: string) =>
           command === "view"
-            ? new Promise<SessionsView>((resolve) => {
+            ? new Promise<TerminalView[]>((resolve) => {
                 answer = resolve;
               })
             : []) as never,
@@ -305,9 +318,73 @@ describe("the screen", () => {
     );
     void sessions.show();
     sessions.hide();
-    answer?.({ state: "open", groups: GROUPS });
+    answer?.(asViews({ state: "open", groups: GROUPS }));
     await settle();
     expect(sessions.loaded()).toBe(false);
+  });
+
+  it("moves between terminals with Tab and ⌘ numbers, stops at the ends, and refreshes only the one shown", async () => {
+    const sent: Sent[] = [];
+    const rex: TerminalView = {
+      terminal: "rex",
+      state: "open",
+      groups: [{ ...ledger, id: "r1", name: "dune" }],
+      problem: null,
+    };
+    const herdr: TerminalView = { terminal: "herdr", state: "closed", groups: [], problem: null };
+    const sessions = createRoot(() =>
+      createSessions({
+        call: (async (command: string, args?: Record<string, unknown>) => {
+          sent.push(args === undefined ? { command } : { command, args });
+          if (command !== "view") {
+            return [];
+          }
+          const all = [...asViews({ state: "open", groups: GROUPS }), rex, herdr];
+          return args?.["only"] ? all.filter((view) => view.terminal === args["only"]) : all;
+        }) as never,
+        copyText: async () => {},
+      }),
+    );
+    await sessions.show();
+    expect(sessions.terminal()).toBe("tern");
+    sessions.tab(-1);
+    expect(sessions.terminal()).toBe("tern");
+    sessions.tab(1);
+    expect(sessions.terminal()).toBe("rex");
+    expect(sessions.lines().map((line) => [line.terminal, line.tab.id])).toEqual([
+      ["rex", "211"],
+      ["rex", "212"],
+    ]);
+    expect(sessions.shortcut("⌘ 3")).toBe(true);
+    expect(sessions.terminal()).toBe("herdr");
+    expect(sessions.state()).toBe("closed");
+    expect(sessions.primary()).toBeUndefined();
+    sessions.tab(1);
+    expect(sessions.terminal()).toBe("herdr");
+    sessions.shortcut("⌘ 2");
+    vi.advanceTimersByTime(REFRESH_MS);
+    await settle();
+    expect(sent.filter((one) => one.command === "view").at(-1)?.args?.["only"]).toBe("rex");
+    expect(sessions.lines()).toHaveLength(2);
+    sessions.hide();
+  });
+
+  it("opens on the terminal it was asked for", async () => {
+    const sessions = createRoot(() =>
+      createSessions({
+        call: (async (command: string) =>
+          command === "view"
+            ? [
+                ...asViews({ state: "open", groups: GROUPS }),
+                { terminal: "rex", state: "open", groups: [ledger], problem: null },
+              ]
+            : []) as never,
+        copyText: async () => {},
+      }),
+    );
+    await sessions.show({ tab: "rex" });
+    expect(sessions.terminal()).toBe("rex");
+    sessions.hide();
   });
 
   it("says why when an action fails", async () => {
@@ -315,7 +392,7 @@ describe("the screen", () => {
       createSessions({
         call: (async (command: string) => {
           if (command === "view") {
-            return { state: "open", groups: GROUPS };
+            return asViews({ state: "open", groups: GROUPS });
           }
           if (command === "focus") {
             throw "That tab is no longer open in Tern.";
