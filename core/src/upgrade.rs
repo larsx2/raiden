@@ -180,16 +180,41 @@ pub fn latest(answer: &str, wanted: &str) -> Result<Release, String> {
 /// assert_eq!(team("Identifier=dev.raiden\nTeamIdentifier=AB12CD34EF\n"), Some("AB12CD34EF".to_owned()));
 /// assert_eq!(team("TeamIdentifier=not set\n"), None);
 /// assert_eq!(team("Signature=adhoc\n"), None);
+/// assert_eq!(team("TeamIdentifier=AB12CD34EF\nTeamIdentifier=ZZ99\n"), None);
 /// ```
 pub fn team(details: &str) -> Option<String> {
-    details
+    let mut found = details
         .lines()
-        .find_map(|line| line.trim().strip_prefix("TeamIdentifier="))
-        .map(str::trim)
-        .filter(|team| {
-            (1..=20).contains(&team.len()) && team.bytes().all(|byte| byte.is_ascii_alphanumeric())
-        })
-        .map(str::to_owned)
+        .filter_map(|line| line.strip_prefix("TeamIdentifier="));
+    let team = found.next()?;
+    (found.next().is_none() && is_team(team)).then(|| team.to_owned())
+}
+
+fn is_team(text: &str) -> bool {
+    (1..=20).contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_alphanumeric())
+}
+
+fn is_bundle_id(text: &str) -> bool {
+    (1..=200).contains(&text.len())
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'.' || byte == b'-')
+}
+
+/// ```
+/// use raiden_core::upgrade::requirement;
+/// let rule = requirement("AB12CD34EF", "dev.raiden").expect("a rule");
+/// assert!(rule.contains("certificate leaf[subject.OU] = \"AB12CD34EF\""));
+/// assert!(rule.contains("identifier \"dev.raiden\""));
+/// assert_eq!(requirement("AB\" or true", "dev.raiden"), None);
+/// assert_eq!(requirement("AB12CD34EF", "dev.raiden\" or anchor"), None);
+/// ```
+pub fn requirement(team: &str, id: &str) -> Option<String> {
+    (is_team(team) && is_bundle_id(id)).then(|| {
+        format!(
+            "=anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"{team}\" and identifier \"{id}\""
+        )
+    })
 }
 
 pub fn listing_arguments(seconds: u64) -> Vec<String> {

@@ -12,6 +12,8 @@ export const STEPS = [
   "Restarting",
 ] as const;
 
+export const RESTARTING = 4;
+
 export type Phase = "built" | "checking" | "latest" | "available" | "working" | "failed";
 export type Note = { kind: "new" | "fixed"; text: string };
 export type UpgradeView = {
@@ -65,7 +67,7 @@ export function subline(view: UpgradeView, now: number): string {
     case "working":
       return "Raiden restarts by itself when it's done.";
     case "failed":
-      return "Nothing was changed.";
+      return view.step >= RESTARTING ? "The new version is in place." : "Nothing was changed.";
   }
 }
 
@@ -137,7 +139,9 @@ export function createUpgrade(call: Call) {
       case "available":
         return { title: "Upgrade and Restart", keys: "↵", hides: false, run: start };
       case "failed":
-        return { title: "Try Again", keys: "↵", hides: false, run: start };
+        return (view()?.step ?? 0) >= RESTARTING
+          ? undefined
+          : { title: "Try Again", keys: "↵", hides: false, run: start };
       case "latest":
         return { title: "Check Again", keys: "↵", hides: false, run: () => void check() };
       default:

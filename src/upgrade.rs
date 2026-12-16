@@ -58,6 +58,45 @@ struct Inner {
     percent: u8,
     problem: Option<String>,
     looking: bool,
+    installing: bool,
+}
+
+impl Inner {
+    fn may_look(&self, asked: bool) -> bool {
+        let fresh = self.checked.is_some_and(|at| at.elapsed() < EVERY);
+        let waiting = self.phase == Phase::Failed;
+        !self.installing && !self.looking && (asked || !(fresh || waiting))
+    }
+
+    fn settle(&mut self, found: Result<Release, String>) {
+        self.looking = false;
+        self.checked = Some(Instant::now());
+        if self.installing {
+            return;
+        }
+        match found {
+            Ok(release) => {
+                self.phase = if upgrade::newer(CURRENT, &release.version) {
+                    Phase::Available
+                } else {
+                    Phase::Latest
+                };
+                self.release = Some(release);
+            }
+            Err(why) => {
+                let newer = self
+                    .release
+                    .as_ref()
+                    .is_some_and(|release| upgrade::newer(CURRENT, &release.version));
+                self.phase = if newer {
+                    Phase::Available
+                } else {
+                    Phase::Latest
+                };
+                self.problem = Some(why);
+            }
+        }
+    }
 }
 
 pub struct Upgrade {
@@ -91,6 +130,7 @@ impl Upgrade {
                 percent: 0,
                 problem: None,
                 looking: false,
+                installing: false,
             }),
             state: state.to_path_buf(),
         }
@@ -161,8 +201,7 @@ impl Upgrade {
         }
         {
             let mut inner = self.lock();
-            let fresh = inner.checked.is_some_and(|at| at.elapsed() < EVERY);
-            if inner.phase == Phase::Working || inner.looking || (!asked && fresh) {
+            if !inner.may_look(asked) {
                 return;
             }
             inner.looking = true;
@@ -177,33 +216,7 @@ impl Upgrade {
         )
         .map_err(|_| UNREACHABLE.to_owned())
         .and_then(|answer| upgrade::latest(&answer, &upgrade::asset_name(std::env::consts::ARCH)));
-        let mut inner = self.lock();
-        inner.looking = false;
-        inner.checked = Some(Instant::now());
-        match found {
-            Ok(release) => {
-                inner.phase = if upgrade::newer(CURRENT, &release.version) {
-                    Phase::Available
-                } else {
-                    Phase::Latest
-                };
-                inner.release = Some(release);
-            }
-            Err(why) => {
-                let newer = inner
-                    .release
-                    .as_ref()
-                    .is_some_and(|release| upgrade::newer(CURRENT, &release.version));
-                inner.phase = if newer {
-                    Phase::Available
-                } else {
-                    Phase::Latest
-                };
-                if asked {
-                    inner.problem = Some(why);
-                }
-            }
-        }
+        self.lock().settle(found);
     }
 
     fn step(&self, step: usize, percent: u8) {
@@ -293,7 +306,7 @@ pub async fn start_upgrade(upgrade: State<'_, Arc<Upgrade>>) -> Result<(), Strin
         .map_err(|_| "Raiden couldn't start the upgrade.".to_owned())??;
     let release = {
         let mut inner = upgrade.lock();
-        if inner.phase == Phase::Working {
+        if inner.installing {
             return Ok(());
         }
         let release = inner
@@ -301,6 +314,7 @@ pub async fn start_upgrade(upgrade: State<'_, Arc<Upgrade>>) -> Result<(), Strin
             .clone()
             .filter(|release| upgrade::newer(CURRENT, &release.version))
             .ok_or_else(|| "There's no newer version to install.".to_owned())?;
+        inner.installing = true;
         inner.phase = Phase::Working;
         inner.step = 0;
         inner.percent = 0;
@@ -308,23 +322,26 @@ pub async fn start_upgrade(upgrade: State<'_, Arc<Upgrade>>) -> Result<(), Strin
         release
     };
     std::thread::spawn(move || {
-        let failure = match install(&upgrade, &own, &release) {
-            Ok(()) => moving::relaunch(&own.bundle),
-            Err(why) => why,
+        let (failure, swapped) = match install(&upgrade, &own, &release) {
+            Ok(()) => (moving::relaunch(&own.bundle), true),
+            Err(why) => (why, false),
         };
         let mut inner = upgrade.lock();
         inner.phase = Phase::Failed;
         inner.problem = Some(failure);
+        inner.installing = swapped;
     });
     Ok(())
 }
 
 fn install(upgrade: &Upgrade, own: &Own, release: &Release) -> Result<(), String> {
     let work = upgrade.state.join("upgrade");
+    detach(&work.join("mount"));
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work)
         .map_err(|error| format!("Raiden couldn't make a folder for the download: {error}"))?;
     let result = install_in(upgrade, own, release, &work);
+    detach(&work.join("mount"));
     let _ = std::fs::remove_dir_all(&work);
     result
 }
@@ -383,15 +400,7 @@ fn install_in(upgrade: &Upgrade, own: &Own, release: &Release, work: &Path) -> R
         &mount.join(raiden_core::moving::NAME),
         &staging,
     );
-    let _ = run(
-        Path::new(HDIUTIL),
-        &words(&["detach", "-quiet", "-force"])
-            .into_iter()
-            .chain([mount.to_string_lossy().into_owned()])
-            .collect::<Vec<_>>(),
-        SHORT_LIMIT,
-        |_| {},
-    );
+    detach(&mount);
     if let Err(why) = copied {
         let _ = std::fs::remove_dir_all(&staging);
         return Err(why);
@@ -409,7 +418,8 @@ fn check_and_copy(own: &Own, release: &Release, app: &Path, staging: &Path) -> R
     if !is_app {
         return Err(refused("The download has no Raiden app in it."));
     }
-    verify(app).map_err(|()| refused("Apple's signature on the new version doesn't check out."))?;
+    verify(app, own)
+        .map_err(|()| refused("The new version isn't signed by Raiden's developer."))?;
     run(
         Path::new(SPCTL),
         &[
@@ -422,11 +432,6 @@ fn check_and_copy(own: &Own, release: &Release, app: &Path, staging: &Path) -> R
         |_| {},
     )
     .map_err(|_| refused("Apple hasn't approved the new version."))?;
-    if team_of(app).as_deref() != Some(own.team.as_str()) {
-        return Err(refused(
-            "The new version isn't signed by Raiden's developer.",
-        ));
-    }
     if info(app, "CFBundleIdentifier").as_deref() != Some(own.id.as_str()) {
         return Err(refused("The download isn't Raiden."));
     }
@@ -443,16 +448,20 @@ fn check_and_copy(own: &Own, release: &Release, app: &Path, staging: &Path) -> R
         |_| {},
     )
     .map_err(|_| refused("Raiden couldn't copy the new version."))?;
-    verify(staging).map_err(|()| refused("The copied version doesn't check out."))
+    verify(staging, own).map_err(|()| refused("The copied version doesn't check out."))
 }
 
-fn verify(app: &Path) -> Result<(), ()> {
+fn verify(app: &Path, own: &Own) -> Result<(), ()> {
+    let rule = upgrade::requirement(&own.team, &own.id).ok_or(())?;
     run(
         Path::new(CODESIGN),
-        &words(&["--verify", "--deep", "--strict"])
-            .into_iter()
-            .chain([app.to_string_lossy().into_owned()])
-            .collect::<Vec<_>>(),
+        &[
+            "--verify".to_owned(),
+            "--deep".to_owned(),
+            "--strict".to_owned(),
+            format!("-R{rule}"),
+            app.to_string_lossy().into_owned(),
+        ],
         CHECK_LIMIT,
         |_| {},
     )
@@ -476,6 +485,22 @@ fn replace(bundle: &Path, staging: &Path) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+fn detach(mount: &Path) {
+    if mount.is_dir() {
+        let _ = run(
+            Path::new(HDIUTIL),
+            &[
+                "detach".to_owned(),
+                "-quiet".to_owned(),
+                "-force".to_owned(),
+                mount.to_string_lossy().into_owned(),
+            ],
+            SHORT_LIMIT,
+            |_| {},
+        );
+    }
 }
 
 fn sha256_file(path: &Path) -> Option<String> {
@@ -613,6 +638,74 @@ mod tests {
 
     fn version(at: &Path) -> String {
         std::fs::read_to_string(at.join("Contents/version")).unwrap_or_default()
+    }
+
+    fn inner(phase: Phase) -> Inner {
+        Inner {
+            phase,
+            own: None,
+            release: None,
+            checked: None,
+            step: 0,
+            percent: 0,
+            problem: None,
+            looking: false,
+            installing: false,
+        }
+    }
+
+    fn release(version: &str) -> Release {
+        Release {
+            version: version.to_owned(),
+            link: String::new(),
+            sha256: String::new(),
+            size: 1,
+            published: String::new(),
+            notes: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_check_that_ends_during_an_upgrade_leaves_it_alone() {
+        let mut found = inner(Phase::Working);
+        found.installing = true;
+        found.looking = true;
+        assert!(!found.may_look(true));
+        found.settle(Ok(release("99.0.0")));
+        assert_eq!(found.phase, Phase::Working);
+        assert!(found.release.is_none());
+        assert!(!found.looking);
+    }
+
+    #[test]
+    fn looks_again_only_when_asked_or_when_the_last_look_is_old() {
+        let mut found = inner(Phase::Latest);
+        assert!(found.may_look(false));
+        found.checked = Some(Instant::now());
+        assert!(!found.may_look(false));
+        assert!(found.may_look(true));
+        found.looking = true;
+        assert!(!found.may_look(true));
+        let failed = inner(Phase::Failed);
+        assert!(!failed.may_look(false));
+        assert!(failed.may_look(true));
+    }
+
+    #[test]
+    fn offers_only_a_newer_version_and_says_why_a_look_failed() {
+        let mut found = inner(Phase::Checking);
+        found.settle(Ok(release("99.0.0")));
+        assert_eq!(found.phase, Phase::Available);
+        found.settle(Err(UNREACHABLE.to_owned()));
+        assert_eq!(found.phase, Phase::Available);
+        assert_eq!(found.problem.as_deref(), Some(UNREACHABLE));
+        let mut same = inner(Phase::Checking);
+        same.settle(Ok(release(CURRENT)));
+        assert_eq!(same.phase, Phase::Latest);
+        let mut lost = inner(Phase::Checking);
+        lost.settle(Err(UNREACHABLE.to_owned()));
+        assert_eq!(lost.phase, Phase::Latest);
+        assert_eq!(lost.problem.as_deref(), Some(UNREACHABLE));
     }
 
     #[test]

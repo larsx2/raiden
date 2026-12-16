@@ -3,6 +3,7 @@ import type { Mode } from "../../extensions/frame";
 import type { LeavingScreen } from "./FileSearch";
 import { Done, Glyph } from "./parts";
 import {
+  RESTARTING,
   STEPS,
   UPGRADE_TITLE,
   UPGRADE_VIEW,
@@ -93,7 +94,11 @@ export function UpgradeView(props: { upgrade: Upgrade; icon: Icon }): JSX.Elemen
             <Show when={shown().phase === "failed" && shown().problem}>
               {(problem) => (
                 <div class="up-fail">
-                  <b>Raiden didn't install the new version.</b>
+                  <b>
+                    {shown().step >= RESTARTING
+                      ? "Raiden couldn't restart."
+                      : "Raiden didn't install the new version."}
+                  </b>
                   {problem()}
                 </div>
               )}

@@ -54,6 +54,7 @@ describe("what the screen says", () => {
     expect(subline(viewOf({ phase: "latest" }), NOW)).toBe("This is the newest version.");
     expect(subline(viewOf({ phase: "latest", problem: "No GitHub." }), NOW)).toBe("No GitHub.");
     expect(subline(viewOf({ phase: "failed" }), NOW)).toBe("Nothing was changed.");
+    expect(subline(viewOf({ phase: "failed", step: 4 }), NOW)).toBe("The new version is in place.");
   });
 
   it("marks steps done, under way, waiting or where it stopped", () => {
@@ -123,6 +124,10 @@ describe("the screen", () => {
     );
     await upgrade.show();
     expect(upgrade.primary()?.title).toBe("Try Again");
+    answer = viewOf({ phase: "failed", step: 4, problem: "Open it from there." });
+    vi.advanceTimersByTime(POLL_MS);
+    await settle();
+    expect(upgrade.primary()).toBeUndefined();
     answer = viewOf({ phase: "latest" });
     vi.advanceTimersByTime(POLL_MS);
     await settle();
