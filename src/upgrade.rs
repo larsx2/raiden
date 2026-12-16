@@ -26,6 +26,7 @@ const CHECK_LIMIT: Duration = Duration::from_secs(300);
 const SHORT_LIMIT: Duration = Duration::from_secs(120);
 const FIRST_CHECK: Duration = Duration::from_secs(30);
 const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+const WAKE: Duration = Duration::from_secs(60 * 60);
 const MAX_OUTPUT: u64 = 2 * 1024 * 1024;
 const STAGING: &str = ".Raiden.app.upgrading";
 const PREVIOUS: &str = ".Raiden.app.previous";
@@ -64,8 +65,7 @@ struct Inner {
 impl Inner {
     fn may_look(&self, asked: bool) -> bool {
         let fresh = self.checked.is_some_and(|at| at.elapsed() < EVERY);
-        let waiting = self.phase == Phase::Failed;
-        !self.installing && !self.looking && (asked || !(fresh || waiting))
+        !self.installing && !self.looking && (asked || !fresh)
     }
 
     fn settle(&mut self, found: Result<Release, String>) {
@@ -73,6 +73,13 @@ impl Inner {
         self.checked = Some(Instant::now());
         if self.installing {
             return;
+        }
+        if self.phase == Phase::Failed {
+            let known = self.release.as_ref().map(|release| release.version.clone());
+            match &found {
+                Ok(release) if Some(&release.version) != known.as_ref() => {}
+                _ => return,
+            }
         }
         match found {
             Ok(release) => {
@@ -82,6 +89,7 @@ impl Inner {
                     Phase::Latest
                 };
                 self.release = Some(release);
+                self.problem = None;
             }
             Err(why) => {
                 let newer = self
@@ -205,8 +213,10 @@ impl Upgrade {
                 return;
             }
             inner.looking = true;
-            inner.phase = Phase::Checking;
-            inner.problem = None;
+            if inner.phase != Phase::Failed {
+                inner.phase = Phase::Checking;
+                inner.problem = None;
+            }
         }
         let found = run(
             Path::new(CURL),
@@ -478,11 +488,18 @@ fn replace(bundle: &Path, staging: &Path) -> Result<(), String> {
         format!("Raiden couldn't set itself aside: {error}. Your copy is untouched.")
     })?;
     if let Err(error) = std::fs::rename(staging, bundle) {
-        let _ = std::fs::rename(&previous, bundle);
+        let restored = std::fs::rename(&previous, bundle).is_ok();
         let _ = std::fs::remove_dir_all(staging);
-        return Err(format!(
-            "Raiden couldn't put the new version in place: {error}. Your copy is untouched."
-        ));
+        return Err(if restored {
+            format!(
+                "Raiden couldn't put the new version in place: {error}. Your copy is untouched."
+            )
+        } else {
+            format!(
+                "Raiden couldn't put the new version in place: {error}. Your copy is at {}. Rename it to Raiden.app to use it.",
+                previous.display()
+            )
+        });
     }
     Ok(())
 }
@@ -614,7 +631,7 @@ pub fn start(app: &AppHandle, state: &Path) {
             if upgrade.own().is_err() {
                 return;
             }
-            std::thread::sleep(EVERY);
+            std::thread::sleep(WAKE);
         }
     });
 }
@@ -687,8 +704,7 @@ mod tests {
         found.looking = true;
         assert!(!found.may_look(true));
         let failed = inner(Phase::Failed);
-        assert!(!failed.may_look(false));
-        assert!(failed.may_look(true));
+        assert!(failed.may_look(false));
     }
 
     #[test]
@@ -706,6 +722,27 @@ mod tests {
         lost.settle(Err(UNREACHABLE.to_owned()));
         assert_eq!(lost.phase, Phase::Latest);
         assert_eq!(lost.problem.as_deref(), Some(UNREACHABLE));
+    }
+
+    #[test]
+    fn a_failed_upgrade_stays_until_a_different_version_comes_out() {
+        let mut found = inner(Phase::Failed);
+        found.release = Some(release("99.0.0"));
+        found.problem = Some("Apple hasn't approved the new version.".to_owned());
+        found.settle(Ok(release("99.0.0")));
+        assert_eq!(found.phase, Phase::Failed);
+        found.settle(Err(UNREACHABLE.to_owned()));
+        assert_eq!(found.phase, Phase::Failed);
+        assert_eq!(
+            found.problem.as_deref(),
+            Some("Apple hasn't approved the new version.")
+        );
+        found.settle(Ok(release("99.0.1")));
+        assert_eq!(found.phase, Phase::Available);
+        assert_eq!(
+            found.release.map(|release| release.version).as_deref(),
+            Some("99.0.1")
+        );
     }
 
     #[test]
