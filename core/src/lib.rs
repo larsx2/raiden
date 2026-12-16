@@ -20,6 +20,7 @@ pub mod speed;
 pub mod system_settings;
 pub mod terminals;
 pub mod typeahead;
+pub mod upgrade;
 pub mod usage;
 #[cfg(target_arch = "wasm32")]
 mod web;

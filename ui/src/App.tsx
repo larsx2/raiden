@@ -93,6 +93,8 @@ import { afterNextPaint, nextTask } from "./speed";
 import { applyTyped, catchUp, type Typed } from "./typeahead";
 import tauri from "../../tauri.conf.json";
 import { SIZE_KEYS, createWindowSize, rowsGained } from "./window";
+import { UPGRADE_VIEW, createUpgrade, pinFirst } from "./upgrading";
+import { createUpgradeScreen, upgradeMode } from "./Upgrade";
 
 const SEARCH_PLACEHOLDER = "Search apps and commands";
 export const FOLLOW_UP_PLACEHOLDER = "Ask a follow-up";
@@ -248,7 +250,8 @@ export function App(props: {
     mode,
     screen: mode.create(frameFor(mode.plugin)),
   }));
-  const screenFor = (id: string | undefined) => screens.find((one) => one.mode.id === id);
+  const screenFor = (id: string | undefined) =>
+    id === UPGRADE_VIEW ? upgrading : screens.find((one) => one.mode.id === id);
   const [entered, setEntered] = createSignal<Entered | null>(null);
   let returnTo = "";
   let modeReturnTo = "";
@@ -297,6 +300,8 @@ export function App(props: {
   const access = createFileAccess({ call: props.call });
   const fileSearchScreen = createFileSearch({ access, icon });
   const fileSearch: Entered = { mode: fileSearchMode(fileSearchScreen), screen: fileSearchScreen };
+  const upgradeScreen = createUpgradeScreen({ upgrade: createUpgrade(props.call), icon });
+  const upgrading: Entered = { mode: upgradeMode(upgradeScreen), screen: upgradeScreen };
   const showingFileSearch = () => shownMode() === fileSearch;
   let settingsUnderFileSearch: string | null = null;
 
@@ -389,7 +394,10 @@ export function App(props: {
         noneAfterFiles = none && ((searchesFiles(asked) && !filesPending()) || stillNone);
         setNothingFound(none ? asked : "");
       } else {
-        const suggested = search?.suggestions(SUGGESTIONS) ?? NO_POSITIONS;
+        const suggested = pinFirst(
+          search?.suggestions(SUGGESTIONS) ?? NO_POSITIONS,
+          apps().findIndex((app) => app.path === UPGRADE_VIEW && app.accessory !== ""),
+        );
         const shownFirst = new Set(Array.from(suggested));
         const all = apps();
         const starting = startingRows(count, suggested).filter(
@@ -2182,6 +2190,9 @@ export function App(props: {
                               <Match when={app()?.path === CLIPBOARD_VIEW}>
                                 <Glyph name="clipboard" />
                               </Match>
+                              <Match when={app()?.path === UPGRADE_VIEW}>
+                                <Glyph name="upgrade" />
+                              </Match>
                               <Match when={modeOf(app())}>{(mode) => mode().icon()}</Match>
                               <Match when={app()?.path === SETTINGS_FILE}>
                                 <Glyph name="file" />
@@ -2201,7 +2212,14 @@ export function App(props: {
                             </Show>
                             <Switch>
                               <Match when={app()?.accessory}>
-                                {(accessory) => <span class="acc">{accessory()}</span>}
+                                {(accessory) => (
+                                  <span
+                                    class="acc"
+                                    classList={{ fresh: app()?.path === UPGRADE_VIEW }}
+                                  >
+                                    {accessory()}
+                                  </span>
+                                )}
                               </Match>
                               <Match when={isAiCommand(app())}>
                                 <span class="sub">Selected text</span>

@@ -27,6 +27,7 @@ mod spotlight;
 mod stress;
 mod terminals;
 mod typeahead;
+mod upgrade;
 mod used;
 mod wake;
 
@@ -340,6 +341,20 @@ async fn apps(
             accessory: String::new(),
         }),
     );
+    let available = app.state::<std::sync::Arc<upgrade::Upgrade>>().available();
+    apps.push(raiden_core::apps::App {
+        name: raiden_core::upgrade::TITLE.to_owned(),
+        path: raiden_core::upgrade::VIEW_ID.to_owned(),
+        under: available.as_ref().map_or_else(
+            || "Raiden".to_owned(),
+            |next| format!("{} to {next}", upgrade::CURRENT),
+        ),
+        accessory: if available.is_some() {
+            "New version".to_owned()
+        } else {
+            String::new()
+        },
+    });
     let raiden_extensions::github::Row {
         name,
         path,
@@ -478,6 +493,9 @@ fn launch(rows: Option<usize>, development: bool) {
             folders(development).1.join("usage"),
         ))
         .manage(sizes::Sizes::new(&folders(development).1))
+        .manage(std::sync::Arc::new(upgrade::Upgrade::new(
+            &folders(development).1,
+        )))
         .on_web_content_process_terminate(crashes::reload)
         .plugin(tauri_nspanel::init())
         .plugin(raiden_extensions::github::init(
@@ -564,7 +582,10 @@ fn launch(rows: Option<usize>, development: bool) {
             grammar::fix_grammar,
             hud::hud_message,
             sizes::window_size,
-            sizes::expand_window
+            sizes::expand_window,
+            upgrade::upgrade_view,
+            upgrade::check_upgrade,
+            upgrade::start_upgrade
         ])
         .setup(move |app| {
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
@@ -589,6 +610,7 @@ fn launch(rows: Option<usize>, development: bool) {
             settings::start(app.handle(), development);
             typeahead::watch();
             clipboard::watch(&app.state::<clipboard::History>());
+            upgrade::start(app.handle(), &folders(development).1);
             Ok(())
         })
         .run(tauri::generate_context!())

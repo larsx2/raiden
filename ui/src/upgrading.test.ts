@@ -1,0 +1,155 @@
+import { createRoot } from "solid-js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  POLL_MS,
+  createUpgrade,
+  headline,
+  pinFirst,
+  released,
+  stepState,
+  subline,
+  type UpgradeView,
+} from "./upgrading";
+
+const DAY = 86_400_000;
+const NOW = Date.parse("2027-01-06T12:00:00Z");
+
+const viewOf = (extra: Partial<UpgradeView> = {}): UpgradeView => ({
+  phase: "available",
+  app: "/Applications/Raiden.app",
+  current: "0.3.0",
+  latest: "0.4.0",
+  published: "2027-01-04T10:00:00Z",
+  notes: [{ kind: "new", text: "Lanterns light the harbor" }],
+  step: 0,
+  percent: 0,
+  problem: null,
+  ...extra,
+});
+
+const settle = async () => {
+  for (let i = 0; i < 5; i++) {
+    await Promise.resolve();
+  }
+};
+
+describe("what the screen says", () => {
+  it("names the new version while there is one, else the running one", () => {
+    expect(headline(viewOf())).toBe("Raiden 0.4.0");
+    expect(headline(viewOf({ phase: "latest" }))).toBe("Raiden 0.3.0");
+    expect(headline(viewOf({ phase: "built", latest: null }))).toBe("Raiden 0.3.0");
+  });
+
+  it("says when the version came out", () => {
+    expect(released("2027-01-06T08:00:00Z", NOW)).toBe("Released today.");
+    expect(released(new Date(NOW - DAY).toISOString(), NOW)).toBe("Released yesterday.");
+    expect(released("2027-01-04T10:00:00Z", NOW)).toBe("Released 2 days ago.");
+    expect(released("", NOW)).toBe("");
+    expect(subline(viewOf(), NOW)).toBe("You have 0.3.0. Released 2 days ago.");
+  });
+
+  it("explains why a copy can't upgrade, and what went wrong", () => {
+    const built = viewOf({ phase: "built", problem: "Move Raiden to Applications first." });
+    expect(subline(built, NOW)).toBe("Move Raiden to Applications first.");
+    expect(subline(viewOf({ phase: "latest" }), NOW)).toBe("This is the newest version.");
+    expect(subline(viewOf({ phase: "latest", problem: "No GitHub." }), NOW)).toBe("No GitHub.");
+    expect(subline(viewOf({ phase: "failed" }), NOW)).toBe("Nothing was changed.");
+  });
+
+  it("marks steps done, under way, waiting or where it stopped", () => {
+    const working = viewOf({ phase: "working", step: 2 });
+    expect([0, 1, 2, 3].map((at) => stepState(working, at))).toEqual([
+      "done",
+      "done",
+      "now",
+      "waiting",
+    ]);
+    const failed = viewOf({ phase: "failed", step: 1 });
+    expect([0, 1, 2].map((at) => stepState(failed, at))).toEqual(["done", "bad", "waiting"]);
+  });
+});
+
+describe("the suggestions", () => {
+  it("puts a waiting upgrade first, once", () => {
+    expect(Array.from(pinFirst(Uint32Array.from([4, 9, 2]), 9))).toEqual([9, 4, 2]);
+    expect(Array.from(pinFirst(Uint32Array.from([4, 2]), 9))).toEqual([9, 4, 2]);
+    expect(Array.from(pinFirst(Uint32Array.from([4, 2]), -1))).toEqual([4, 2]);
+  });
+});
+
+describe("the screen", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it("offers to upgrade, then follows the upgrade as it runs", async () => {
+    const calls: string[] = [];
+    let answer = viewOf();
+    const upgrade = createRoot(() =>
+      createUpgrade((async (command: string) => {
+        calls.push(command);
+        if (command === "start_upgrade") {
+          answer = viewOf({ phase: "working", step: 0, percent: 40 });
+          return null;
+        }
+        return answer;
+      }) as never),
+    );
+    await upgrade.show();
+    expect(upgrade.primary()?.title).toBe("Upgrade and Restart");
+    upgrade.primary()?.run();
+    await settle();
+    expect(calls).toContain("start_upgrade");
+    expect(upgrade.view()?.phase).toBe("working");
+    expect(upgrade.primary()).toBeUndefined();
+    answer = viewOf({ phase: "working", step: 3, percent: 100 });
+    vi.advanceTimersByTime(POLL_MS);
+    await settle();
+    expect(upgrade.view()?.step).toBe(3);
+    upgrade.hide();
+    const asked = calls.length;
+    vi.advanceTimersByTime(POLL_MS * 4);
+    await settle();
+    expect(calls.length).toBe(asked);
+  });
+
+  it("offers to try again, to look again, or nothing for a copy built here", async () => {
+    let answer = viewOf({ phase: "failed", step: 1, problem: "It doesn't match." });
+    const calls: string[] = [];
+    const upgrade = createRoot(() =>
+      createUpgrade((async (command: string) => {
+        calls.push(command);
+        return answer;
+      }) as never),
+    );
+    await upgrade.show();
+    expect(upgrade.primary()?.title).toBe("Try Again");
+    answer = viewOf({ phase: "latest" });
+    vi.advanceTimersByTime(POLL_MS);
+    await settle();
+    expect(upgrade.primary()?.title).toBe("Check Again");
+    upgrade.primary()?.run();
+    await settle();
+    expect(calls).toContain("check_upgrade");
+    answer = viewOf({ phase: "built", latest: null, problem: "Built here." });
+    vi.advanceTimersByTime(POLL_MS);
+    await settle();
+    expect(upgrade.primary()).toBeUndefined();
+    upgrade.hide();
+  });
+
+  it("says why an upgrade could not start", async () => {
+    const upgrade = createRoot(() =>
+      createUpgrade((async (command: string) => {
+        if (command === "start_upgrade") {
+          throw "There's no newer version to install.";
+        }
+        return viewOf();
+      }) as never),
+    );
+    await upgrade.show();
+    upgrade.primary()?.run();
+    await settle();
+    expect(upgrade.starting()).toBe("There's no newer version to install.");
+    upgrade.hide();
+  });
+});
