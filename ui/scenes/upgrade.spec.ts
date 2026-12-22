@@ -24,9 +24,25 @@ test("a new version sits first in Suggestions and opens its screen", async ({ pa
   ]);
   await expect(page.locator("footer")).toContainText("Upgrade and Restart");
   await page.keyboard.press("Enter");
-  await expect.poll(() => sent(page, "start_upgrade")).toHaveLength(1);
+  await expect
+    .poll(() => sent(page, "start_upgrade"))
+    .toEqual([{ command: "start_upgrade", args: { version: "0.4.0" } }]);
   await expect(page.locator(".up-step.now")).toHaveText(/Downloading/);
   await expect(page.locator(".up-bar i")).toHaveAttribute("style", /width: 35%/);
+});
+
+test("Check Again keeps the offer and explains a failed refresh", async ({ page }) => {
+  await open(page, "available&offline=1");
+  await page.keyboard.press("Enter");
+  await expect(page.locator("footer")).toContainText("Upgrade and Restart");
+  await page.keyboard.press("Meta+k");
+  await expect(page.getByText("Check Again", { exact: true })).toBeVisible();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".up-fail")).toHaveText("Couldn't reach GitHub.");
+  await expect(page.locator(".up-title")).toHaveText("Raiden 0.4.0");
+  await expect(page.locator("footer")).toContainText("Upgrade and Restart");
+  expect(await sent(page, "start_upgrade")).toHaveLength(0);
 });
 
 test("discovery updates the next opening without moving a selection", async ({ page }) => {
@@ -74,6 +90,10 @@ test("a stopped upgrade says why, marks the step and offers to try again", async
   );
   await expect(page.locator(".up-fail")).toContainText("Raiden didn't install the new version.");
   await expect(page.locator("footer")).toContainText("Try Again");
+  await page.keyboard.press("Enter");
+  await expect
+    .poll(() => sent(page, "start_upgrade"))
+    .toEqual([{ command: "start_upgrade", args: { version: "0.4.0" } }]);
 });
 
 test("a copy built here explains it can't upgrade and offers nothing", async ({ page }) => {

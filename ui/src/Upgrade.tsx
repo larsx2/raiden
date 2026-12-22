@@ -103,6 +103,9 @@ export function UpgradeView(props: { upgrade: Upgrade; icon: Icon }): JSX.Elemen
                 </div>
               )}
             </Show>
+            <Show when={shown().phase === "available" && shown().problem}>
+              {(problem) => <div class="up-fail">{problem()}</div>}
+            </Show>
             <Show when={props.upgrade.starting()}>
               {(problem) => <div class="up-fail">{problem()}</div>}
             </Show>
@@ -131,7 +134,12 @@ export function createUpgradeScreen(options: { upgrade: Upgrade; icon: Icon }): 
     consent: () => true,
     menu: () => {
       const action = upgrade.primary();
-      return { title: UPGRADE_TITLE, actions: action ? [action] : [] };
+      const actions = action ? [action] : [];
+      const secondary = upgrade.secondary();
+      if (secondary) {
+        actions.push(secondary);
+      }
+      return { title: UPGRADE_TITLE, actions };
     },
     shortcut: () => false,
     movable: () => false,

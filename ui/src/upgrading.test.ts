@@ -93,6 +93,67 @@ describe("the screen", () => {
     expect(upgrade.view()).toBeNull();
   });
 
+  it("keeps newer progress when an earlier poll returns last", async () => {
+    const poll = Promise.withResolvers<UpgradeView>();
+    const call = vi
+      .fn()
+      .mockResolvedValueOnce(viewOf())
+      .mockReturnValueOnce(poll.promise)
+      .mockResolvedValue(viewOf({ phase: "working", step: 2 }));
+    const upgrade = createRoot(() => createUpgrade(call));
+    await upgrade.show();
+    await vi.advanceTimersByTimeAsync(POLL_MS * 2);
+    poll.resolve(viewOf());
+    await settle();
+    expect(upgrade.view()?.step).toBe(2);
+    expect(upgrade.primary()).toBeUndefined();
+    upgrade.hide();
+  });
+
+  it("discards old checks, menu actions and start errors after reopening", async () => {
+    const check = Promise.withResolvers<UpgradeView>();
+    const start = Promise.withResolvers<void>();
+    const call = vi
+      .fn()
+      .mockResolvedValueOnce(viewOf())
+      .mockReturnValueOnce(check.promise)
+      .mockReturnValueOnce(start.promise)
+      .mockResolvedValue(viewOf({ latest: "0.5.0" }));
+    const upgrade = createRoot(() => createUpgrade(call));
+    await upgrade.show();
+    const old = upgrade.primary();
+    upgrade.secondary()?.run();
+    upgrade.primary()?.run();
+    upgrade.hide();
+    const reopening = upgrade.show();
+    expect(upgrade.primary()).toBeUndefined();
+    await reopening;
+    check.resolve(viewOf());
+    start.reject("Couldn't start.");
+    await settle();
+    old?.run();
+    expect(call).toHaveBeenCalledTimes(4);
+    expect(upgrade.view()?.latest).toBe("0.5.0");
+    expect(upgrade.starting()).toBe("");
+    upgrade.hide();
+  });
+
+  it("doesn't install a different offer from an open menu", async () => {
+    const call = vi
+      .fn()
+      .mockResolvedValueOnce(viewOf())
+      .mockResolvedValue(viewOf({ latest: "0.5.0" }));
+    const upgrade = createRoot(() => createUpgrade(call));
+    await upgrade.show();
+    const action = upgrade.primary();
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    action?.run();
+    expect(call).toHaveBeenCalledTimes(2);
+    upgrade.primary()?.run();
+    expect(call).toHaveBeenCalledWith("start_upgrade", { version: "0.5.0" });
+    upgrade.hide();
+  });
+
   it("offers to upgrade, then follows the upgrade as it runs", async () => {
     const calls: string[] = [];
     let answer = viewOf();

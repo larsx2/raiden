@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 mod cache;
+mod exchange;
 
 use crate::hud::{self, Look};
 use crate::moving;
@@ -30,8 +31,6 @@ const FIRST_CHECK: Duration = Duration::from_secs(30);
 const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 const RETRY: Duration = Duration::from_secs(30 * 60);
 const MAX_OUTPUT: u64 = 2 * 1024 * 1024;
-const STAGING: &str = ".Raiden.app.upgrading";
-const PREVIOUS: &str = ".Raiden.app.previous";
 const UNREACHABLE: &str = "Raiden couldn't reach GitHub to look for a new version.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -48,6 +47,7 @@ enum Phase {
 #[derive(Clone)]
 struct Own {
     bundle: PathBuf,
+    identity: exchange::Identity,
     team: String,
     id: String,
 }
@@ -78,6 +78,21 @@ impl Inner {
             }
             self.problem = cached.problem;
         }
+    }
+
+    fn confirmed(&self, version: &str) -> Result<&Release, String> {
+        let release = self
+            .release
+            .as_ref()
+            .filter(|release| upgrade::newer(CURRENT, &release.version))
+            .ok_or("There's no newer version to install.")?;
+        if release.version != version {
+            return Err(
+                "The available version changed. Review the new release notes before upgrading."
+                    .to_owned(),
+            );
+        }
+        Ok(release)
     }
 
     fn request(&mut self, manual: bool) -> bool {
@@ -299,6 +314,14 @@ impl Upgrade {
                 return;
             }
         };
+        if exchange::finish(&self.state, &own.bundle, CURRENT) {
+            hud::show(
+                app,
+                Look::Done,
+                format!("Raiden is up to date: {CURRENT}"),
+                false,
+            );
+        }
         let now = SystemTime::now();
         let cached = cache::load(&self.state, now);
         {
@@ -364,7 +387,13 @@ fn own_copy() -> Result<Own, String> {
     }
     let team = team_of(&bundle).ok_or_else(|| built.to_owned())?;
     let id = info(&bundle, "CFBundleIdentifier").ok_or_else(|| built.to_owned())?;
-    Ok(Own { bundle, team, id })
+    let identity = exchange::Identity::read(&bundle)?;
+    Ok(Own {
+        bundle,
+        identity,
+        team,
+        id,
+    })
 }
 
 fn team_of(app: &Path) -> Option<String> {
@@ -408,18 +437,18 @@ pub async fn check_upgrade(upgrade: State<'_, Arc<Upgrade>>) -> Result<View, ()>
 }
 
 #[tauri::command]
-pub async fn start_upgrade(app: AppHandle, upgrade: State<'_, Arc<Upgrade>>) -> Result<(), String> {
+pub async fn start_upgrade(
+    app: AppHandle,
+    upgrade: State<'_, Arc<Upgrade>>,
+    version: String,
+) -> Result<(), String> {
     let upgrade = upgrade.inner().clone();
     let (own, release) = {
         let mut inner = upgrade.lock();
         if inner.installing {
             return Ok(());
         }
-        let release = inner
-            .release
-            .clone()
-            .filter(|release| upgrade::newer(CURRENT, &release.version))
-            .ok_or_else(|| "There's no newer version to install.".to_owned())?;
+        let release = inner.confirmed(&version)?.clone();
         let own = inner.own.clone().ok_or("Raiden is still starting.")?;
         inner.installing = true;
         inner.phase = Phase::Working;
@@ -445,10 +474,10 @@ pub async fn start_upgrade(app: AppHandle, upgrade: State<'_, Arc<Upgrade>>) -> 
 }
 
 fn install(upgrade: &Upgrade, own: &Own, release: &Release) -> Result<(), String> {
-    let work = upgrade.state.join("upgrade");
-    detach(&work.join("mount"));
-    let _ = std::fs::remove_dir_all(&work);
-    std::fs::create_dir_all(&work)
+    let work = upgrade
+        .state
+        .join(format!("upgrade-{}", std::process::id()));
+    std::fs::create_dir(&work)
         .map_err(|error| format!("Raiden couldn't make a folder for the download: {error}"))?;
     let result = install_in(upgrade, own, release, &work);
     detach(&work.join("mount"));
@@ -478,9 +507,7 @@ fn install_in(upgrade: &Upgrade, own: &Own, release: &Release, work: &Path) -> R
         return Err("The download doesn't match the release, so it may have been changed on the way. Your copy is untouched.".to_owned());
     }
     upgrade.step(2, 100);
-    let folder = own.bundle.parent().unwrap_or(&own.bundle).to_path_buf();
-    let staging = folder.join(STAGING);
-    let _ = std::fs::remove_dir_all(&staging);
+    let staging = exchange::Staging::new(&own.bundle)?;
     let mount = work.join("mount");
     std::fs::create_dir_all(&mount)
         .map_err(|error| format!("Raiden couldn't open the download: {error}"))?;
@@ -508,16 +535,12 @@ fn install_in(upgrade: &Upgrade, own: &Own, release: &Release, work: &Path) -> R
         own,
         release,
         &mount.join(raiden_core::moving::NAME),
-        &staging,
+        staging.path(),
     );
     detach(&mount);
-    if let Err(why) = copied {
-        let _ = std::fs::remove_dir_all(&staging);
-        return Err(why);
-    }
+    copied?;
     upgrade.step(3, 100);
-    replace(&own.bundle, &staging)?;
-    let _ = std::fs::write(upgrade.state.join(upgrade::MARKER), &release.version);
+    staging.replace(&own.bundle, &own.identity, &upgrade.state, &release.version)?;
     upgrade.step(4, 100);
     Ok(())
 }
@@ -577,31 +600,6 @@ fn verify(app: &Path, own: &Own) -> Result<(), ()> {
     )
     .map(drop)
     .map_err(drop)
-}
-
-fn replace(bundle: &Path, staging: &Path) -> Result<(), String> {
-    let folder = bundle.parent().unwrap_or(bundle);
-    let previous = folder.join(PREVIOUS);
-    let _ = std::fs::remove_dir_all(&previous);
-    std::fs::rename(bundle, &previous).map_err(|error| {
-        let _ = std::fs::remove_dir_all(staging);
-        format!("Raiden couldn't set itself aside: {error}. Your copy is untouched.")
-    })?;
-    if let Err(error) = std::fs::rename(staging, bundle) {
-        let restored = std::fs::rename(&previous, bundle).is_ok();
-        let _ = std::fs::remove_dir_all(staging);
-        return Err(if restored {
-            format!(
-                "Raiden couldn't put the new version in place: {error}. Your copy is untouched."
-            )
-        } else {
-            format!(
-                "Raiden couldn't put the new version in place: {error}. Your copy is at {}. Rename it to Raiden.app to use it.",
-                previous.display()
-            )
-        });
-    }
-    Ok(())
 }
 
 fn detach(mount: &Path) {
@@ -704,25 +702,7 @@ fn capped<R: Read + Send + 'static>(stream: Option<R>) -> JoinHandle<Vec<u8>> {
     })
 }
 
-pub fn start(app: &AppHandle, state: &Path) {
-    let marker = state.join(upgrade::MARKER);
-    if let Ok(version) = std::fs::read_to_string(&marker) {
-        let _ = std::fs::remove_file(&marker);
-        if version.trim() == CURRENT {
-            hud::show(
-                app,
-                Look::Done,
-                format!("Raiden is up to date: {CURRENT}"),
-                false,
-            );
-        }
-    }
-    if let Some(folder) =
-        moving::current_bundle().and_then(|bundle| bundle.parent().map(Path::to_path_buf))
-    {
-        let _ = std::fs::remove_dir_all(folder.join(PREVIOUS));
-        let _ = std::fs::remove_dir_all(folder.join(STAGING));
-    }
+pub fn start(app: &AppHandle) {
     let upgrade = app.state::<Arc<Upgrade>>().inner().clone();
     let app = app.clone();
     thread::spawn(move || upgrade.schedule(&app));
@@ -738,15 +718,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).expect("made");
         folder
-    }
-
-    fn app(at: &Path, version: &str) {
-        std::fs::create_dir_all(at.join("Contents")).expect("made");
-        std::fs::write(at.join("Contents/version"), version).expect("written");
-    }
-
-    fn version(at: &Path) -> String {
-        std::fs::read_to_string(at.join("Contents/version")).unwrap_or_default()
     }
 
     fn inner(phase: Phase) -> Inner {
@@ -912,28 +883,14 @@ mod tests {
     }
 
     #[test]
-    fn puts_the_new_copy_in_place_and_sets_the_old_one_aside() {
-        let folder = folder("swap");
-        let bundle = folder.join("Raiden.app");
-        let staging = folder.join(STAGING);
-        app(&bundle, "0.3.0");
-        app(&staging, "0.4.0");
-        assert_eq!(replace(&bundle, &staging), Ok(()));
-        assert_eq!(version(&bundle), "0.4.0");
-        assert_eq!(version(&folder.join(PREVIOUS)), "0.3.0");
-        assert!(!staging.exists());
-        let _ = std::fs::remove_dir_all(&folder);
-    }
-
-    #[test]
-    fn leaves_the_running_copy_where_it_was_when_the_new_one_is_missing() {
-        let folder = folder("keep");
-        let bundle = folder.join("Raiden.app");
-        app(&bundle, "0.3.0");
-        assert!(replace(&bundle, &folder.join(STAGING)).is_err());
-        assert_eq!(version(&bundle), "0.3.0");
-        assert!(!folder.join(PREVIOUS).exists());
-        let _ = std::fs::remove_dir_all(&folder);
+    fn rejects_confirmation_for_a_release_replaced_during_refresh() {
+        let mut found = inner(Phase::Available);
+        found.settle(Ok(release("99.0.0")));
+        found.settle(Ok(release("99.0.1")));
+        assert!(found.confirmed("99.0.0").is_err());
+        assert_eq!(found.confirmed("99.0.1").unwrap().version, "99.0.1");
+        found.settle(Ok(release(CURRENT)));
+        assert!(found.confirmed(CURRENT).is_err());
     }
 
     #[test]

@@ -615,7 +615,7 @@ fn launch(rows: Option<usize>, development: bool) {
             settings::start(app.handle(), development);
             typeahead::watch();
             clipboard::watch(&app.state::<clipboard::History>());
-            upgrade::start(app.handle(), &folders(development).1);
+            upgrade::start(app.handle());
             Ok(())
         })
         .run(tauri::generate_context!())

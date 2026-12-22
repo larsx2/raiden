@@ -90,67 +90,96 @@ export function createUpgrade(call: Call) {
   const [view, setView] = createSignal<UpgradeView | null>(null);
   const [starting, setStarting] = createSignal("");
   let timer: ReturnType<typeof setInterval> | undefined;
-  let shown = false;
+  let request = 0;
+  let applied = 0;
+  let revision = 0;
 
-  const load = async () => {
-    const found = await call<UpgradeView>("upgrade_view").catch(() => null);
-    if (found && shown) {
-      setView(found);
+  const load = async (command = "upgrade_view") => {
+    const id = ++request;
+    const found = await call<UpgradeView>(command).catch(() => {
+      if (command === "check_upgrade" && id > applied) {
+        applied = id;
+        setStarting("Raiden couldn't check for upgrades.");
+      }
+      return null;
+    });
+    if (!found || id <= applied) {
+      return;
     }
+    applied = id;
+    const old = view();
+    if (old?.phase !== found.phase || old.latest !== found.latest || old.step !== found.step) {
+      revision++;
+      setStarting("");
+    }
+    setView(found);
   };
 
-  const stop = () => {
+  const hide = () => {
     if (timer !== undefined) {
       clearInterval(timer);
       timer = undefined;
     }
+    applied = ++request;
+    revision++;
+    setView(null);
+    setStarting("");
   };
 
   const show = async () => {
-    shown = true;
-    setStarting("");
+    hide();
+    timer = setInterval(() => void load(), POLL_MS);
     await load();
-    if (shown && timer === undefined) {
-      timer = setInterval(() => void load(), POLL_MS);
-    }
   };
 
-  const hide = () => {
-    shown = false;
-    stop();
-  };
-
-  const check = async () => {
-    const found = await call<UpgradeView>("check_upgrade").catch(() => null);
-    if (found && shown) {
-      setView(found);
-    }
-  };
-
-  const start = () => {
-    setStarting("");
-    call("start_upgrade").then(
-      () => void load(),
-      (error: unknown) => setStarting(problemOf(error)),
-    );
+  const action = (title: string, keys: string, version?: string): Action => {
+    const offered = revision;
+    const run = () => {
+      if (offered !== revision) {
+        return;
+      }
+      applied = ++request;
+      setStarting("");
+      if (!version) {
+        void load("check_upgrade");
+        return;
+      }
+      const id = applied;
+      call("start_upgrade", { version }).then(
+        () => {
+          if (id === applied) {
+            void load();
+          }
+        },
+        (error: unknown) => {
+          if (id === applied) {
+            setStarting(problemOf(error));
+          }
+        },
+      );
+    };
+    return { title, keys, hides: false, run };
   };
 
   const primary = (): Action | undefined => {
-    switch (view()?.phase) {
+    const shown = view();
+    switch (shown?.phase) {
       case "available":
-        return { title: "Upgrade and Restart", keys: "↵", hides: false, run: start };
+        return shown.latest ? action("Upgrade and Restart", "↵", shown.latest) : undefined;
       case "failed":
-        return (view()?.step ?? 0) >= RESTARTING
-          ? undefined
-          : { title: "Try Again", keys: "↵", hides: false, run: start };
+        return shown.latest && shown.step < RESTARTING
+          ? action("Try Again", "↵", shown.latest)
+          : undefined;
       case "latest":
-        return { title: "Check Again", keys: "↵", hides: false, run: () => void check() };
+        return action("Check Again", "↵");
       default:
         return undefined;
     }
   };
 
-  return { view, starting, show, hide, primary, check };
+  const secondary = () => (view()?.phase === "available" ? action("Check Again", "") : undefined);
+
+  return { view, starting, show, hide, primary, secondary };
 }
 
 export type Upgrade = ReturnType<typeof createUpgrade>;

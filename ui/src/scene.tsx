@@ -324,6 +324,9 @@ const call: Call = async <T,>(command: string, args?: Record<string, unknown>) =
     case "upgrade_view":
       return upgradeState as T;
     case "check_upgrade":
+      if (params.has("offline")) {
+        upgradeState = { ...upgradeState, problem: "Couldn't reach GitHub." };
+      }
       return upgradeState as T;
     case "start_upgrade":
       upgradeState = { ...upgradeState, phase: "working", step: 0, percent: 35, problem: null };
