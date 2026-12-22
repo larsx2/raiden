@@ -106,6 +106,22 @@ impl Inner {
         Ok(release)
     }
 
+    fn begin_retry(&mut self, version: &str) -> Result<bool, String> {
+        if self.phase != Phase::Failed || self.installing {
+            return Ok(false);
+        }
+        self.confirmed(version)?;
+        self.looking = true;
+        Ok(true)
+    }
+
+    fn after_check(&self, version: &str) -> Result<&Release, String> {
+        if let Some(error) = &self.refresh_error {
+            return Err(error.clone());
+        }
+        self.confirmed(version)
+    }
+
     fn request(&mut self, manual: bool) -> bool {
         if self.installing
             || self.looking
@@ -461,12 +477,21 @@ pub async fn start_upgrade(
     version: String,
 ) -> Result<(), String> {
     let upgrade = upgrade.inner().clone();
+    let retry = upgrade.lock().begin_retry(&version)?;
+    if retry {
+        let worker = Arc::clone(&upgrade);
+        let handle = app.clone();
+        tauri::async_runtime::spawn_blocking(move || worker.check(&handle))
+            .await
+            .map_err(|_| "Raiden couldn't refresh the release before retrying.")?;
+        upgrade.wake();
+    }
     let (own, release) = {
         let mut inner = upgrade.lock();
         if inner.installing {
             return Ok(());
         }
-        let release = inner.confirmed(&version)?.clone();
+        let release = inner.after_check(&version)?.clone();
         let own = inner.own.clone().ok_or("Raiden is still starting.")?;
         inner.installing = true;
         inner.phase = Phase::Working;
@@ -914,6 +939,26 @@ mod tests {
             found.release.map(|release| release.version).as_deref(),
             Some("99.0.1")
         );
+    }
+
+    #[test]
+    fn retry_requires_a_fresh_listing_for_the_confirmed_version() {
+        let mut found = inner(Phase::Failed);
+        found.release = Some(release("99.0.0"));
+        found.due = SystemTime::now() + EVERY;
+        assert!(found.begin_retry("99.0.0").unwrap());
+        assert!(found.after_check("99.0.0").is_err());
+        found.settle(Err(UNREACHABLE.to_owned()));
+        assert!(found.after_check("99.0.0").is_err());
+        assert!(found.begin_retry("99.0.0").unwrap());
+        let mut refreshed = release("99.0.0");
+        refreshed.size = 42;
+        found.settle(Ok(refreshed));
+        assert_eq!(found.after_check("99.0.0").unwrap().size, 42);
+        assert!(found.begin_retry("99.0.0").unwrap());
+        found.settle(Ok(release("99.0.1")));
+        assert!(found.after_check("99.0.0").is_err());
+        assert_eq!(found.phase, Phase::Available);
     }
 
     #[test]
