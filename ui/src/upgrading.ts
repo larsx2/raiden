@@ -89,6 +89,7 @@ export function pinFirst(rows: Uint32Array, index: number): Uint32Array {
 export function createUpgrade(call: Call) {
   const [view, setView] = createSignal<UpgradeView | null>(null);
   const [starting, setStarting] = createSignal("");
+  const [changed, setChanged] = createSignal(false);
   let timer: ReturnType<typeof setInterval> | undefined;
   let request = 0;
   let applied = 0;
@@ -108,6 +109,11 @@ export function createUpgrade(call: Call) {
     }
     applied = id;
     const old = view();
+    if (found.phase !== "available") {
+      setChanged(false);
+    } else if (old?.latest && old.latest !== found.latest) {
+      setChanged(true);
+    }
     if (old?.phase !== found.phase || old.latest !== found.latest || old.step !== found.step) {
       revision++;
       setStarting("");
@@ -123,6 +129,7 @@ export function createUpgrade(call: Call) {
     applied = ++request;
     revision++;
     setView(null);
+    setChanged(false);
     setStarting("");
   };
 
@@ -165,6 +172,19 @@ export function createUpgrade(call: Call) {
     const shown = view();
     switch (shown?.phase) {
       case "available":
+        if (changed()) {
+          const offered = revision;
+          return {
+            title: `Review Raiden ${shown.latest}`,
+            keys: "↵",
+            hides: false,
+            run: () => {
+              if (offered === revision) {
+                setChanged(false);
+              }
+            },
+          };
+        }
         return shown.latest ? action("Upgrade and Restart", "↵", shown.latest) : undefined;
       case "failed":
         return shown.latest && shown.step < RESTARTING
@@ -179,7 +199,7 @@ export function createUpgrade(call: Call) {
 
   const secondary = () => (view()?.phase === "available" ? action("Check Again", "") : undefined);
 
-  return { view, starting, show, hide, primary, secondary };
+  return { view, starting, changed, show, hide, primary, secondary };
 }
 
 export type Upgrade = ReturnType<typeof createUpgrade>;

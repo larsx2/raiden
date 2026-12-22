@@ -43,7 +43,16 @@ export function UpgradeView(props: { upgrade: Upgrade; icon: Icon }): JSX.Elemen
                 <div class="up-sub">{subline(shown(), Date.now())}</div>
               </div>
             </div>
-            <Show when={!stepping() && shown().phase === "available" && shown().notes.length > 0}>
+            <Show when={props.upgrade.changed()}>
+              <div class="up-sec">The available version changed. Press Enter to review it.</div>
+            </Show>
+            <Show
+              when={
+                !props.upgrade.changed() &&
+                shown().phase === "available" &&
+                shown().notes.length > 0
+              }
+            >
               <div class="up-sec">What's new</div>
               <ul class="up-notes">
                 <For each={shown().notes}>
@@ -65,7 +74,7 @@ export function UpgradeView(props: { upgrade: Upgrade; icon: Icon }): JSX.Elemen
                 </div>
                 <div>
                   <Done />
-                  If anything fails, this copy stays as it is
+                  If verification fails, Raiden keeps your current copy
                 </div>
               </div>
             </Show>

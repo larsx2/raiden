@@ -31,6 +31,21 @@ test("a new version sits first in Suggestions and opens its screen", async ({ pa
   await expect(page.locator(".up-bar i")).toHaveAttribute("style", /width: 35%/);
 });
 
+test("a changed offer requires reviewing the new release before installing", async ({ page }) => {
+  await open(page, "available");
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".up-title")).toHaveText("Raiden 0.4.0");
+  await page.evaluate(() => window.emitUpgrade?.("0.5.0"));
+  await expect(page.locator("footer")).toContainText("Review Raiden 0.5.0");
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".up-notes")).toBeVisible();
+  expect(await sent(page, "start_upgrade")).toHaveLength(0);
+  await page.keyboard.press("Enter");
+  await expect
+    .poll(() => sent(page, "start_upgrade"))
+    .toEqual([{ command: "start_upgrade", args: { version: "0.5.0" } }]);
+});
+
 test("Check Again keeps the offer and explains a failed refresh", async ({ page }) => {
   await open(page, "available&offline=1");
   await page.keyboard.press("Enter");

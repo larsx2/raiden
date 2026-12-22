@@ -28,6 +28,14 @@ pub(super) struct Identity {
 }
 
 impl Identity {
+    pub(super) fn running(bundle: &Path, current: &str) -> Result<Self, String> {
+        let identity = Self::read(bundle)?;
+        if identity.version != current {
+            return Err(CHANGED.into());
+        }
+        Ok(identity)
+    }
+
     pub(super) fn read(bundle: &Path) -> Result<Self, String> {
         let invalid = "Raiden couldn't identify the app. Your copy is untouched.";
         let node = directory(bundle).map_err(|_| invalid)?;
@@ -207,23 +215,31 @@ pub(super) fn finish(state: &Path, bundle: &Path, current: &str) -> bool {
     let Ok(tx) = serde_json::from_slice::<Transaction>(&bytes) else {
         return false;
     };
-    if tx.bundle != bundle || tx.installed.version != current {
+    if tx.bundle != bundle {
         return false;
     }
+    let swapped = tx.installed.version == current;
+    let (running, staged) = if swapped {
+        (tx.installed, tx.previous)
+    } else if tx.previous.version == current {
+        (tx.previous, tx.installed)
+    } else {
+        return false;
+    };
     let folder = sibling(bundle, tx.id);
     let receipt = folder.join(MARKER);
     let backup = folder.join(NAME);
     if directory(&folder).ok() != Some(tx.folder)
         || read_marker(&receipt).as_ref() != Some(&bytes)
-        || Identity::read(bundle).ok() != Some(tx.installed)
-        || Identity::read(&backup).ok() != Some(tx.previous)
+        || Identity::read(bundle).ok() != Some(running)
+        || Identity::read(&backup).ok() != Some(staged)
         || fs::remove_dir_all(backup).is_err()
     {
         return false;
     }
     let _ = fs::remove_file(receipt);
     let _ = fs::remove_dir(folder);
-    fs::remove_file(marker).is_ok()
+    fs::remove_file(marker).is_ok() && swapped
 }
 
 #[cfg(test)]
@@ -263,6 +279,24 @@ mod tests {
         fs::rename(moved, &bundle).unwrap();
         assert!(finish(&state, &bundle, "2"));
         assert!(!backup.parent().unwrap().exists());
+        assert!(!state.join(MARKER).exists());
+    }
+
+    #[test]
+    fn an_interrupted_exchange_cleans_only_the_verified_uninstalled_copy() {
+        let scratch = Scratch::with_state("exchange-interrupted");
+        let bundle = scratch.at(NAME);
+        let original = app(&bundle, "2");
+        assert!(Identity::running(&bundle, "1").is_err());
+        let stage = Staging::new(&bundle).unwrap();
+        let staged = stage.path().to_owned();
+        let update = app(&staged, "3");
+        let state = scratch.state();
+        stage.replace(&bundle, &original, &state, "3").unwrap();
+        swap(&bundle, &update, &staged).unwrap();
+        assert!(!finish(&state, &bundle, "2"));
+        assert_eq!(Identity::read(&bundle).unwrap(), original);
+        assert!(!staged.exists());
         assert!(!state.join(MARKER).exists());
     }
 

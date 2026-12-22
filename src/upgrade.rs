@@ -81,6 +81,12 @@ impl Inner {
     }
 
     fn confirmed(&self, version: &str) -> Result<&Release, String> {
+        if self.looking {
+            return Err(
+                "Raiden is checking for a newer release. Try again when the check finishes."
+                    .to_owned(),
+            );
+        }
         let release = self
             .release
             .as_ref()
@@ -387,7 +393,7 @@ fn own_copy() -> Result<Own, String> {
     }
     let team = team_of(&bundle).ok_or_else(|| built.to_owned())?;
     let id = info(&bundle, "CFBundleIdentifier").ok_or_else(|| built.to_owned())?;
-    let identity = exchange::Identity::read(&bundle)?;
+    let identity = exchange::Identity::running(&bundle, CURRENT)?;
     Ok(Own {
         bundle,
         identity,
@@ -886,6 +892,8 @@ mod tests {
     fn rejects_confirmation_for_a_release_replaced_during_refresh() {
         let mut found = inner(Phase::Available);
         found.settle(Ok(release("99.0.0")));
+        assert!(found.begin(SystemTime::now()));
+        assert!(found.confirmed("99.0.0").is_err());
         found.settle(Ok(release("99.0.1")));
         assert!(found.confirmed("99.0.0").is_err());
         assert_eq!(found.confirmed("99.0.1").unwrap().version, "99.0.1");

@@ -150,6 +150,8 @@ describe("the screen", () => {
     action?.run();
     expect(call).toHaveBeenCalledTimes(2);
     upgrade.primary()?.run();
+    expect(call).toHaveBeenCalledTimes(2);
+    upgrade.primary()?.run();
     expect(call).toHaveBeenCalledWith("start_upgrade", { version: "0.5.0" });
     upgrade.hide();
   });
