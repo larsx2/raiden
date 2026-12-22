@@ -23,6 +23,7 @@ import {
   type Listen,
   type Listing,
   type Opens,
+  type Upgrades,
 } from "./App";
 import { Hud } from "./Hud";
 import type { Account, AnswerEvent, Conversation, Front } from "./ask";
@@ -575,6 +576,16 @@ const opens: Opens = async (handler) => {
   };
 };
 
+const upgrades: Upgrades = async (handler) => {
+  window.emitUpgrade = (latest) => {
+    upgradeState = { ...upgradeState, latest, phase: latest ? "available" : "latest" };
+    handler({ current: upgradeState.current, latest });
+  };
+  return () => {
+    delete window.emitUpgrade;
+  };
+};
+
 const earlyMs = params.get("early") === null ? undefined : Number(params.get("early"));
 const root = document.querySelector<HTMLElement>("#app");
 const size = tauri.app.windows[0];
@@ -594,6 +605,7 @@ if (root && fixture === "quick") {
         listen={listen}
         hear={hear}
         opens={opens}
+        upgrades={upgrades}
         opening={opening}
         earlyMs={earlyMs}
       />

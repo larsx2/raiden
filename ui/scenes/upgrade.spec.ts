@@ -29,6 +29,41 @@ test("a new version sits first in Suggestions and opens its screen", async ({ pa
   await expect(page.locator(".up-bar i")).toHaveAttribute("style", /width: 35%/);
 });
 
+test("discovery updates the next opening without moving a selection", async ({ page }) => {
+  await open(page, "latest");
+  const selected = page.locator(".row.selected");
+  await page.keyboard.press("ArrowDown");
+  const title = selected.locator(".title");
+  const picked = await title.innerText();
+  await page.evaluate(() => window.emitUpgrade?.("0.4.0"));
+  await expect(title).toHaveText(picked);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  const first = page.locator(".row").first();
+  await expect(first).toContainText("Upgrade Raiden0.3.0 to 0.4.0New version");
+  await expect(page.locator(".row").filter({ hasText: "Upgrade Raiden" })).toHaveCount(1);
+  await expect(title).toHaveText(picked);
+
+  await page.keyboard.type("upgrade");
+  await page.evaluate(() => window.emitUpgrade?.(null));
+  await expect(page.locator("input").first()).toHaveValue("upgrade");
+  await expect(selected).toContainText("Upgrade RaidenRaiden");
+  await expect(selected).not.toContainText("New version");
+  await page.keyboard.press("Escape");
+  await expect(first).not.toContainText("Upgrade Raiden");
+});
+
+test("an availability change beats an older listing still in flight", async ({ page }) => {
+  await page.goto("/scene.html?fixture=apps&upgrade=available&appswait=1");
+  await page.waitForFunction(() => !!window.finishApps);
+  await page.evaluate(() => {
+    window.emitUpgrade?.("0.5.0");
+    window.finishApps?.();
+  });
+  await expect(page.locator(".row.selected")).toContainText("0.3.0 to 0.5.0New version");
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".up-title")).toHaveText("Raiden 0.5.0");
+});
+
 test("a stopped upgrade says why, marks the step and offers to try again", async ({ page }) => {
   await open(page, "failed&step=1");
   await page.keyboard.type("upgrade");
@@ -56,6 +91,8 @@ test("an up-to-date copy offers to look again", async ({ page }) => {
   await page.keyboard.type("upgrade");
   await page.keyboard.press("Enter");
   await expect(page.locator(".up-sub")).toHaveText("This is the newest version.");
+  await expect.poll(async () => (await sent(page, "upgrade_view")).length).toBeGreaterThan(1);
+  expect(await sent(page, "check_upgrade")).toHaveLength(0);
   await page.keyboard.press("Enter");
   await expect.poll(() => sent(page, "check_upgrade")).toHaveLength(1);
 });

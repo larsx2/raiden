@@ -110,8 +110,9 @@ export function createUpgrade(call: Call) {
     shown = true;
     setStarting("");
     await load();
-    stop();
-    timer = setInterval(() => void load(), POLL_MS);
+    if (shown && timer === undefined) {
+      timer = setInterval(() => void load(), POLL_MS);
+    }
   };
 
   const hide = () => {

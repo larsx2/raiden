@@ -2,14 +2,16 @@ use std::io::Read;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant, SystemTime};
 
 use raiden_core::upgrade::{self, Note, Release};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
+
+mod cache;
 
 use crate::hud::{self, Look};
 use crate::moving;
@@ -26,7 +28,7 @@ const CHECK_LIMIT: Duration = Duration::from_secs(300);
 const SHORT_LIMIT: Duration = Duration::from_secs(120);
 const FIRST_CHECK: Duration = Duration::from_secs(30);
 const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
-const WAKE: Duration = Duration::from_secs(60 * 60);
+const RETRY: Duration = Duration::from_secs(30 * 60);
 const MAX_OUTPUT: u64 = 2 * 1024 * 1024;
 const STAGING: &str = ".Raiden.app.upgrading";
 const PREVIOUS: &str = ".Raiden.app.previous";
@@ -52,9 +54,9 @@ struct Own {
 
 struct Inner {
     phase: Phase,
-    own: Option<Result<Own, String>>,
+    own: Option<Own>,
     release: Option<Release>,
-    checked: Option<Instant>,
+    due: SystemTime,
     step: usize,
     percent: u8,
     problem: Option<String>,
@@ -63,14 +65,65 @@ struct Inner {
 }
 
 impl Inner {
-    fn may_look(&self, asked: bool) -> bool {
-        let fresh = self.checked.is_some_and(|at| at.elapsed() < EVERY);
-        !self.installing && !self.looking && (asked || !fresh)
+    fn restore(&mut self, cached: Option<cache::Cached>, now: SystemTime) {
+        self.due = now + FIRST_CHECK;
+        if let Some(cached) = cached {
+            if cached.due > now {
+                self.due = cached.due;
+            }
+            if let Some(release) = cached.release {
+                self.settle(Ok(release));
+            } else {
+                self.phase = Phase::Latest;
+            }
+            self.problem = cached.problem;
+        }
+    }
+
+    fn request(&mut self, manual: bool) -> bool {
+        if self.installing
+            || self.looking
+            || self.phase == Phase::Built
+            || (!manual && self.phase != Phase::Checking)
+            || self.due == SystemTime::UNIX_EPOCH
+        {
+            return false;
+        }
+        self.due = SystemTime::UNIX_EPOCH;
+        if self.phase == Phase::Latest {
+            self.phase = Phase::Checking;
+            self.problem = None;
+        }
+        true
+    }
+
+    fn wait(&self, now: SystemTime) -> Option<Duration> {
+        if self.installing || self.looking {
+            return None;
+        }
+        let delay = self.due.duration_since(now).unwrap_or_default();
+        Some(if delay > EVERY { Duration::ZERO } else { delay })
+    }
+
+    fn begin(&mut self, now: SystemTime) -> bool {
+        if self.wait(now) != Some(Duration::ZERO) {
+            return false;
+        }
+        self.looking = true;
+        if self.phase == Phase::Latest {
+            self.phase = Phase::Checking;
+            self.problem = None;
+        }
+        true
+    }
+
+    fn complete(&mut self, now: SystemTime, interval: Duration, found: Result<Release, String>) {
+        self.due = now + interval;
+        self.settle(found);
     }
 
     fn settle(&mut self, found: Result<Release, String>) {
         self.looking = false;
-        self.checked = Some(Instant::now());
         if self.installing {
             return;
         }
@@ -110,6 +163,7 @@ impl Inner {
 pub struct Upgrade {
     inner: Mutex<Inner>,
     state: PathBuf,
+    worker: OnceLock<thread::Thread>,
 }
 
 #[derive(Serialize)]
@@ -133,7 +187,7 @@ impl Upgrade {
                 phase: Phase::Checking,
                 own: None,
                 release: None,
-                checked: None,
+                due: SystemTime::UNIX_EPOCH,
                 step: 0,
                 percent: 0,
                 problem: None,
@@ -141,6 +195,7 @@ impl Upgrade {
                 installing: false,
             }),
             state: state.to_path_buf(),
+            worker: OnceLock::new(),
         }
     }
 
@@ -153,7 +208,7 @@ impl Upgrade {
         View {
             phase: inner.phase,
             app: match &inner.own {
-                Some(Ok(own)) => own.bundle.to_string_lossy().into_owned(),
+                Some(own) => own.bundle.to_string_lossy().into_owned(),
                 _ => String::new(),
             },
             current: CURRENT,
@@ -189,50 +244,102 @@ impl Upgrade {
             .flatten()
     }
 
-    fn own(&self) -> Result<Own, String> {
-        if let Some(found) = self.lock().own.clone() {
-            return found;
+    pub fn wake(&self) {
+        if let Some(worker) = self.worker.get() {
+            worker.unpark();
         }
-        let found = own_copy();
-        let mut inner = self.lock();
-        if let Err(why) = &found {
-            inner.phase = Phase::Built;
-            inner.problem = Some(why.clone());
-        }
-        inner.own = Some(found.clone());
-        found
     }
 
-    fn check(&self, asked: bool) {
-        if self.own().is_err() {
-            return;
-        }
-        {
-            let mut inner = self.lock();
-            if !inner.may_look(asked) {
-                return;
-            }
-            inner.looking = true;
-            if inner.phase != Phase::Failed {
-                inner.phase = Phase::Checking;
-                inner.problem = None;
-            }
-        }
-        let found = run(
+    fn notify(&self, app: &AppHandle) {
+        let _ = app.emit_to(
+            crate::PANEL,
+            "upgrade-availability",
+            serde_json::json!({
+                "current": CURRENT,
+                "latest": self.available(),
+            }),
+        );
+    }
+
+    fn check(&self, app: &AppHandle) {
+        let before = self.available();
+        let answer = run(
             Path::new(CURL),
             &upgrade::listing_arguments(LISTING_SECONDS),
             SHORT_LIMIT,
             |_| {},
-        )
-        .map_err(|_| UNREACHABLE.to_owned())
-        .and_then(|answer| upgrade::latest(&answer, &upgrade::asset_name(std::env::consts::ARCH)));
-        self.lock().settle(found);
+        );
+        let (found, interval) = match answer.as_deref() {
+            Ok(text) => (
+                upgrade::latest(text, &upgrade::asset_name(std::env::consts::ARCH))
+                    .map(|release| (release, text)),
+                EVERY,
+            ),
+            Err(code) => (Err(UNREACHABLE.to_owned()), check_interval(*code)),
+        };
+        let now = SystemTime::now();
+        let listing = found
+            .as_ref()
+            .map(|(_, text)| *text)
+            .map_err(String::as_str);
+        cache::save(&self.state, now, listing, interval);
+        self.lock()
+            .complete(now, interval, found.map(|(release, _)| release));
+        if self.available() != before {
+            self.notify(app);
+        }
+    }
+
+    fn schedule(&self, app: &AppHandle) {
+        let _ = self.worker.set(thread::current());
+        let own = match own_copy() {
+            Ok(own) => own,
+            Err(why) => {
+                let mut inner = self.lock();
+                inner.phase = Phase::Built;
+                inner.problem = Some(why);
+                return;
+            }
+        };
+        let now = SystemTime::now();
+        let cached = cache::load(&self.state, now);
+        {
+            let mut inner = self.lock();
+            inner.own = Some(own);
+            inner.restore(cached, now);
+        }
+        if self.available().is_some() {
+            self.notify(app);
+        }
+        loop {
+            let wait = {
+                let mut inner = self.lock();
+                let now = SystemTime::now();
+                if inner.begin(now) {
+                    drop(inner);
+                    self.check(app);
+                    continue;
+                }
+                inner.wait(now)
+            };
+            match wait {
+                Some(delay) => thread::park_timeout(delay),
+                None => thread::park(),
+            }
+        }
     }
 
     fn step(&self, step: usize, percent: u8) {
         let mut inner = self.lock();
         inner.step = step;
         inner.percent = percent;
+    }
+}
+
+fn check_interval(exit: Option<i32>) -> Duration {
+    match exit {
+        Some(5 | 6 | 7 | 18 | 28 | 52 | 55 | 56) => RETRY,
+        _ => EVERY,
     }
 }
 
@@ -288,33 +395,24 @@ fn info(app: &Path, key: &str) -> Option<String> {
 
 #[tauri::command]
 pub async fn upgrade_view(upgrade: State<'_, Arc<Upgrade>>) -> Result<View, ()> {
-    let upgrade = upgrade.inner().clone();
-    let found = Arc::clone(&upgrade);
-    let _ = tauri::async_runtime::spawn_blocking(move || {
-        if found.own().is_ok() && found.lock().checked.is_none() {
-            std::thread::spawn(move || found.check(false));
-        }
-    })
-    .await;
+    if upgrade.lock().request(false) {
+        upgrade.wake();
+    }
     Ok(upgrade.view())
 }
 
 #[tauri::command]
 pub async fn check_upgrade(upgrade: State<'_, Arc<Upgrade>>) -> Result<View, ()> {
-    let upgrade = upgrade.inner().clone();
-    let found = Arc::clone(&upgrade);
-    let _ = tauri::async_runtime::spawn_blocking(move || found.check(true)).await;
+    if upgrade.lock().request(true) {
+        upgrade.wake();
+    }
     Ok(upgrade.view())
 }
 
 #[tauri::command]
-pub async fn start_upgrade(upgrade: State<'_, Arc<Upgrade>>) -> Result<(), String> {
+pub async fn start_upgrade(app: AppHandle, upgrade: State<'_, Arc<Upgrade>>) -> Result<(), String> {
     let upgrade = upgrade.inner().clone();
-    let found = Arc::clone(&upgrade);
-    let own = tauri::async_runtime::spawn_blocking(move || found.own())
-        .await
-        .map_err(|_| "Raiden couldn't start the upgrade.".to_owned())??;
-    let release = {
+    let (own, release) = {
         let mut inner = upgrade.lock();
         if inner.installing {
             return Ok(());
@@ -324,13 +422,15 @@ pub async fn start_upgrade(upgrade: State<'_, Arc<Upgrade>>) -> Result<(), Strin
             .clone()
             .filter(|release| upgrade::newer(CURRENT, &release.version))
             .ok_or_else(|| "There's no newer version to install.".to_owned())?;
+        let own = inner.own.clone().ok_or("Raiden is still starting.")?;
         inner.installing = true;
         inner.phase = Phase::Working;
         inner.step = 0;
         inner.percent = 0;
         inner.problem = None;
-        release
+        (own, release)
     };
+    upgrade.notify(&app);
     std::thread::spawn(move || {
         let (failure, swapped) = match install(&upgrade, &own, &release) {
             Ok(()) => (moving::relaunch(&own.bundle), true),
@@ -340,6 +440,8 @@ pub async fn start_upgrade(upgrade: State<'_, Arc<Upgrade>>) -> Result<(), Strin
         inner.phase = Phase::Failed;
         inner.problem = Some(failure);
         inner.installing = swapped;
+        drop(inner);
+        upgrade.wake();
     });
     Ok(())
 }
@@ -549,7 +651,7 @@ fn run(
     arguments: &[String],
     limit: Duration,
     mut tick: impl FnMut(Duration),
-) -> Result<String, ()> {
+) -> Result<String, Option<i32>> {
     let home = std::env::var_os("HOME").unwrap_or_default();
     let mut child = Command::new(program)
         .args(arguments)
@@ -560,7 +662,7 @@ fn run(
         .stderr(Stdio::piped())
         .process_group(0)
         .spawn()
-        .map_err(drop)?;
+        .map_err(|_| None)?;
     let out = capped(child.stdout.take());
     let err = capped(child.stderr.take());
     let started = Instant::now();
@@ -582,12 +684,12 @@ fn run(
         }
         let _ = child.kill();
         let _ = child.wait();
-        return Err(());
+        return Err(None);
     };
     let out = out.join().unwrap_or_default();
     let err = err.join().unwrap_or_default();
     if !status.success() {
-        return Err(());
+        return Err(status.code());
     }
     let mut text = String::from_utf8_lossy(&out).into_owned();
     text.push_str(&String::from_utf8_lossy(&err));
@@ -624,16 +726,8 @@ pub fn start(app: &AppHandle, state: &Path) {
         let _ = std::fs::remove_dir_all(folder.join(STAGING));
     }
     let upgrade = app.state::<Arc<Upgrade>>().inner().clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(FIRST_CHECK);
-        loop {
-            upgrade.check(false);
-            if upgrade.own().is_err() {
-                return;
-            }
-            std::thread::sleep(WAKE);
-        }
-    });
+    let app = app.clone();
+    thread::spawn(move || upgrade.schedule(&app));
 }
 
 #[cfg(test)]
@@ -662,7 +756,7 @@ mod tests {
             phase,
             own: None,
             release: None,
-            checked: None,
+            due: SystemTime::UNIX_EPOCH,
             step: 0,
             percent: 0,
             problem: None,
@@ -687,7 +781,7 @@ mod tests {
         let mut found = inner(Phase::Working);
         found.installing = true;
         found.looking = true;
-        assert!(!found.may_look(true));
+        assert!(!found.request(true));
         found.settle(Ok(release("99.0.0")));
         assert_eq!(found.phase, Phase::Working);
         assert!(found.release.is_none());
@@ -695,16 +789,90 @@ mod tests {
     }
 
     #[test]
-    fn looks_again_only_when_asked_or_when_the_last_look_is_old() {
-        let mut found = inner(Phase::Latest);
-        assert!(found.may_look(false));
-        found.checked = Some(Instant::now());
-        assert!(!found.may_look(false));
-        assert!(found.may_look(true));
-        found.looking = true;
-        assert!(!found.may_look(true));
-        let failed = inner(Phase::Failed);
-        assert!(failed.may_look(false));
+    fn startup_and_wake_check_only_when_due_and_never_overlap() {
+        let now = SystemTime::now();
+        let mut found = inner(Phase::Checking);
+        found.restore(None, now);
+        assert_eq!(found.wait(now), Some(Duration::from_secs(30)));
+        assert!(!found.begin(now));
+        assert!(found.begin(now + FIRST_CHECK));
+        assert!(!found.request(true));
+        assert!(!found.begin(now + FIRST_CHECK));
+        found.complete(now + FIRST_CHECK, EVERY, Ok(release(CURRENT)));
+        assert!(!found.begin(now + Duration::from_secs(3600)));
+        assert!(found.begin(now + Duration::from_secs(3600 * 12)));
+        assert!(!found.begin(now + Duration::from_secs(3600 * 12)));
+    }
+
+    #[test]
+    fn manual_check_resets_the_deadline_and_polling_does_not_override_it() {
+        let now = SystemTime::now();
+        let mut found = inner(Phase::Checking);
+        found.restore(None, now);
+        assert!(found.request(false));
+        assert!(found.begin(now));
+        found.complete(now, RETRY, Err(UNREACHABLE.to_owned()));
+        assert!(!found.request(false));
+        assert!(!found.begin(now + RETRY - Duration::from_secs(1)));
+        assert!(found.begin(now + RETRY));
+        found.complete(now + RETRY, EVERY, Ok(release(CURRENT)));
+        let manual = now + RETRY * 2;
+        assert!(found.request(true));
+        assert!(found.begin(manual));
+        found.complete(manual, EVERY, Ok(release(CURRENT)));
+        assert!(!found.begin(now + RETRY + EVERY));
+        assert!(found.begin(manual + EVERY));
+    }
+
+    #[test]
+    fn restores_a_pending_upgrade_and_keeps_it_visible_during_refresh() {
+        let now = SystemTime::now();
+        let mut found = inner(Phase::Checking);
+        found.restore(
+            Some(cache::Cached {
+                due: now + RETRY,
+                release: Some(release("99.0.0")),
+                problem: Some(UNREACHABLE.to_owned()),
+            }),
+            now,
+        );
+        assert_eq!(found.phase, Phase::Available);
+        assert!(!found.request(false));
+        assert_eq!(found.wait(now), Some(Duration::from_secs(1800)));
+        assert!(found.request(true));
+        assert!(!found.request(true));
+        assert!(found.begin(now));
+        assert_eq!(found.phase, Phase::Available);
+        found.settle(Err(UNREACHABLE.to_owned()));
+        assert_eq!(found.phase, Phase::Available);
+    }
+
+    #[test]
+    fn installed_version_is_not_offered_again_and_overdue_startup_waits() {
+        let now = SystemTime::now();
+        let mut found = inner(Phase::Checking);
+        found.restore(
+            Some(cache::Cached {
+                due: now - EVERY,
+                release: Some(release(CURRENT)),
+                problem: None,
+            }),
+            now,
+        );
+        assert_eq!(found.phase, Phase::Latest);
+        assert!(!found.request(false));
+        assert_eq!(found.wait(now), Some(FIRST_CHECK));
+        assert!(found.request(true));
+        assert!(found.begin(now));
+    }
+
+    #[test]
+    fn retries_connection_failures_but_not_http_or_validation_errors() {
+        for code in [6, 7, 28, 56] {
+            assert_eq!(check_interval(Some(code)), Duration::from_secs(1800));
+        }
+        assert_eq!(check_interval(Some(22)), EVERY);
+        assert_eq!(check_interval(None), Duration::from_secs(21600));
     }
 
     #[test]

@@ -591,7 +591,12 @@ fn launch(rows: Option<usize>, development: bool) {
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             moving::offer(development);
             login::start(development);
-            wake::watch(std::sync::Arc::clone(&app.state::<SpeedLog>().woke));
+            wake::watch(
+                std::sync::Arc::clone(&app.state::<SpeedLog>().woke),
+                app.state::<std::sync::Arc<upgrade::Upgrade>>()
+                    .inner()
+                    .clone(),
+            );
             if let Err(error) = control::listen(app.handle(), &folders(development).1) {
                 eprintln!("Raiden could not open its probe socket: {error}");
             }

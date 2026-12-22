@@ -15,6 +15,7 @@ export type Fixture =
 declare global {
   interface Window {
     emitAnswer: (event: AnswerEvent) => void;
+    emitUpgrade?: (latest: string | null) => void;
     finishSignIn?: () => void;
     finishFront?: () => void;
     finishApps?: () => void;

@@ -82,6 +82,17 @@ describe("the screen", () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
 
+  it("doesn't start polling if the screen closed during the first check", async () => {
+    const call = vi.fn(async () => viewOf());
+    const upgrade = createRoot(() => createUpgrade(call as never));
+    const opening = upgrade.show();
+    upgrade.hide();
+    await opening;
+    await vi.advanceTimersByTimeAsync(POLL_MS * 4);
+    expect(call).toHaveBeenCalledTimes(1);
+    expect(upgrade.view()).toBeNull();
+  });
+
   it("offers to upgrade, then follows the upgrade as it runs", async () => {
     const calls: string[] = [];
     let answer = viewOf();
