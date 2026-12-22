@@ -128,35 +128,33 @@ impl Inner {
             return;
         }
         if self.phase == Phase::Failed {
-            let known = self.release.as_ref().map(|release| release.version.clone());
-            match &found {
-                Ok(release) if Some(&release.version) != known.as_ref() => {}
-                _ => return,
+            let Ok(next) = &found else {
+                return;
+            };
+            if self
+                .release
+                .as_ref()
+                .is_some_and(|known| known.version == next.version)
+            {
+                return;
             }
         }
         match found {
             Ok(release) => {
-                self.phase = if upgrade::newer(CURRENT, &release.version) {
-                    Phase::Available
-                } else {
-                    Phase::Latest
-                };
                 self.release = Some(release);
                 self.problem = None;
             }
-            Err(why) => {
-                let newer = self
-                    .release
-                    .as_ref()
-                    .is_some_and(|release| upgrade::newer(CURRENT, &release.version));
-                self.phase = if newer {
-                    Phase::Available
-                } else {
-                    Phase::Latest
-                };
-                self.problem = Some(why);
-            }
+            Err(why) => self.problem = Some(why),
         }
+        self.phase = if self
+            .release
+            .as_ref()
+            .is_some_and(|release| upgrade::newer(CURRENT, &release.version))
+        {
+            Phase::Available
+        } else {
+            Phase::Latest
+        };
     }
 }
 
