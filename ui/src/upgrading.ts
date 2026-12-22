@@ -209,8 +209,14 @@ export function createUpgrade(call: Call) {
     }
   };
 
-  const secondary = () =>
-    view()?.phase === "available" && !view()?.refreshing ? action("Check Again", "") : undefined;
+  const secondary = () => {
+    const shown = view();
+    if (!shown || shown.refreshing) {
+      return undefined;
+    }
+    const retryable = shown.phase === "failed" && shown.step < RESTARTING;
+    return shown.phase === "available" || retryable ? action("Check Again", "") : undefined;
+  };
 
   return { view, starting, changed, show, hide, primary, secondary };
 }

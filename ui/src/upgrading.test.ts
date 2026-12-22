@@ -224,6 +224,7 @@ describe("the screen", () => {
     vi.advanceTimersByTime(POLL_MS);
     await settle();
     expect(upgrade.primary()).toBeUndefined();
+    expect(upgrade.secondary()).toBeUndefined();
     answer = viewOf({ phase: "latest" });
     vi.advanceTimersByTime(POLL_MS);
     await settle();

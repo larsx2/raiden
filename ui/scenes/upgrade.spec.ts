@@ -117,6 +117,13 @@ test("a stopped upgrade says why, marks the step and offers to try again", async
   );
   await expect(page.locator(".up-fail")).toContainText("Raiden didn't install the new version.");
   await expect(page.locator("footer")).toContainText("Try Again");
+  await page.keyboard.press("Meta+k");
+  await expect(page.getByText("Check Again", { exact: true })).toBeVisible();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => sent(page, "check_upgrade")).toHaveLength(1);
+  expect(await sent(page, "start_upgrade")).toHaveLength(0);
+  await expect(page.locator("footer")).toContainText("Try Again");
   await page.keyboard.press("Enter");
   await expect
     .poll(() => sent(page, "start_upgrade"))

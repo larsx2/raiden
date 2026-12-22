@@ -481,6 +481,12 @@ pub async fn start_upgrade(
         inner.problem = Some(failure);
         inner.installing = swapped;
         drop(inner);
+        let message = if swapped {
+            "Upgrade installed. Reopen Raiden to finish."
+        } else {
+            "Upgrade failed. Open Upgrade Raiden for details."
+        };
+        hud::show(&app, Look::Problem, message, false);
         upgrade.wake();
     });
     Ok(())
