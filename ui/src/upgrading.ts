@@ -18,6 +18,7 @@ export type Phase = "built" | "checking" | "latest" | "available" | "working" | 
 export type Note = { kind: "new" | "fixed"; text: string };
 export type UpgradeView = {
   phase: Phase;
+  refreshing: boolean;
   app: string;
   current: string;
   latest: string | null;
@@ -55,6 +56,9 @@ export function headline(view: UpgradeView): string {
 }
 
 export function subline(view: UpgradeView, now: number): string {
+  if (view.refreshing) {
+    return "Checking for a newer release…";
+  }
   switch (view.phase) {
     case "built":
       return view.problem ?? "";
@@ -111,10 +115,15 @@ export function createUpgrade(call: Call) {
     const old = view();
     if (found.phase !== "available") {
       setChanged(false);
-    } else if (old?.latest && old.latest !== found.latest) {
+    } else if (old && (old.phase !== "available" || old.latest !== found.latest)) {
       setChanged(true);
     }
-    if (old?.phase !== found.phase || old.latest !== found.latest || old.step !== found.step) {
+    if (
+      old?.phase !== found.phase ||
+      old.latest !== found.latest ||
+      old.step !== found.step ||
+      old.refreshing !== found.refreshing
+    ) {
       revision++;
       setStarting("");
     }
@@ -170,6 +179,9 @@ export function createUpgrade(call: Call) {
 
   const primary = (): Action | undefined => {
     const shown = view();
+    if (shown?.refreshing) {
+      return undefined;
+    }
     switch (shown?.phase) {
       case "available":
         if (changed()) {
@@ -197,7 +209,8 @@ export function createUpgrade(call: Call) {
     }
   };
 
-  const secondary = () => (view()?.phase === "available" ? action("Check Again", "") : undefined);
+  const secondary = () =>
+    view()?.phase === "available" && !view()?.refreshing ? action("Check Again", "") : undefined;
 
   return { view, starting, changed, show, hide, primary, secondary };
 }

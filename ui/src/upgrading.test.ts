@@ -15,6 +15,7 @@ const DAY = 86_400_000;
 const NOW = Date.parse("2027-01-06T12:00:00Z");
 
 const viewOf = (extra: Partial<UpgradeView> = {}): UpgradeView => ({
+  refreshing: false,
   phase: "available",
   app: "/Applications/Raiden.app",
   current: "0.3.0",
@@ -91,6 +92,27 @@ describe("the screen", () => {
     await vi.advanceTimersByTimeAsync(POLL_MS * 4);
     expect(call).toHaveBeenCalledTimes(1);
     expect(upgrade.view()).toBeNull();
+  });
+
+  it("blocks installation during a refresh and restores the same offer afterward", async () => {
+    const call = vi
+      .fn()
+      .mockResolvedValueOnce(viewOf())
+      .mockResolvedValueOnce(viewOf({ refreshing: true }))
+      .mockResolvedValue(viewOf());
+    const upgrade = createRoot(() => createUpgrade(call));
+    await upgrade.show();
+    const install = upgrade.primary();
+    upgrade.secondary()?.run();
+    await settle();
+    install?.run();
+    expect(upgrade.primary()).toBeUndefined();
+    expect(upgrade.secondary()).toBeUndefined();
+    expect(call).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    expect(upgrade.primary()?.title).toBe("Upgrade and Restart");
+    expect(upgrade.starting()).toBe("");
+    upgrade.hide();
   });
 
   it("keeps newer progress when an earlier poll returns last", async () => {

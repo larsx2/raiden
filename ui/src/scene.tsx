@@ -85,6 +85,7 @@ const settings: InstalledApp[] =
     : [];
 const upgradeParam = params.get("upgrade");
 let upgradeState: UpgradeView = {
+  refreshing: false,
   phase: (upgradeParam ?? "latest") as Phase,
   app: "",
   current: "0.3.0",

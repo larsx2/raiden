@@ -80,8 +80,12 @@ impl Inner {
         }
     }
 
+    fn refreshing(&self) -> bool {
+        self.looking || self.due == SystemTime::UNIX_EPOCH
+    }
+
     fn confirmed(&self, version: &str) -> Result<&Release, String> {
-        if self.looking {
+        if self.refreshing() {
             return Err(
                 "Raiden is checking for a newer release. Try again when the check finishes."
                     .to_owned(),
@@ -189,6 +193,7 @@ pub struct Upgrade {
 #[serde(rename_all = "camelCase")]
 pub struct View {
     phase: Phase,
+    refreshing: bool,
     app: String,
     current: &'static str,
     latest: Option<String>,
@@ -226,6 +231,8 @@ impl Upgrade {
         let inner = self.lock();
         View {
             phase: inner.phase,
+            refreshing: matches!(inner.phase, Phase::Available | Phase::Failed)
+                && inner.refreshing(),
             app: match &inner.own {
                 Some(own) => own.bundle.to_string_lossy().into_owned(),
                 _ => String::new(),
@@ -894,7 +901,7 @@ mod tests {
         found.settle(Ok(release("99.0.0")));
         assert!(found.begin(SystemTime::now()));
         assert!(found.confirmed("99.0.0").is_err());
-        found.settle(Ok(release("99.0.1")));
+        found.complete(SystemTime::now(), EVERY, Ok(release("99.0.1")));
         assert!(found.confirmed("99.0.0").is_err());
         assert_eq!(found.confirmed("99.0.1").unwrap().version, "99.0.1");
         found.settle(Ok(release(CURRENT)));
