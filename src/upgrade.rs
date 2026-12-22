@@ -60,6 +60,7 @@ struct Inner {
     step: usize,
     percent: u8,
     problem: Option<String>,
+    refresh_error: Option<String>,
     looking: bool,
     installing: bool,
 }
@@ -152,22 +153,22 @@ impl Inner {
         if self.installing {
             return;
         }
-        if self.phase == Phase::Failed {
-            let Ok(next) = &found else {
-                return;
-            };
-            if self
-                .release
-                .as_ref()
-                .is_some_and(|known| known.version == next.version)
-            {
-                return;
-            }
-        }
+        self.refresh_error = None;
         match found {
             Ok(release) => {
+                let same_version = self
+                    .release
+                    .as_ref()
+                    .is_some_and(|old| old.version == release.version);
                 self.release = Some(release);
+                if self.phase == Phase::Failed && same_version {
+                    return;
+                }
                 self.problem = None;
+            }
+            Err(why) if self.phase == Phase::Failed => {
+                self.refresh_error = Some(why);
+                return;
             }
             Err(why) => self.problem = Some(why),
         }
@@ -215,6 +216,7 @@ impl Upgrade {
                 step: 0,
                 percent: 0,
                 problem: None,
+                refresh_error: None,
                 looking: false,
                 installing: false,
             }),
@@ -254,7 +256,10 @@ impl Upgrade {
                 .unwrap_or_default(),
             step: inner.step,
             percent: inner.percent,
-            problem: inner.problem.clone(),
+            problem: match (&inner.problem, &inner.refresh_error) {
+                (Some(failure), Some(refresh)) => Some(format!("{failure} Check Again: {refresh}")),
+                _ => inner.problem.clone(),
+            },
         }
     }
 
@@ -468,6 +473,7 @@ pub async fn start_upgrade(
         inner.step = 0;
         inner.percent = 0;
         inner.problem = None;
+        inner.refresh_error = None;
         (own, release)
     };
     upgrade.notify(&app);
@@ -493,9 +499,12 @@ pub async fn start_upgrade(
 }
 
 fn install(upgrade: &Upgrade, own: &Own, release: &Release) -> Result<(), String> {
+    let attempt = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default();
     let work = upgrade
         .state
-        .join(format!("upgrade-{}", std::process::id()));
+        .join(format!("upgrade-{}", attempt.as_nanos()));
     std::fs::create_dir(&work)
         .map_err(|error| format!("Raiden couldn't make a folder for the download: {error}"))?;
     let result = install_in(upgrade, own, release, &work);
@@ -748,6 +757,7 @@ mod tests {
             step: 0,
             percent: 0,
             problem: None,
+            refresh_error: None,
             looking: false,
             installing: false,
         }
@@ -885,9 +895,13 @@ mod tests {
         let mut found = inner(Phase::Failed);
         found.release = Some(release("99.0.0"));
         found.problem = Some("Apple hasn't approved the new version.".to_owned());
-        found.settle(Ok(release("99.0.0")));
+        let mut refreshed = release("99.0.0");
+        refreshed.sha256 = "a".repeat(64);
+        found.settle(Ok(refreshed.clone()));
+        assert_eq!(found.release, Some(refreshed));
         assert_eq!(found.phase, Phase::Failed);
         found.settle(Err(UNREACHABLE.to_owned()));
+        assert_eq!(found.refresh_error.as_deref(), Some(UNREACHABLE));
         assert_eq!(found.phase, Phase::Failed);
         assert_eq!(
             found.problem.as_deref(),
@@ -895,6 +909,7 @@ mod tests {
         );
         found.settle(Ok(release("99.0.1")));
         assert_eq!(found.phase, Phase::Available);
+        assert!(found.refresh_error.is_none());
         assert_eq!(
             found.release.map(|release| release.version).as_deref(),
             Some("99.0.1")
