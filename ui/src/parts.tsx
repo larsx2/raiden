@@ -15,7 +15,8 @@ export type GlyphName =
   | "text"
   | "link"
   | "image"
-  | "calculator";
+  | "calculator"
+  | "upgrade";
 
 const GLYPHS: Record<GlyphName, () => JSX.Element> = {
   gear: () => (
@@ -37,6 +38,12 @@ const GLYPHS: Record<GlyphName, () => JSX.Element> = {
     </>
   ),
   power: () => <path d="M12 3v9M6.3 7.3a8 8 0 1 0 11.4 0" />,
+  upgrade: () => (
+    <>
+      <circle cx="12" cy="12" r="10" />
+      <path d="M12 17V7m-4.5 4.5L12 7l4.5 4.5" />
+    </>
+  ),
   gauge: () => <path d="M4.5 17a8 8 0 1 1 15 0M12 14l3.5-4.5" />,
   prompt: () => <path d="M5 7l5 5-5 5M12 17h7" />,
   pen: () => <path d="M4 20h4L19 9l-4-4L4 16z" />,

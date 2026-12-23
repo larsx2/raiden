@@ -93,6 +93,8 @@ import { afterNextPaint, nextTask } from "./speed";
 import { applyTyped, catchUp, type Typed } from "./typeahead";
 import tauri from "../../tauri.conf.json";
 import { SIZE_KEYS, createWindowSize, rowsGained } from "./window";
+import { UPGRADE_VIEW, createUpgrade, pinFirst, type UpgradeView } from "./upgrading";
+import { createUpgradeScreen, upgradeMode } from "./Upgrade";
 
 const SEARCH_PLACEHOLDER = "Search apps and commands";
 export const FOLLOW_UP_PLACEHOLDER = "Ask a follow-up";
@@ -119,6 +121,8 @@ export type { Call };
 export type Listen = (handler: (event: AnswerEvent) => void) => Promise<() => void>;
 export type Hear = (handler: (keys: string) => void) => Promise<() => void>;
 export type Opens = (handler: (shown: boolean) => void) => Promise<() => void>;
+export type Availability = Pick<UpgradeView, "current" | "latest">;
+export type Upgrades = (handler: (availability: Availability) => void) => Promise<() => void>;
 export type InstalledApp = { name: string; path: string; under?: string; accessory?: string };
 export type Listing = { apps: InstalledApp[]; catalog: string };
 type MenuShown = Menu & { chooser?: boolean };
@@ -164,6 +168,7 @@ export function App(props: {
   listen: Listen;
   hear: Hear;
   opens?: Opens;
+  upgrades: Upgrades;
   opening?: { mode: string; start: Start };
   earlyMs?: number;
 }): JSX.Element {
@@ -174,6 +179,20 @@ export function App(props: {
   let search: Search | undefined;
   let openWhenReady = false;
   const [apps, setApps] = createSignal<InstalledApp[]>([]);
+  const [availability, setAvailability] = createSignal<Availability>();
+  const upgradeIndex = createMemo(() => apps().findIndex((app) => app.path === UPGRADE_VIEW));
+  const upgradeRow = createMemo(() => {
+    const app = apps()[upgradeIndex()];
+    const found = availability();
+    if (!app || !found) {
+      return app;
+    }
+    return {
+      ...app,
+      under: found.latest ? `${found.current} to ${found.latest}` : "Raiden",
+      accessory: found.latest ? "New version" : "",
+    };
+  });
   const [results, setResults] = createSignal<ArrayLike<number>>([]);
   const [extras, setExtras] = createSignal<Extra[]>([]);
   const [sections, setSections] = createSignal<Section[]>([]);
@@ -248,7 +267,8 @@ export function App(props: {
     mode,
     screen: mode.create(frameFor(mode.plugin)),
   }));
-  const screenFor = (id: string | undefined) => screens.find((one) => one.mode.id === id);
+  const screenFor = (id: string | undefined) =>
+    id === UPGRADE_VIEW ? upgrading : screens.find((one) => one.mode.id === id);
   const [entered, setEntered] = createSignal<Entered | null>(null);
   let returnTo = "";
   let modeReturnTo = "";
@@ -297,6 +317,8 @@ export function App(props: {
   const access = createFileAccess({ call: props.call });
   const fileSearchScreen = createFileSearch({ access, icon });
   const fileSearch: Entered = { mode: fileSearchMode(fileSearchScreen), screen: fileSearchScreen };
+  const upgradeScreen = createUpgradeScreen({ upgrade: createUpgrade(props.call), icon });
+  const upgrading: Entered = { mode: upgradeMode(upgradeScreen), screen: upgradeScreen };
   const showingFileSearch = () => shownMode() === fileSearch;
   let settingsUnderFileSearch: string | null = null;
 
@@ -389,7 +411,10 @@ export function App(props: {
         noneAfterFiles = none && ((searchesFiles(asked) && !filesPending()) || stillNone);
         setNothingFound(none ? asked : "");
       } else {
-        const suggested = search?.suggestions(SUGGESTIONS) ?? NO_POSITIONS;
+        const suggested = pinFirst(
+          search?.suggestions(SUGGESTIONS) ?? NO_POSITIONS,
+          upgradeRow()?.accessory ? upgradeIndex() : -1,
+        );
         const shownFirst = new Set(Array.from(suggested));
         const all = apps();
         const starting = startingRows(count, suggested).filter(
@@ -1638,6 +1663,10 @@ export function App(props: {
   const takeTypedAhead = () =>
     void catchUp(() => props.call<Typed[] | null>("typed_ahead"), typedAhead);
   const onFocus = () => {
+    if (rowsOutdated && !answering() && !covered() && !menu() && !pressed()) {
+      build(false);
+      select(selected());
+    }
     if (!menu()) {
       enterInsert();
     }
@@ -1736,8 +1765,18 @@ export function App(props: {
     if (entry) {
       void enterMode(entry, opening?.start);
     }
-    void Promise.all([props.call<Listing>("apps"), props.search(), loadAnswers()]).then(
-      ([listing, loaded]) => start(listing, loaded),
+    const listening = props
+      .upgrades((found) => {
+        setAvailability(found);
+        if (search && !typed()) {
+          rowsOutdated = true;
+        }
+      })
+      .catch(() => undefined);
+    onCleanup(() => void listening.then((stop) => stop?.()));
+    const initial = listening.then(() => props.call<Listing>("apps"));
+    void Promise.all([initial, props.search(), loadAnswers()]).then(([listing, loaded]) =>
+      start(listing, loaded),
     );
   });
   onCleanup(() => {
@@ -2125,7 +2164,7 @@ export function App(props: {
               const slot = createMemo(() => slotAt(sections(), item().index));
               const row = () => rowOf(slot());
               const index = () => results()[row()];
-              const app = () => apps()[index() ?? -1];
+              const app = () => (index() === upgradeIndex() ? upgradeRow() : apps()[index() ?? -1]);
               const extra = () => {
                 const at = index();
                 return at === undefined || at < apps().length
@@ -2182,6 +2221,9 @@ export function App(props: {
                               <Match when={app()?.path === CLIPBOARD_VIEW}>
                                 <Glyph name="clipboard" />
                               </Match>
+                              <Match when={app()?.path === UPGRADE_VIEW}>
+                                <Glyph name="upgrade" />
+                              </Match>
                               <Match when={modeOf(app())}>{(mode) => mode().icon()}</Match>
                               <Match when={app()?.path === SETTINGS_FILE}>
                                 <Glyph name="file" />
@@ -2201,7 +2243,14 @@ export function App(props: {
                             </Show>
                             <Switch>
                               <Match when={app()?.accessory}>
-                                {(accessory) => <span class="acc">{accessory()}</span>}
+                                {(accessory) => (
+                                  <span
+                                    class="acc"
+                                    classList={{ fresh: app()?.path === UPGRADE_VIEW }}
+                                  >
+                                    {accessory()}
+                                  </span>
+                                )}
                               </Match>
                               <Match when={isAiCommand(app())}>
                                 <span class="sub">Selected text</span>

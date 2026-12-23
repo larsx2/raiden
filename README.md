@@ -236,9 +236,19 @@ it had.
 
 ## Update and uninstall
 
-To update a downloaded Raiden, download the latest release, quit Raiden with `pkill -x Raiden`,
-replace Raiden in Applications with the new one, and open it. To update a Raiden you built, pull and
-install again:
+A downloaded copy in Applications checks GitHub for a new stable release about every six hours.
+Raiden remembers the result between launches, checks after waking if overdue and retries after
+30 minutes if it couldn't connect. When an update is available, **Upgrade Raiden** appears first
+in Suggestions. Press
+<kbd>Enter</kbd> to read the release notes, then <kbd>Enter</kbd> again to **Upgrade and Restart**
+or <kbd>Esc</kbd> to wait. Raiden checks the download and the developer's signature before
+replacing the app.
+
+You can also search for **Upgrade Raiden** and choose **Check Again**. If your copy doesn't have
+that command, download the [latest release](https://github.com/larsx2/raiden/releases/latest),
+quit Raiden with `pkill -x Raiden`, replace it in Applications and open it again.
+
+To update a Raiden you built, pull and install again:
 
 ```sh
 git pull

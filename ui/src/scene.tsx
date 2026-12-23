@@ -23,6 +23,7 @@ import {
   type Listen,
   type Listing,
   type Opens,
+  type Upgrades,
 } from "./App";
 import { Hud } from "./Hud";
 import type { Account, AnswerEvent, Conversation, Front } from "./ask";
@@ -31,6 +32,7 @@ import type { AccessChoice, AccessView, FolderState } from "./fileAccess";
 import type { TerminalId, TerminalRow } from "./terminals";
 import { fetchSearch } from "./search";
 import { EXPANDED } from "./window";
+import type { Phase, UpgradeView } from "./upgrading";
 
 const params = new URLSearchParams(location.search);
 const fixture = (params.get("fixture") ?? "empty") as Fixture;
@@ -81,7 +83,41 @@ const settings: InstalledApp[] =
         },
       ]
     : [];
+const upgradeParam = params.get("upgrade");
+let upgradeState: UpgradeView = {
+  refreshing: false,
+  phase: (upgradeParam ?? "latest") as Phase,
+  app: "",
+  current: "0.3.0",
+  latest: upgradeParam === "latest" || upgradeParam === "built" ? null : "0.4.0",
+  published: new Date(Date.now() - 2 * 86_400_000).toISOString(),
+  notes: [
+    { kind: "new", text: "Lanterns light the harbor at dusk" },
+    { kind: "new", text: "Tide tables open from the search field" },
+    { kind: "fixed", text: "The ferry list keeps its place after a refresh" },
+  ],
+  step: Number(params.get("step") ?? 0),
+  percent: Number(params.get("percent") ?? 0),
+  problem:
+    upgradeParam === "built"
+      ? "This copy was built on this Mac, so it can't upgrade itself. Install Raiden from its GitHub release to get upgrades."
+      : upgradeParam === "failed"
+        ? "The download doesn't match the release, so it may have been changed on the way. Your copy is untouched."
+        : null,
+};
+const upgradeRow: InstalledApp[] =
+  upgradeParam === null
+    ? []
+    : [
+        {
+          name: "Upgrade Raiden",
+          path: "raiden:upgrade",
+          under: upgradeParam === "available" ? "0.3.0 to 0.4.0" : "Raiden",
+          accessory: upgradeParam === "available" ? "New version" : "",
+        },
+      ];
 const apps: InstalledApp[] = [
+  ...upgradeRow,
   ...shown.map(([name]) => ({ name, path: `/Applications/${name}.app` })),
   ...settings,
   ...commands,
@@ -286,6 +322,16 @@ const call: Call = async <T,>(command: string, args?: Record<string, unknown>) =
   switch (command) {
     case "window_size":
       return expanded as T;
+    case "upgrade_view":
+      return upgradeState as T;
+    case "check_upgrade":
+      if (params.has("offline")) {
+        upgradeState = { ...upgradeState, problem: "Couldn't reach GitHub." };
+      }
+      return upgradeState as T;
+    case "start_upgrade":
+      upgradeState = { ...upgradeState, phase: "working", step: 0, percent: 35, problem: null };
+      return null as T;
     case "expand_window":
       expanded = args?.["expanded"] === true;
       fitRoot();
@@ -534,6 +580,16 @@ const opens: Opens = async (handler) => {
   };
 };
 
+const upgrades: Upgrades = async (handler) => {
+  window.emitUpgrade = (latest) => {
+    upgradeState = { ...upgradeState, latest, phase: latest ? "available" : "latest" };
+    handler({ current: upgradeState.current, latest });
+  };
+  return () => {
+    delete window.emitUpgrade;
+  };
+};
+
 const earlyMs = params.get("early") === null ? undefined : Number(params.get("early"));
 const root = document.querySelector<HTMLElement>("#app");
 const size = tauri.app.windows[0];
@@ -553,6 +609,7 @@ if (root && fixture === "quick") {
         listen={listen}
         hear={hear}
         opens={opens}
+        upgrades={upgrades}
         opening={opening}
         earlyMs={earlyMs}
       />

@@ -37,7 +37,7 @@ pub fn installed() -> bool {
     current_bundle().is_some_and(|bundle| moving::installed(&bundle, &home()))
 }
 
-fn writable(folder: &Path) -> bool {
+pub fn writable(folder: &Path) -> bool {
     std::ffi::CString::new(folder.as_os_str().as_encoded_bytes())
         .is_ok_and(|path| unsafe { libc::access(path.as_ptr(), libc::W_OK) } == 0)
 }
@@ -171,7 +171,7 @@ fn move_to_applications(bundle: &Path, home: &Path) -> Result<PathBuf, String> {
     Ok(target)
 }
 
-fn relaunch(target: &Path) -> String {
+pub fn relaunch(target: &Path) -> String {
     let spawned = Command::new("/bin/sh")
         .process_group(0)
         .args([
